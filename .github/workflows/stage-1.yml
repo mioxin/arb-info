@@ -1,0 +1,65 @@
+name: Stage 1
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage-1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Stage 1 checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check pull request whitespace
+        run: git diff --check "$BASE_SHA" HEAD
+
+      - name: Lint workflows
+        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+
+      - name: Check catalog, contract and fixture syntax
+        run: |
+          python3 -m venv "$RUNNER_TEMP/stage1"
+          "$RUNNER_TEMP/stage1/bin/pip" install --only-binary=:all: --no-deps ruamel.yaml==0.19.1
+          "$RUNNER_TEMP/stage1/bin/python" - <<'PY'
+          import json
+          from pathlib import Path
+
+          from ruamel.yaml import YAML
+
+          def reject_constant(value):
+              raise ValueError(f"Invalid JSON constant: {value}")
+
+          yaml = YAML(typ="safe", pure=True)
+
+          paths = [Path("catalog.yaml")]
+          for root in ("docs/contracts", "testdata/reference"):
+              paths.extend(sorted(Path(root).rglob("*")))
+          for path in paths:
+              if path.is_file() and path.suffix in {".json", ".yaml", ".yml"}:
+                  print(f"Parsing {path}", flush=True)
+                  with path.open(encoding="utf-8") as source:
+                      if path.suffix == ".json":
+                          json.load(source, parse_constant=reject_constant)
+                      else:
+                          yaml.load(source)
+          PY
+
+      - name: Verify integrated contracts
+        run: |
+          if [[ -f Makefile ]] || git cat-file -e "$BASE_SHA:Makefile" 2>/dev/null; then
+            make qa-contracts
+          fi
