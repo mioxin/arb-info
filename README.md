@@ -1,9 +1,9 @@
 # ArbAnalytics
 
-ArbAnalytics — проект информационной платформы для анализа межбиржевого спот-арбитража на криптовалютных рынках.
+ArbAnalytics is a planned platform for analyzing cross-exchange spot arbitrage in cryptocurrency markets.
 
-Платформа будет собирать рыночные данные, проверять их актуальность и оценивать арбитражные возможности для заданного объёма с учётом доступной ликвидности и издержек. Вместе с сигналом будут публиковаться исходные данные, допущения и ограничения расчёта. Устаревшие сигналы будут отзываться.
+The platform will collect market data, check its freshness, and estimate arbitrage opportunities for a given trade size using available liquidity and costs. Each signal will include the underlying data, assumptions, and calculation limits. Stale signals will be withdrawn.
 
-Планируемые каналы доступа — веб-интерфейс, REST API, WebSocket API и Telegram.
+Planned access channels are a web interface, REST API, WebSocket API, and Telegram.
 
-Проект находится на стадии проектирования. Платформа предназначена для аналитики и не исполняет сделки, не управляет средствами и не хранит торговые ключи бирж. Расчётная оценка не гарантирует исполнение сделки или доход.
+The project is in the design phase. The platform provides analytics only. It does not execute trades, manage funds, or store exchange trading credentials. Estimates do not guarantee execution or returns.
