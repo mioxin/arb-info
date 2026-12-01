@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Current pre-funded spot opportunity and reproducible cash flows",
+  "type": "object",
+  "required": [
+    "episode_id",
+    "revision",
+    "status",
+    "mode",
+    "strategy",
+    "model_version",
+    "preset_version",
+    "catalog_version",
+    "first_seen_ms",
+    "last_seen_ms",
+    "calculated_at_ms",
+    "expires_at_ms",
+    "max_age_ms",
+    "max_leg_difference_ms",
+    "requested_quote",
+    "fill",
+    "buy",
+    "sell",
+    "prefunded",
+    "execution_buffer_quote",
+    "rebalancing_quote",
+    "net_profit_quote",
+    "return_denominator_quote",
+    "return_on_purchase_cost_pct",
+    "assumptions"
+  ],
+  "properties": {
+    "episode_id": {"$ref": "common.schema.json#/$defs/id"},
+    "revision": {"$ref": "common.schema.json#/$defs/revision"},
+    "status": {"const": "active"},
+    "mode": {"enum": ["synthetic", "live"]},
+    "strategy": {"const": "spot_spot_prefunded"},
+    "model_version": {"$ref": "common.schema.json#/$defs/id"},
+    "preset_version": {"$ref": "common.schema.json#/$defs/id"},
+    "catalog_version": {"$ref": "common.schema.json#/$defs/revision"},
+    "first_seen_ms": {"$ref": "common.schema.json#/$defs/counter"},
+    "last_seen_ms": {"$ref": "common.schema.json#/$defs/counter"},
+    "calculated_at_ms": {"$ref": "common.schema.json#/$defs/counter"},
+    "expires_at_ms": {"$ref": "common.schema.json#/$defs/counter"},
+    "max_age_ms": {"$ref": "common.schema.json#/$defs/counter"},
+    "max_leg_difference_ms": {"$ref": "common.schema.json#/$defs/counter"},
+    "requested_quote": {"$ref": "common.schema.json#/$defs/positive"},
+    "fill": {"enum": ["full", "partial"]},
+    "buy": {"$ref": "#/$defs/leg"},
+    "sell": {"$ref": "#/$defs/leg"},
+    "prefunded": {
+      "type": "object",
+      "required": ["buy_quote", "sell_base"],
+      "properties": {
+        "buy_quote": {"$ref": "common.schema.json#/$defs/money"},
+        "sell_base": {"$ref": "common.schema.json#/$defs/money"}
+      }
+    },
+    "execution_buffer_quote": {"$ref": "common.schema.json#/$defs/amount"},
+    "rebalancing_quote": {"$ref": "common.schema.json#/$defs/amount"},
+    "net_profit_quote": {"$ref": "common.schema.json#/$defs/positive"},
+    "return_denominator_quote": {"$ref": "common.schema.json#/$defs/positive"},
+    "return_on_purchase_cost_pct": {"$ref": "common.schema.json#/$defs/amount"},
+    "assumptions": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/id"}}
+  },
+  "$defs": {
+    "fee": {
+      "type": "object",
+      "required": ["asset_id", "amount", "rate_fraction", "quote_rate"],
+      "properties": {
+        "asset_id": {"$ref": "common.schema.json#/$defs/id"},
+        "amount": {"$ref": "common.schema.json#/$defs/amount"},
+        "rate_fraction": {"$ref": "common.schema.json#/$defs/amount"},
+        "quote_rate": {"$ref": "common.schema.json#/$defs/positive"}
+      }
+    },
+    "leg": {
+      "type": "object",
+      "required": [
+        "venue",
+        "instrument",
+        "base_asset_id",
+        "quote_asset_id",
+        "book_epoch",
+        "book_version",
+        "source_time_ms",
+        "received_at_ms",
+        "quality",
+        "price_tick",
+        "quantity_step",
+        "min_quantity",
+        "min_notional",
+        "levels",
+        "filled_base",
+        "gross_quote",
+        "fee"
+      ],
+      "properties": {
+        "venue": {"$ref": "common.schema.json#/$defs/id"},
+        "instrument": {"$ref": "common.schema.json#/$defs/id"},
+        "base_asset_id": {"$ref": "common.schema.json#/$defs/id"},
+        "quote_asset_id": {"$ref": "common.schema.json#/$defs/id"},
+        "book_epoch": {"$ref": "common.schema.json#/$defs/id"},
+        "book_version": {"$ref": "common.schema.json#/$defs/revision"},
+        "source_time_ms": {"$ref": "common.schema.json#/$defs/counter"},
+        "received_at_ms": {"$ref": "common.schema.json#/$defs/counter"},
+        "quality": {"const": "ready"},
+        "price_tick": {"$ref": "common.schema.json#/$defs/positive"},
+        "quantity_step": {"$ref": "common.schema.json#/$defs/positive"},
+        "min_quantity": {"$ref": "common.schema.json#/$defs/amount"},
+        "min_notional": {"$ref": "common.schema.json#/$defs/amount"},
+        "levels": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/level"}, "minItems": 1},
+        "filled_base": {"$ref": "common.schema.json#/$defs/positive"},
+        "gross_quote": {"$ref": "common.schema.json#/$defs/positive"},
+        "fee": {"$ref": "#/$defs/fee"}
+      }
+    }
+  }
+}

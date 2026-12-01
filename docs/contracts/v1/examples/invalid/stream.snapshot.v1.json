@@ -1,0 +1,72 @@
+{
+  "type": "stream.snapshot.v1",
+  "epoch": "view-1",
+  "signals": [
+    {
+      "episode_id": "demo-1",
+      "revision": 1,
+      "status": "active",
+      "mode": "synthetic",
+      "strategy": "spot_spot_prefunded",
+      "model_version": "prefunded-1",
+      "preset_version": "demo-zero-fee-1",
+      "catalog_version": 1,
+      "first_seen_ms": 1780000000040,
+      "last_seen_ms": 1780000000040,
+      "calculated_at_ms": 1780000000040,
+      "expires_at_ms": 1780000000500,
+      "max_age_ms": 500,
+      "max_leg_difference_ms": 200,
+      "requested_quote": "100",
+      "fill": "full",
+      "buy": {
+        "venue": "sim-a",
+        "instrument": "BTC/USDT",
+        "base_asset_id": "synthetic:BTC",
+        "quote_asset_id": "synthetic:USDT",
+        "book_epoch": "book-a-1",
+        "book_version": 7,
+        "source_time_ms": 1780000000000,
+        "received_at_ms": 1780000000010,
+        "quality": "ready",
+        "price_tick": "1",
+        "quantity_step": "0.01",
+        "min_quantity": "0.01",
+        "min_notional": "1",
+        "levels": [{"price": "100", "quantity": "1"}, {"price": "101", "quantity": "1"}],
+        "filled_base": "1",
+        "gross_quote": "100",
+        "fee": {"asset_id": "synthetic:USDT", "amount": "0", "rate_fraction": "0", "quote_rate": "1"}
+      },
+      "sell": {
+        "venue": "sim-b",
+        "instrument": "BTC/USDT",
+        "base_asset_id": "synthetic:BTC",
+        "quote_asset_id": "synthetic:USDT",
+        "book_epoch": "book-b-1",
+        "book_version": 3,
+        "source_time_ms": 1780000000020,
+        "received_at_ms": 1780000000030,
+        "quality": "ready",
+        "price_tick": "1",
+        "quantity_step": "0.01",
+        "min_quantity": "0.01",
+        "min_notional": "1",
+        "levels": [{"price": "102", "quantity": "2"}],
+        "filled_base": "1",
+        "gross_quote": "102",
+        "fee": {"asset_id": "synthetic:USDT", "amount": "0", "rate_fraction": "0", "quote_rate": "1"}
+      },
+      "prefunded": {
+        "buy_quote": {"asset_id": "synthetic:USDT", "amount": "100"},
+        "sell_base": {"asset_id": "synthetic:BTC", "amount": "1"}
+      },
+      "execution_buffer_quote": "0",
+      "rebalancing_quote": "0",
+      "net_profit_quote": "2",
+      "return_denominator_quote": "100",
+      "return_on_purchase_cost_pct": "2",
+      "assumptions": ["Synthetic zero-fee preset; balances assumed."]
+    }
+  ]
+}
