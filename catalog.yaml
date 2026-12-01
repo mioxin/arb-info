@@ -126,7 +126,7 @@ venues:
       publish_time: ts
       time_unit: unix_ms
       sequence: [pseq, seq]
-      recovery: Replace both sides on snapshot. Require pseq to match the prior seq. Invalidate on discontinuity and resubscribe for a snapshot.
+      recovery: Replace both sides on snapshot. Accept the first delta when pseq <= snapshot.seq <= seq. For each subsequent delta, require pseq to equal the preceding delta's seq. On a broken link or sequence reset, invalidate the book and resubscribe for a fresh snapshot.
       source: https://www.bitget.com/legacy-docs/uta/websocket/public/Order-Book-Channel
     markets:
       BTC: {symbol: BTCUSDT, tick: '0.01', step: '0.000001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
