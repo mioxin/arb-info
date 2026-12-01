@@ -1,0 +1,141 @@
+version: 1
+reviewed_on: '2026-11-30'
+mode: synthetic_only
+approved_live_venues: []
+operator: {residence: KZ, type: individual, audience: worldwide, data_agreements: []}
+market_type: spot
+quote: USDT
+candidate_bases: [BTC, ETH, SOL, XRP, DOGE, ADA, BNB, TRX, LINK, LTC]
+# Each market key is the venue's base symbol. Pair it with quote for display only.
+# Exact decimal strings express price in quote/base, size in base and notional in quote.
+# null means unresolved. Zero from a source is preserved, never inferred.
+candidate_identity: unverified
+candidate_liquidity: unmeasured
+operator_fee_applicability: unverified
+live_freshness_ms: null
+live_max_leg_time_difference_ms: null
+synthetic:
+  venues: [sim-a, sim-b]
+  market: BTC/USDT
+  base_asset_id: synthetic:BTC
+  quote_asset_id: synthetic:USDT
+  timing: {cadence_ms: 100, max_age_ms: 500, max_leg_time_difference_ms: 200}
+venues:
+  binance:
+    metadata_url: https://data-api.binance.vision/api/v3/exchangeInfo?symbolStatus=TRADING
+    fee:
+      market: spot
+      tier: regular
+      public_taker_fraction: '0.001'
+      settlement: {buy: base_received, sell: quote_received, discount_token: disabled}
+      rate_url: https://www.binance.com/en-KZ/support/faq/detail/115000429332
+      settlement_url: https://www.binance.com/en/academy/articles/how-to-calculate-transaction-fees-on-binance
+    book:
+      channel: diff_depth_100ms
+      documented_interval_ms: 100
+      event_time: E
+      time_unit: unix_ms
+      sequence: [U, u]
+      recovery: Buffer deltas during REST snapshot. Discard deltas ending at or before its lastUpdateId. Bridge lastUpdateId + 1 inside [U,u]. On a gap invalidate and restart.
+      source: https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams
+    markets:
+      BTC: {symbol: BTCUSDT, tick: '0.01000000', step: '0.00001000', min_qty: '0.00001000', min_notional: '5.00000000'}
+      ETH: {symbol: ETHUSDT, tick: '0.01000000', step: '0.00010000', min_qty: '0.00010000', min_notional: '5.00000000'}
+      SOL: {symbol: SOLUSDT, tick: '0.01000000', step: '0.00100000', min_qty: '0.00100000', min_notional: '5.00000000'}
+      XRP: {symbol: XRPUSDT, tick: '0.00010000', step: '0.10000000', min_qty: '0.10000000', min_notional: '5.00000000'}
+      DOGE: {symbol: DOGEUSDT, tick: '0.00001000', step: '1.00000000', min_qty: '1.00000000', min_notional: '1.00000000'}
+      ADA: {symbol: ADAUSDT, tick: '0.00010000', step: '0.10000000', min_qty: '0.10000000', min_notional: '5.00000000'}
+      BNB: {symbol: BNBUSDT, tick: '0.01000000', step: '0.00100000', min_qty: '0.00100000', min_notional: '5.00000000'}
+      TRX: {symbol: TRXUSDT, tick: '0.00010000', step: '0.10000000', min_qty: '0.10000000', min_notional: '5.00000000'}
+      LINK: {symbol: LINKUSDT, tick: '0.00100000', step: '0.01000000', min_qty: '0.01000000', min_notional: '5.00000000'}
+      LTC: {symbol: LTCUSDT, tick: '0.01000000', step: '0.00100000', min_qty: '0.00100000', min_notional: '5.00000000'}
+
+  bybit:
+    metadata_url: https://api.bybit.com/v5/market/instruments-info?category=spot
+    fee:
+      market: spot
+      tier: Kazakhstan_non_VIP
+      public_taker_fraction: '0.001'
+      settlement: {buy: base_received, sell: quote_received}
+      rate_url: https://www.bybit.kz/en-KAZ/help-center/article/Bybit-Spot-Fees-Explained
+    book:
+      channel: orderbook.50
+      documented_interval_ms: 20
+      event_time: cts
+      publish_time: ts
+      time_unit: unix_ms
+      sequence: [u, seq]
+      recovery: Replace both sides on snapshot or service reset. Apply absolute delta sizes and delete zero levels. On disconnect or loss invalidate until a new snapshot. Never assume contiguous cross-sequence numbers.
+      source: https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook
+    markets:
+      BTC: {symbol: BTCUSDT, tick: '0.1', step: '0.000001', min_qty: '0.000001', min_notional: '5'}
+      ETH: {symbol: ETHUSDT, tick: '0.01', step: '0.00001', min_qty: '0.00001', min_notional: '5'}
+      SOL: {symbol: SOLUSDT, tick: '0.01', step: '0.0001', min_qty: '0.0001', min_notional: '5'}
+      XRP: {symbol: XRPUSDT, tick: '0.0001', step: '0.01', min_qty: '0.01', min_notional: '5'}
+      DOGE: {symbol: DOGEUSDT, tick: '0.00001', step: '0.1', min_qty: '0.1', min_notional: '5'}
+      ADA: {symbol: ADAUSDT, tick: '0.0001', step: '0.01', min_qty: '0.01', min_notional: '5'}
+      BNB: {symbol: BNBUSDT, tick: '0.01', step: '0.0001', min_qty: '0.0001', min_notional: '5'}
+      TRX: {symbol: TRXUSDT, tick: '0.0001', step: '0.01', min_qty: '0.01', min_notional: '5'}
+      LINK: {symbol: LINKUSDT, tick: '0.001', step: '0.001', min_qty: '0.001', min_notional: '5'}
+      LTC: {symbol: LTCUSDT, tick: '0.01', step: '0.00001', min_qty: '0.00001', min_notional: '5'}
+
+  okx:
+    metadata_url: https://openapi.okx.com/api/v5/public/instruments?instType=SPOT
+    fee:
+      market: spot
+      tier: regular_unconfirmed_for_operator_region
+      public_taker_fraction: '0.001'
+      settlement: {buy: base_received, sell: quote_received}
+      rate_url: https://www.okx.com/en-gb/help/important-notice-consolidation-token-pairs
+      example_url: https://www.okx.com/help/trading-fee-rules-faq
+      settlement_url: https://www.okx.com/en-gb/help/okx-to-introduce-spot-fee-payment-option-in-quote-currency
+    book:
+      channel: books
+      documented_interval_ms: 100
+      event_time: ts
+      time_unit: unix_ms
+      sequence: [prevSeqId, seqId]
+      recovery: Replace both sides on snapshot. Match prevSeqId to the last seqId on updates. A linked sequence reset can decrease seqId. On a broken link invalidate and resubscribe.
+      source: https://www.okx.com/docs-v5/en/#order-book-trading-market-data-ws-order-book-channel
+    markets:
+      BTC: {symbol: BTC-USDT, tick: '0.1', step: '0.00000001', min_qty: '0.00001', min_notional: null}
+      ETH: {symbol: ETH-USDT, tick: '0.01', step: '0.000001', min_qty: '0.0001', min_notional: null}
+      SOL: {symbol: SOL-USDT, tick: '0.01', step: '0.000001', min_qty: '0.01', min_notional: null}
+      XRP: {symbol: XRP-USDT, tick: '0.0001', step: '0.000001', min_qty: '1', min_notional: null}
+      DOGE: {symbol: DOGE-USDT, tick: '0.00001', step: '0.000001', min_qty: '10', min_notional: null}
+      ADA: {symbol: ADA-USDT, tick: '0.0001', step: '0.0001', min_qty: '10', min_notional: null}
+      BNB: {symbol: BNB-USDT, tick: '0.01', step: '0.000001', min_qty: '0.001', min_notional: null}
+      TRX: {symbol: TRX-USDT, tick: '0.00001', step: '0.000001', min_qty: '1', min_notional: null}
+      LINK: {symbol: LINK-USDT, tick: '0.001', step: '0.000001', min_qty: '0.1', min_notional: null}
+      LTC: {symbol: LTC-USDT, tick: '0.01', step: '0.000001', min_qty: '0.01', min_notional: null}
+
+  bitget:
+    metadata_url: https://api.bitget.com/api/v2/spot/public/symbols
+    fee:
+      market: spot
+      tier: standard_without_BGB_discount
+      public_taker_fraction_field: markets.*.public_taker_fraction
+      generic_schedule_fraction: '0.001'
+      settlement: {buy: base_received, sell: quote_received, discount_token: disabled}
+      settlement_url: https://www.bitget.com/legacy-docs/classic/spot/trade/Get-Order-Info
+      rate_url: https://www.bitget.com/asia/support/articles/12560603820584
+    book:
+      channel: UTA_v3_books
+      documented_interval_ms: 50
+      event_time: data[].ts
+      publish_time: ts
+      time_unit: unix_ms
+      sequence: [pseq, seq]
+      recovery: Replace both sides on snapshot. Accept the first delta when pseq <= snapshot.seq <= seq. For each subsequent delta, require pseq to equal the preceding delta's seq. On a broken link or sequence reset, invalidate the book and resubscribe for a fresh snapshot.
+      source: https://www.bitget.com/legacy-docs/uta/websocket/public/Order-Book-Channel
+    markets:
+      BTC: {symbol: BTCUSDT, tick: '0.01', step: '0.000001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
+      ETH: {symbol: ETHUSDT, tick: '0.01', step: '0.0001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
+      SOL: {symbol: SOLUSDT, tick: '0.01', step: '0.0001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
+      XRP: {symbol: XRPUSDT, tick: '0.0001', step: '0.0001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
+      DOGE: {symbol: DOGEUSDT, tick: '0.00001', step: '0.0001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
+      ADA: {symbol: ADAUSDT, tick: '0.0001', step: '0.001', min_qty: null, min_notional: '1', public_taker_fraction: '0.001'}
+      BNB: {symbol: BNBUSDT, tick: '0.01', step: '0.0001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
+      TRX: {symbol: TRXUSDT, tick: '0.00001', step: '0.0001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
+      LINK: {symbol: LINKUSDT, tick: '0.001', step: '0.0001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
+      LTC: {symbol: LTCUSDT, tick: '0.01', step: '0.0001', min_qty: null, min_notional: '1', public_taker_fraction: '0.002'}
