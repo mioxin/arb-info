@@ -5,6 +5,7 @@ import re
 from fractions import Fraction
 from pathlib import Path
 
+import yaml
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
@@ -129,7 +130,9 @@ def compare(actual: dict, expected: dict, path: str) -> None:
             raise ValueError(f"{field}: expected {expected[key]!r}, calculated {value}")
 
 
-def main() -> None:
+def main(outcomes: list[dict] | None = None) -> None:
+    catalog = yaml.safe_load((ROOT / "catalog.yaml").read_text(encoding="utf-8"))
+    synthetic = catalog["synthetic"]
     registry = Registry().with_resources(
         (path.as_uri(), Resource.from_contents(read_json(path)))
         for path in SCHEMAS.glob("*.schema.json")
@@ -150,7 +153,21 @@ def main() -> None:
             schema.validate(book)
             if book["mode"] != "synthetic" or book["quality"] != "ready":
                 raise ValueError(f"{path.name}: expected a ready synthetic book")
+            if (book["catalog_version"] != catalog["version"]
+                    or book["venue"] not in synthetic["venues"]
+                    or book["instrument"] != synthetic["market"]):
+                raise ValueError(f"{path.name}: book does not match the synthetic catalog")
+        if books[0]["venue"] == books[1]["venue"]:
+            raise ValueError(f"{path.name}: expected distinct synthetic venues")
         result = evaluate(case["input"], books)
+        if "rejection" not in result and any(
+            book[key] != synthetic[key] for book in books for key in ("base_asset_id", "quote_asset_id")
+        ):
+            raise ValueError(f"{path.name}: accepted asset identity differs from the catalog")
+        if outcomes is not None:
+            outcomes.append({"case": path.stem, "requested_quote": case["input"]["requested_quote"],
+                             "books": [case["input"][side]["book"] for side in ("buy", "sell")],
+                             "expected": case["expected"], "observed": result})
         compare(result, case["expected"], path.stem)
         print(f"{path.stem}: {result.get('rejection') or result['fill']} verified")
 

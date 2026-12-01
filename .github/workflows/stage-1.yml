@@ -59,7 +59,15 @@ jobs:
           PY
 
       - name: Verify integrated contracts
+        id: acceptance
         run: |
-          if [[ -f Makefile ]] || git cat-file -e "$BASE_SHA:Makefile" 2>/dev/null; then
-            make qa-contracts
-          fi
+          "$RUNNER_TEMP/stage1/bin/python" -m pip install --only-binary=:all: -r qa/contracts/requirements.txt
+          PATH="$RUNNER_TEMP/stage1/bin:$PATH" make qa-contracts QA_REPORT="$RUNNER_TEMP/qa-contracts.json"
+
+      - name: Retain contract acceptance report
+        if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage-1-contract-acceptance
+          path: ${{ runner.temp }}/qa-contracts.json
+          if-no-files-found: error

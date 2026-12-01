@@ -38,7 +38,7 @@ def check_references(documents: dict[str, dict]) -> None:
                 target = target[int(key) if isinstance(target, list) else key]
 
 
-def main() -> None:
+def main(outcomes: list[dict] | None = None) -> None:
     schemas = {
         path.name: json.loads(path.read_text(encoding="utf-8"))
         for path in ROOT.glob("*.schema.json")
@@ -76,14 +76,23 @@ def main() -> None:
             payload = json.loads(path.read_text(encoding="utf-8"))
             kind = payload["type"]
             concrete = kinds[kind]
-            if category == "valid":
-                concrete.validate(payload)
-                events.validate(payload)
+            errors = list(concrete.iter_errors(payload))
+            union_valid = events.is_valid(payload)
+            expected = "accepted" if category == "valid" else "rejected_missing_required"
+            if not errors and union_valid:
+                observed = "accepted"
+            elif len(errors) == 1 and errors[0].validator == "required" and not union_valid:
+                observed = "rejected_missing_required"
             else:
-                errors = list(concrete.iter_errors(payload))
-                if len(errors) != 1 or errors[0].validator != "required" or events.is_valid(payload):
-                    raise ValueError(f"{path.name}: expected a single missing required member in {kind}")
-                print(f"{path.name}: rejected at {errors[0].json_path}: {errors[0].message}")
+                observed = "schema_mismatch"
+            details = [f"{error.json_path}: {error.message}" for error in errors]
+            if outcomes is not None:
+                outcomes.append({"example": str(path.relative_to(ROOT)), "type": kind,
+                                 "expected": expected, "observed": observed, "errors": details})
+            if expected != observed:
+                raise ValueError(f"{path}: expected {expected}, observed {observed}: {details}")
+            if errors:
+                print(f"{path.name}: {details[0]}")
             covered.add(kind)
         if covered != kinds.keys() or not covered:
             raise ValueError(
