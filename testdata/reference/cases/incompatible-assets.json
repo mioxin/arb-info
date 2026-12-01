@@ -1,0 +1,34 @@
+{
+  "input": {
+    "requested_quote": "100",
+    "buy": {
+      "book": "100-a.json",
+      "price_tick": "0.01",
+      "quantity_step": "0.01",
+      "min_quantity": "0.01",
+      "min_notional": "1",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "rate_fraction": "0.001",
+        "quote_rate": "1"
+      }
+    },
+    "sell": {
+      "book": "wrapped-b.json",
+      "price_tick": "0.01",
+      "quantity_step": "0.01",
+      "min_quantity": "0.01",
+      "min_notional": "1",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "rate_fraction": "0.001",
+        "quote_rate": "1"
+      }
+    },
+    "execution_buffer_quote": "0.05",
+    "rebalancing_quote": "0.02"
+  },
+  "expected": {
+    "rejection": "incompatible_assets"
+  }
+}

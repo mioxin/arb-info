@@ -1,0 +1,33 @@
+{
+  "type": "book.state.v1",
+  "mode": "synthetic",
+  "venue": "sim-b",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:wrapped-BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-b-1",
+  "book_version": 1,
+  "source_sequence": {
+    "seq": "1"
+  },
+  "source_time_ms": 1796040000100,
+  "received_at_ms": 1796040000110,
+  "quality": "ready",
+  "bids": [
+    {
+      "price": "103",
+      "quantity": "0.50"
+    },
+    {
+      "price": "102",
+      "quantity": "1"
+    }
+  ],
+  "asks": [
+    {
+      "price": "120",
+      "quantity": "200"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "input": {
+    "requested_quote": "10000",
+    "buy": {
+      "book": "10000-a.json",
+      "price_tick": "0.01",
+      "quantity_step": "1",
+      "min_quantity": "1",
+      "min_notional": "1",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "rate_fraction": "0.001",
+        "quote_rate": "1"
+      }
+    },
+    "sell": {
+      "book": "10000-b.json",
+      "price_tick": "0.01",
+      "quantity_step": "1",
+      "min_quantity": "1",
+      "min_notional": "1",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "rate_fraction": "0.001",
+        "quote_rate": "1"
+      }
+    },
+    "execution_buffer_quote": "1.5",
+    "rebalancing_quote": "0.5"
+  },
+  "expected": {
+    "fill": "full",
+    "buy": {
+      "filled_base": "99",
+      "gross_quote": "9899",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "amount": "9.899"
+      }
+    },
+    "sell": {
+      "filled_base": "99",
+      "gross_quote": "10257",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "amount": "10.257"
+      }
+    },
+    "residual_base": "0",
+    "unused_budget_quote": "91.101",
+    "net_profit_quote": "335.844",
+    "return_denominator_quote": "9908.899",
+    "return_on_purchase_cost_pct": "3.38931702"
+  }
+}

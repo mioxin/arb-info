@@ -1,0 +1,55 @@
+{
+  "input": {
+    "requested_quote": "1000",
+    "buy": {
+      "book": "1000-a.json",
+      "price_tick": "0.01",
+      "quantity_step": "0.01",
+      "min_quantity": "0.01",
+      "min_notional": "1",
+      "fee": {
+        "asset_id": "synthetic:BTC",
+        "rate_fraction": "0.01",
+        "quote_rate": "100"
+      }
+    },
+    "sell": {
+      "book": "1000-b.json",
+      "price_tick": "0.01",
+      "quantity_step": "0.05",
+      "min_quantity": "0.05",
+      "min_notional": "1",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "rate_fraction": "0.001",
+        "quote_rate": "1"
+      }
+    },
+    "execution_buffer_quote": "0",
+    "rebalancing_quote": "0"
+  },
+  "expected": {
+    "fill": "full",
+    "buy": {
+      "filled_base": "9.95",
+      "gross_quote": "999.95",
+      "fee": {
+        "asset_id": "synthetic:BTC",
+        "amount": "0.0995"
+      }
+    },
+    "sell": {
+      "filled_base": "9.85",
+      "gross_quote": "1019.55",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "amount": "1.01955"
+      }
+    },
+    "residual_base": "0.0005",
+    "unused_budget_quote": "0.05",
+    "net_profit_quote": "18.58045",
+    "return_denominator_quote": "999.95",
+    "return_on_purchase_cost_pct": "1.85813791"
+  }
+}
