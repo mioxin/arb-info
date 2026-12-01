@@ -44,11 +44,6 @@ done
 expect_http frontend / 200
 curl --noproxy '*' -fsS --max-time 2 "${base[frontend]}/" | cmp - frontend/dist/index.html
 
-while read -r svc; do
-    id=$(dc ps --all --quiet "$svc")
-    docker inspect --format "$svc {{.Config.Image}} {{.Image}}" "$id"
-done < <(dc config --services) > "$report/images.txt"
-
 dc stop victoriametrics
 expect_http market-data /ready 503
 expect_http market-data /health 200
@@ -73,4 +68,4 @@ for svc in "${services[@]}"; do
     echo "$svc SIGTERM: $state"
 done
 echo "Group shutdown completed in $((SECONDS-started)) seconds"
-bash qa/smoke/scan.sh "$report"
+bash qa/smoke/scan.sh "$report" "${compose[@]}"
