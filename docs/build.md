@@ -22,3 +22,5 @@ docker build -t arb-frontend:stage2 frontend
 ```
 
 Backend images start /service as UID 65532 on port 8080. Use /service health and /service ready for container probes. The static frontend image runs BusyBox httpd on port 8080 as the same unprivileged UID. The workspace displays the catalog's synthetic mode and awaits signal integration.
+
+Run the [stage 2 smoke acceptance](smoke.md) to exercise the complete stack and record dependency and image scans.
