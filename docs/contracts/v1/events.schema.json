@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Version 1 NATS and WebSocket wire events",
+  "oneOf": [
+    {"$ref": "book.schema.json"},
+    {"$ref": "#/$defs/mutation"},
+    {"$ref": "#/$defs/snapshot"},
+    {"$ref": "#/$defs/change"}
+  ],
+  "$defs": {
+    "upsert": {
+      "type": "object",
+      "required": ["type", "epoch", "signal"],
+      "properties": {
+        "type": {"const": "signal.upsert.v1"},
+        "epoch": {"$ref": "common.schema.json#/$defs/id"},
+        "signal": {"$ref": "signal.schema.json"}
+      }
+    },
+    "withdraw": {
+      "type": "object",
+      "required": ["type", "epoch", "episode_id", "revision", "withdrawn_at_ms", "expires_at_ms", "reason"],
+      "properties": {
+        "type": {"const": "signal.withdraw.v1"},
+        "epoch": {"$ref": "common.schema.json#/$defs/id"},
+        "episode_id": {"$ref": "common.schema.json#/$defs/id"},
+        "revision": {"$ref": "common.schema.json#/$defs/revision"},
+        "withdrawn_at_ms": {"$ref": "common.schema.json#/$defs/counter"},
+        "expires_at_ms": {"$ref": "common.schema.json#/$defs/counter"},
+        "reason": {
+          "enum": ["stale_book", "invalid_book", "no_opportunity", "market_unavailable", "preset_changed"]
+        }
+      }
+    },
+    "mutation": {"oneOf": [{"$ref": "#/$defs/upsert"}, {"$ref": "#/$defs/withdraw"}]},
+    "snapshot": {
+      "type": "object",
+      "required": ["type", "epoch", "cursor", "signals"],
+      "properties": {
+        "type": {"const": "stream.snapshot.v1"},
+        "epoch": {"$ref": "common.schema.json#/$defs/id"},
+        "cursor": {"$ref": "common.schema.json#/$defs/counter"},
+        "signals": {"type": "array", "items": {"$ref": "signal.schema.json"}}
+      }
+    },
+    "change": {
+      "type": "object",
+      "required": ["type", "epoch", "cursor", "change"],
+      "properties": {
+        "type": {"const": "stream.change.v1"},
+        "epoch": {"$ref": "common.schema.json#/$defs/id"},
+        "cursor": {"$ref": "common.schema.json#/$defs/revision"},
+        "change": {"$ref": "#/$defs/mutation"}
+      }
+    }
+  }
+}

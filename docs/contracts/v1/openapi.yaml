@@ -1,0 +1,157 @@
+openapi: 3.1.0
+info:
+  title: ArbAnalytics data API
+  version: 1.0.0
+  description: Pre-funded spot analysis. All examples use synthetic books.
+security:
+  - platformKey: []
+  - webSession: []
+paths:
+  /v1/signals:
+    get:
+      operationId: listSignals
+      summary: Read a consistent snapshot of active signals in the authorized view
+      parameters:
+        - $ref: '#/components/parameters/preset'
+        - $ref: '#/components/parameters/budget'
+      responses:
+        '200':
+          description: Complete snapshot, including the cursor for this view
+          content:
+            application/json:
+              schema: { $ref: 'events.schema.json#/$defs/snapshot' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
+  /v1/history:
+    get:
+      operationId: listSignalChanges
+      summary: Read retained signal revisions and withdrawals in cursor order
+      parameters:
+        - $ref: '#/components/parameters/after'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: Authorized historical changes with the saved calculation inputs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changes, next]
+                properties:
+                  changes:
+                    type: array
+                    items: { $ref: 'events.schema.json#/$defs/mutation' }
+                  next: { type: [string, 'null'], description: Opaque next-page token or null on the last page }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
+  /v1/markets:
+    get:
+      operationId: listMarkets
+      summary: Read the instrument identities and admission status visible to the caller
+      responses:
+        '200':
+          description: Markets in the effective catalog version
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [catalog_version, markets]
+                properties:
+                  catalog_version: { $ref: 'common.schema.json#/$defs/revision' }
+                  markets:
+                    type: array
+                    items:
+                      type: object
+                      required: [venue, instrument, base_asset_id, quote_asset_id, mode, admitted]
+                      properties:
+                        venue: { type: string }
+                        instrument: { type: string }
+                        base_asset_id: { type: [string, 'null'] }
+                        quote_asset_id: { type: [string, 'null'] }
+                        mode: { enum: [synthetic, live] }
+                        admitted: { type: boolean }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
+  /v1/presets:
+    get:
+      operationId: listPresets
+      summary: Read authorized analysis presets
+      responses:
+        '200':
+          description: Immutable versions of allowed fee and size settings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [preset_version, quote_asset_id, quote_budgets, fee_source, reviewed_on]
+                  properties:
+                    preset_version: { type: string }
+                    quote_asset_id: { type: string }
+                    quote_budgets: { type: array, items: { $ref: 'common.schema.json#/$defs/positive' } }
+                    fee_source: { type: string }
+                    reviewed_on: { type: string, format: date }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
+  /v1/settings:
+    get:
+      operationId: getMySettings
+      summary: Read the caller's effective signal preferences
+      responses:
+        '200':
+          description: Current preset and trade size for the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [preset_version, requested_quote]
+                properties:
+                  preset_version: { type: string }
+                  requested_quote: { $ref: 'common.schema.json#/$defs/positive' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
+components:
+  securitySchemes:
+    platformKey: { type: http, scheme: bearer, description: ArbAnalytics platform credential }
+    webSession: { type: apiKey, in: cookie, name: arb_session }
+  parameters:
+    preset:
+      name: preset_version
+      in: query
+      schema: { type: string, minLength: 1 }
+      description: An immutable preset visible to this caller. Defaults to the caller's current preset.
+    budget:
+      name: requested_quote
+      in: query
+      schema: { $ref: 'common.schema.json#/$defs/positive' }
+      description: Quote budget including the buy-side quote debit. Defaults to the caller's current size.
+    after:
+      name: after
+      in: query
+      schema: { type: string, minLength: 1 }
+      description: Opaque history token from the previous page.
+    limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+  responses:
+    badRequest:
+      description: Malformed parameters or unknown preset, size or history token
+    unauthorized:
+      description: Missing, invalid or revoked session or platform key
+    forbidden:
+      description: The credential lacks scope for this operation
+    limited:
+      description: Request limit reached
+      headers:
+        Retry-After:
+          description: Seconds before another request
+          schema: { type: integer, minimum: 0 }

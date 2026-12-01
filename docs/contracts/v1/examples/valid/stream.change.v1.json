@@ -1,0 +1,14 @@
+{
+  "type": "stream.change.v1",
+  "epoch": "view-1",
+  "cursor": 11,
+  "change": {
+    "type": "signal.withdraw.v1",
+    "epoch": "engine-1",
+    "episode_id": "demo-1",
+    "revision": 2,
+    "withdrawn_at_ms": 1780000000501,
+    "expires_at_ms": 1780000000500,
+    "reason": "stale_book"
+  }
+}

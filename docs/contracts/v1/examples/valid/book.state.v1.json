@@ -1,0 +1,17 @@
+{
+  "type": "book.state.v1",
+  "mode": "synthetic",
+  "venue": "sim-a",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-a-1",
+  "book_version": 7,
+  "source_sequence": {"seq": "7"},
+  "source_time_ms": 1780000000000,
+  "received_at_ms": 1780000000010,
+  "quality": "ready",
+  "bids": [{"price": "99", "quantity": "2"}],
+  "asks": [{"price": "100", "quantity": "1"}, {"price": "101", "quantity": "1"}]
+}

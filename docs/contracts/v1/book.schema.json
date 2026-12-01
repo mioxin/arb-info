@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Replaceable normalized book state",
+  "type": "object",
+  "required": [
+    "type",
+    "mode",
+    "venue",
+    "instrument",
+    "base_asset_id",
+    "quote_asset_id",
+    "catalog_version",
+    "epoch",
+    "book_version",
+    "source_sequence",
+    "source_time_ms",
+    "received_at_ms",
+    "quality",
+    "bids",
+    "asks"
+  ],
+  "properties": {
+    "type": {"const": "book.state.v1"},
+    "mode": {"enum": ["synthetic", "live"]},
+    "venue": {"$ref": "common.schema.json#/$defs/id"},
+    "instrument": {"$ref": "common.schema.json#/$defs/id"},
+    "base_asset_id": {"$ref": "common.schema.json#/$defs/id"},
+    "quote_asset_id": {"$ref": "common.schema.json#/$defs/id"},
+    "catalog_version": {"$ref": "common.schema.json#/$defs/revision"},
+    "epoch": {"$ref": "common.schema.json#/$defs/id"},
+    "book_version": {"$ref": "common.schema.json#/$defs/revision"},
+    "source_sequence": {"type": "object", "additionalProperties": {"$ref": "common.schema.json#/$defs/id"}},
+    "source_time_ms": {"anyOf": [{"$ref": "common.schema.json#/$defs/counter"}, {"type": "null"}]},
+    "received_at_ms": {"$ref": "common.schema.json#/$defs/counter"},
+    "quality": {"enum": ["ready", "invalid"]},
+    "bids": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/level"}},
+    "asks": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/level"}},
+    "reason": {"$ref": "common.schema.json#/$defs/id"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"quality": {"const": "ready"}}},
+      "then": {
+        "properties": {
+          "source_time_ms": {"$ref": "common.schema.json#/$defs/counter"},
+          "source_sequence": {"minProperties": 1},
+          "bids": {"minItems": 1},
+          "asks": {"minItems": 1}
+        },
+        "not": {"required": ["reason"]}
+      },
+      "else": {"required": ["reason"], "properties": {"asks": {"maxItems": 0}, "bids": {"maxItems": 0}}}
+    }
+  ]
+}

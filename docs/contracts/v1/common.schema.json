@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Shared v1 primitives",
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "counter": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "amount": {"type": "string", "pattern": "^(0|[1-9][0-9]*)([.][0-9]+)?(?![\\s\\S])"},
+    "positive": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)([.][0-9]+)?(?![\\s\\S])",
+      "not": {"pattern": "^0([.]0+)?(?![\\s\\S])"}
+    },
+    "money": {
+      "type": "object",
+      "required": ["asset_id", "amount"],
+      "properties": {"asset_id": {"type": "string", "minLength": 1}, "amount": {"$ref": "#/$defs/amount"}}
+    },
+    "level": {
+      "type": "object",
+      "required": ["price", "quantity"],
+      "properties": {"price": {"$ref": "#/$defs/positive"}, "quantity": {"$ref": "#/$defs/positive"}}
+    }
+  }
+}
