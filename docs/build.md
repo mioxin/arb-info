@@ -8,9 +8,9 @@ go test ./...
 (cd frontend && npm ci && npm run build)
 ```
 
-The four standalone Linux binaries are market-data, arbitrage-engine, api and notifier. Set GOOS and GOARCH when cross-compiling for a container host. The Go module currently uses only the standard library. The frontend build type-checks its sources and emits static HTML, CSS and JavaScript in frontend/dist.
+The four standalone Linux binaries are market-data, arbitrage-engine, api and notifier. Set GOOS and GOARCH when cross-compiling for a container host. The frontend build type-checks its sources and emits static HTML, CSS and JavaScript in frontend/dist.
 
-Start each process without arguments. Set HTTP_ADDR to a distinct address when sharing a host (default :8080). GET /health reports process liveness. GET /ready returns 200 when the process can serve its baseline function and all configured checks pass, or 503 during dependency failure or shutdown. Set READINESS_URLS to a comma-separated list of HTTP(S) health endpoints for the service's critical dependencies. The checks run concurrently with a shared one-second deadline and require HTTP 2xx. Empty configuration enables standalone operation. Give HTTPS probes access to the appropriate trust bundle in the container. SIGTERM and SIGINT start a drain bounded to five seconds.
+Start each process without arguments. Set HTTP_ADDR to a distinct address when sharing a host (default :8080). GET /health reports process liveness. GET /ready returns 200 when the process can serve its baseline function and all configured checks pass, or 503 during dependency failure or shutdown. Set READINESS_URLS to a comma-separated list of HTTP(S) health endpoints for the service's critical dependencies. Set POSTGRES_DSN and REDIS_URL for native database probes. Set S3_BUCKET and S3_ENDPOINT together with AWS_REGION and the AWS credential environment for a signed HeadBucket probe; the S3 client uses path-style addressing. All checks run concurrently with a shared one-second deadline, HTTP endpoints require 2xx, and empty configuration enables standalone operation. Give HTTPS probes access to the appropriate trust bundle in the container. SIGTERM and SIGINT start a drain bounded to five seconds.
 
 To package locally compiled Linux artifacts and the frontend:
 

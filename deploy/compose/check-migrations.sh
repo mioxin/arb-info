@@ -8,7 +8,7 @@ dc() { docker compose -p "$project" "$@"; }
 query() { dc exec -T postgres psql -X -v ON_ERROR_STOP=1 -At -U arb -d arb -c "$1"; }
 cleanup() {
     dc down --volumes --remove-orphans || echo 'Compose cleanup failed' >&2
-    rm -- "$ARB_LOCAL_ENV_DIR/postgres.env" "$ARB_LOCAL_ENV_DIR/migrate.env" "$ARB_LOCAL_ENV_DIR/s3.env"
+    rm -- "$ARB_LOCAL_ENV_DIR/postgres.env" "$ARB_LOCAL_ENV_DIR/database.env" "$ARB_LOCAL_ENV_DIR/migrate.env" "$ARB_LOCAL_ENV_DIR/s3.env"
     rmdir -- "$ARB_LOCAL_ENV_DIR"
 }
 trap cleanup EXIT

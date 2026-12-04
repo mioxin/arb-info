@@ -10,7 +10,7 @@ services=(market-data arbitrage-engine api notifier)
 cleanup() {
     local rc=$?
     dc down --volumes --rmi local --remove-orphans || rc=1
-    rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,migrate,s3}.env || rc=1
+    rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,database,migrate,s3}.env || rc=1
     rmdir -- "$ARB_LOCAL_ENV_DIR" || rc=1
     exit "$rc"
 }
@@ -43,6 +43,29 @@ for svc in "${services[@]}"; do
 done
 expect_http frontend / 200
 curl --noproxy '*' -fsS --max-time 2 "${base[frontend]}/" | cmp - frontend/dist/index.html
+
+dc stop postgres
+for svc in arbitrage-engine api notifier; do
+    expect_http "$svc" /ready 503
+    expect_http "$svc" /health 200
+done
+expect_http market-data /ready 200
+dc up -d --wait --wait-timeout 120 postgres
+for svc in arbitrage-engine api notifier; do expect_http "$svc" /ready 200; done
+
+dc stop redis
+expect_http api /ready 503
+expect_http api /health 200
+expect_http arbitrage-engine /ready 200
+dc up -d --wait --wait-timeout 120 redis
+expect_http api /ready 200
+
+dc stop s3
+expect_http market-data /ready 503
+expect_http market-data /health 200
+expect_http api /ready 200
+dc up -d --wait --wait-timeout 120 s3
+expect_http market-data /ready 200
 
 dc stop victoriametrics
 expect_http market-data /ready 503

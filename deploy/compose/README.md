@@ -11,7 +11,7 @@ docker compose run --rm --no-deps migrate
 docker compose ps
 ```
 
-The initializer creates credentials under a new private directory in `/tmp` and prints only its path. Keep the same directory and exported variable when restarting existing volumes. A fresh PostgreSQL password will not authenticate against a previously initialized volume. For a longer-lived local stack, move the directory to a private location outside the checkout and export its new absolute path. Compose resolves service-specific credentials at startup. Use `config --quiet` for validation because expanded configuration can contain credentials.
+The initializer creates credentials under a new private directory in `/tmp` and prints only its path. It writes separate PostgreSQL, application DSN, Goose and S3 environment files with mode 0600. Keep the same directory and exported variable when restarting existing volumes. A fresh PostgreSQL password will not authenticate against a previously initialized volume. For a longer-lived local stack, move the directory to a private location outside the checkout and export its new absolute path. Compose resolves service-specific credentials at startup. Use `config --quiet` for validation because expanded configuration can contain credentials.
 
 | Service | Address within the Compose network | Persistent contents or role |
 | --- | --- | --- |

@@ -14,8 +14,12 @@ services:
   market-data:
     <<: *service
     build: {context: ., args: {SERVICE: market-data}}
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/s3.env
     environment:
       READINESS_URLS: http://nats:8222/healthz?js-enabled-only=true,http://victoriametrics:8428/health
+      S3_BUCKET: arb-archive
+      S3_ENDPOINT: http://s3:8333
+      AWS_REGION: us-east-1
     depends_on:
       nats: {condition: service_healthy}
       victoriametrics: {condition: service_healthy}
@@ -24,6 +28,7 @@ services:
   arbitrage-engine:
     <<: *service
     build: {context: ., args: {SERVICE: arbitrage-engine}}
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
     environment: *broker
     depends_on:
       nats: {condition: service_healthy}
@@ -32,7 +37,10 @@ services:
   api:
     <<: *service
     build: {context: ., args: {SERVICE: api}}
-    environment: *broker
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
+    environment:
+      <<: *broker
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       nats: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -41,6 +49,7 @@ services:
   notifier:
     <<: *service
     build: {context: ., args: {SERVICE: notifier}}
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
     environment: *broker
     depends_on:
       nats: {condition: service_healthy}
