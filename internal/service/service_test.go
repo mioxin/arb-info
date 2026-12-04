@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,7 @@ func (f dependencyResponse) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestProbeRoutes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	healthy := routes(ctx, nil, client)
+	healthy := routes(ctx, dependencies{httpClient: client})
 	transport := dependencyResponse(func(r *http.Request) (*http.Response, error) {
 		status := http.StatusOK
 		if r.URL.Path == "/down" {
@@ -27,8 +28,20 @@ func TestProbeRoutes(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(""))}, nil
 	})
 	httpClient := &http.Client{Transport: transport}
-	available := routes(ctx, []string{"http://dependency/available"}, httpClient)
-	failing := routes(ctx, []string{"http://dependency/available", "http://dependency/down"}, httpClient)
+	available := routes(ctx, dependencies{
+		endpoints:  []string{"http://dependency/available"},
+		httpClient: httpClient,
+	})
+	failing := routes(ctx, dependencies{
+		endpoints:  []string{"http://dependency/available", "http://dependency/down"},
+		httpClient: httpClient,
+	})
+	nativeFailing := routes(ctx, dependencies{
+		httpClient: httpClient,
+		checks: []checkFunc{func(context.Context) error {
+			return errors.New("dependency unavailable")
+		}},
+	})
 	cases := []struct {
 		name    string
 		handler http.Handler
@@ -40,6 +53,8 @@ func TestProbeRoutes(t *testing.T) {
 		{name: "available dependency", handler: available, path: "/ready", want: http.StatusOK},
 		{name: "failed dependency remains live", handler: failing, path: "/health", want: http.StatusOK},
 		{name: "failed dependency blocks readiness", handler: failing, path: "/ready", want: http.StatusServiceUnavailable},
+		{name: "failed native dependency remains live", handler: nativeFailing, path: "/health", want: http.StatusOK},
+		{name: "failed native dependency blocks readiness", handler: nativeFailing, path: "/ready", want: http.StatusServiceUnavailable},
 		{name: "unknown route", handler: healthy, path: "/v1/signals", want: http.StatusNotFound},
 	}
 	for _, tc := range cases {

@@ -50,7 +50,7 @@ func run(name string) error {
 		}
 		return probe(context.Background(), "http://"+net.JoinHostPort(host, port)+"/"+os.Args[1], client)
 	}
-	endpoints, err := dependencyURLs(os.Getenv("READINESS_URLS"))
+	deps, err := configuredDependencies()
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func run(name string) error {
 	defer stop()
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           routes(ctx, endpoints, client),
+		Handler:           routes(ctx, deps),
 		ReadHeaderTimeout: 3 * time.Second,
 		WriteTimeout:      3 * time.Second,
 		IdleTimeout:       30 * time.Second,
@@ -87,13 +87,13 @@ func run(name string) error {
 	return nil
 }
 
-func routes(ctx context.Context, endpoints []string, httpClient *http.Client) http.Handler {
+func routes(ctx context.Context, deps dependencies) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
-		if ctx.Err() != nil || !ready(r.Context(), endpoints, httpClient) {
+		if ctx.Err() != nil || !ready(r.Context(), deps) {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -118,14 +118,21 @@ func dependencyURLs(raw string) ([]string, error) {
 	return values, nil
 }
 
-func ready(parent context.Context, endpoints []string, httpClient *http.Client) bool {
+func ready(parent context.Context, deps dependencies) bool {
 	ctx, cancel := context.WithTimeout(parent, probeTimeout)
 	defer cancel()
-	results := make(chan error, len(endpoints))
-	for _, endpoint := range endpoints {
-		go func() { results <- probe(ctx, endpoint, httpClient) }()
+	checks := make([]checkFunc, 0, len(deps.endpoints)+len(deps.checks))
+	for _, endpoint := range deps.endpoints {
+		checks = append(checks, func(ctx context.Context) error {
+			return probe(ctx, endpoint, deps.httpClient)
+		})
 	}
-	for range endpoints {
+	checks = append(checks, deps.checks...)
+	results := make(chan error, len(checks))
+	for _, check := range checks {
+		go func() { results <- check(ctx) }()
+	}
+	for range checks {
 		select {
 		case err := <-results:
 			if err != nil {
