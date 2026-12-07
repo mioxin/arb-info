@@ -243,7 +243,7 @@ func TestStaleSnapshotRejected(t *testing.T) {
 func TestInterruptBlocksUntilSnapshot(t *testing.T) {
 	b := New(testConfig())
 	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
-	if err := b.Interrupt("", 1100); err != nil {
+	if err := b.Interrupt("", ""); err != nil {
 		t.Fatalf("Interrupt: %v", err)
 	}
 	if ready, reason := b.Readiness(1110); ready || reason != ReasonInvalidBook {
@@ -482,7 +482,7 @@ func TestEmittedStatesSatisfyContractShape(t *testing.T) {
 	// Pristine state, an invalidated stream and a ready book must all hold.
 	check(New(cfg).State())
 	broken := New(cfg)
-	_ = broken.Interrupt("", 10)
+	_ = broken.Interrupt("", "")
 	check(broken.State())
 	ready := New(cfg)
 	mustApplySnapshot(t, ready, snapshot(100, 50, levels(lvl("90", "2")), levels(lvl("100", "1"))), 60)
@@ -599,24 +599,93 @@ func TestOldGenerationDeliveryDropped(t *testing.T) {
 }
 
 func TestComparatorNumericExactness(t *testing.T) {
-	b := New(testConfig())
+	cfg := testConfig()
+	cfg.CatalogVersion = 9007199254740991
+	b := New(cfg)
 	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
 	mustApplyDelta(t, b, delta(101, 101, 1100, nil, nil), 1110)
 	got := b.State()
+	if got.BookVersion != 3 {
+		t.Fatalf("fixture drift: revision %d", got.BookVersion)
+	}
 	gotJSON, _ := json.Marshal(got)
-	m := decodeExact(gotJSON)
-	m["book_version"] = json.Number("5.0000000000000001")
+	// One ULP off the emitted integer: float64 rounds it to equal, so only
+	// exact token comparison can catch it.
+	m, err := decodeExact(gotJSON)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	m["book_version"] = json.Number("3.0000000000000001")
 	tainted, _ := json.Marshal(m)
 	if diff, ok := stateDiff(got, tainted); ok {
 		t.Fatalf("fractional revision matched an integer: %s", diff)
 	} else if !strings.Contains(diff, "book_version") {
 		t.Fatalf("diff lacks the numeric field: %s", diff)
 	}
-	m2 := decodeExact(gotJSON)
+	m2, err := decodeExact(gotJSON)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
 	m2["catalog_version"] = json.Number("9007199254740991.1")
 	tainted2, _ := json.Marshal(m2)
-	if _, ok := stateDiff(got, tainted2); ok {
-		t.Fatal("a counter above the JSON integer range matched")
+	if diff, ok := stateDiff(got, tainted2); ok {
+		t.Fatalf("counter beyond the integer range matched: %s", diff)
+	} else if !strings.Contains(diff, "catalog_version") {
+		t.Fatalf("diff lacks the counter field: %s", diff)
+	}
+}
+
+func TestEpochReuseRejected(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	if err := b.NewEpoch("book-binance-2"); err != nil {
+		t.Fatalf("NewEpoch: %v", err)
+	}
+	// Re-entering the retired initial generation must fail: a delayed
+	// delivery from it can never become current again.
+	if err := b.NewEpoch("book-a-1"); err == nil {
+		t.Fatal("a retired epoch id was reused")
+	}
+}
+
+func TestStaleInterruptIgnored(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	mustApplyDelta(t, b, delta(101, 101, 1100, nil, nil), 1110)
+	if err := b.NewEpoch("book-binance-2"); err != nil {
+		t.Fatalf("NewEpoch: %v", err)
+	}
+	mustApplySnapshot(t, b, snapshot(200, 1200, levels(lvl("91", "1")), levels(lvl("101", "1"))), 1210)
+	mustApplyDelta(t, b, delta(201, 201, 1250, nil, nil), 1255)
+	if ready, _ := b.Readiness(1260); !ready {
+		t.Fatal("replacement generation is not ready")
+	}
+	if err := b.Interrupt("book-binance-1", ""); err != nil {
+		t.Fatalf("stale interrupt: %v", err)
+	}
+	if ready, reason := b.Readiness(1270); !ready || reason != "" {
+		t.Fatalf("stale disconnect invalidated the replacement: %v %q", ready, reason)
+	}
+	if err := b.Interrupt("book-binance-2", "gap"); err != nil {
+		t.Fatalf("current interrupt: %v", err)
+	}
+	if ready, reason := b.Readiness(1280); ready || reason != ReasonInvalidBook {
+		t.Fatalf("current disconnect ignored: %v %q", ready, reason)
+	}
+}
+
+func TestForeignGarbageDeltaDropped(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	mustApplyDelta(t, b, delta(101, 101, 1100, nil, nil), 1110)
+	// A revoked-generation delivery is discarded before validation: its
+	// malformed payload must not abort the stream.
+	foreign := Delta{Epoch: "book-binance-9", StartSeq: 102, EndSeq: 102, EventTimeMS: 9999, Bids: []Level{{Price: "007", Quantity: "1"}}}
+	if err := b.ApplyDelta(foreign, 1120); err != nil {
+		t.Fatalf("foreign garbage aborted replay: %v", err)
+	}
+	if ready, _ := b.Readiness(1130); !ready {
+		t.Fatal("foreign garbage disturbed the current book")
 	}
 }
 

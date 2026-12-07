@@ -79,6 +79,7 @@ type Book struct {
 	lastEventMS    int64
 	lastReceivedMS int64
 	sides          map[string]map[string]Level
+	retiredEpochs  map[string]bool
 	buffer         []bufferedDelta
 }
 
@@ -102,9 +103,10 @@ func New(cfg Config) *Book {
 		cfg.DeltaSeqKey = "u"
 	}
 	return &Book{
-		cfg:         cfg,
-		sides:       map[string]map[string]Level{"bids": {}, "asks": {}},
-		bookVersion: 1,
+		cfg:           cfg,
+		sides:         map[string]map[string]Level{"bids": {}, "asks": {}},
+		retiredEpochs: map[string]bool{},
+		bookVersion:   1,
 	}
 }
 
@@ -144,6 +146,9 @@ func (b *Book) ApplySnapshot(s Snapshot, receivedAtMS int64) error {
 // force (before the first snapshot or after an invalidation) the event is
 // buffered for the next snapshot instead.
 func (b *Book) ApplyDelta(d Delta, receivedAtMS int64) error {
+	if d.Epoch != "" && d.Epoch != b.cfg.Epoch {
+		return nil
+	}
 	if err := validateSide(d.Bids, "bids", false); err != nil {
 		return err
 	}
@@ -152,9 +157,6 @@ func (b *Book) ApplyDelta(d Delta, receivedAtMS int64) error {
 	}
 	if err := validateClock(d.EventTimeMS, receivedAtMS, false); err != nil {
 		return err
-	}
-	if d.Epoch != "" && d.Epoch != b.cfg.Epoch {
-		return nil
 	}
 	if d.StartSeq > d.EndSeq {
 		return fmt.Errorf("book: delta start %d exceeds end %d", d.StartSeq, d.EndSeq)
@@ -172,10 +174,14 @@ func (b *Book) ApplyDelta(d Delta, receivedAtMS int64) error {
 	return b.drainBuffer()
 }
 
-// Interrupt marks the stream broken (disconnect or queue overflow). Events
-// keep buffering for the replacement snapshot; only that snapshot restores
-// readiness, mirroring a reconnect cycle inside the same epoch.
-func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
+// Interrupt marks the stream broken (disconnect or queue overflow). A
+// disconnect labeled with a superseded generation is a stale straggler and
+// is ignored; it cannot invalidate the current book. Events keep buffering
+// for the replacement snapshot, which alone restores readiness.
+func (b *Book) Interrupt(epoch, cause string) error {
+	if epoch != "" && epoch != b.cfg.Epoch {
+		return nil
+	}
 	if cause == "" {
 		cause = causeInterrupt
 	}
@@ -186,9 +192,10 @@ func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
 // generation's buffered events and source metadata are dropped, and the
 // book stays invalid until the new stream's snapshot bridges.
 func (b *Book) NewEpoch(epoch string) error {
-	if epoch == "" || epoch == b.cfg.Epoch {
+	if epoch == "" || epoch == b.cfg.Epoch || b.retiredEpochs[epoch] {
 		return fmt.Errorf("book: epoch %q is not a new generation", epoch)
 	}
+	b.retiredEpochs[b.cfg.Epoch] = true
 	b.cfg.Epoch = epoch
 	b.sides["bids"] = map[string]Level{}
 	b.sides["asks"] = map[string]Level{}

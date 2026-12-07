@@ -15,15 +15,19 @@ import (
 const maxCaseBytes = 1 << 20
 
 // decodeExact keeps JSON numbers as their original tokens so an expectation
-// of 4.0000000000000001 can never match an emitted 4.
-func decodeExact(raw []byte) map[string]any {
+// of 4.0000000000000001 can never match an emitted 4. A non-object payload
+// returns the decode error instead of an empty map.
+func decodeExact(raw []byte) (map[string]any, error) {
 	var m map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&m); err != nil {
-		return map[string]any{}
+		return nil, err
 	}
-	return m
+	if m == nil {
+		m = map[string]any{}
+	}
+	return m, nil
 }
 
 // Checkpoint verifies the book after the first AfterEvent replay events,
@@ -123,7 +127,7 @@ func apply(b *Book, e Event) error {
 		}
 		return b.ApplyDelta(d, e.ReceivedAtMS)
 	case KindInterrupt:
-		return b.Interrupt(e.Reason, e.ReceivedAtMS)
+		return b.Interrupt(e.Epoch, e.Reason)
 	case KindEpoch:
 		return b.NewEpoch(e.Reason)
 	default:
@@ -166,8 +170,14 @@ func stateDiff(got State, wantRaw json.RawMessage) (string, bool) {
 	if err != nil {
 		return fmt.Sprintf("marshal got: %v", err), false
 	}
-	gotMap := decodeExact(gotJSON)
-	wantMap := decodeExact(wantRaw)
+	gotMap, err := decodeExact(gotJSON)
+	if err != nil {
+		return fmt.Sprintf("decode emitted state: %v", err), false
+	}
+	wantMap, err := decodeExact(wantRaw)
+	if err != nil {
+		return fmt.Sprintf("expected an object: %v", err), false
+	}
 	gotCanonical, _ := json.Marshal(gotMap)
 	wantCanonical, _ := json.Marshal(wantMap)
 	if string(gotCanonical) == string(wantCanonical) {

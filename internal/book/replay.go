@@ -95,6 +95,9 @@ func (e *Event) UnmarshalJSON(raw []byte) error {
 		if w.Reason != nil {
 			e.Reason = *w.Reason
 		}
+		if w.Epoch != nil {
+			e.Epoch = *w.Epoch
+		}
 		return nil
 	case KindEpoch:
 		if w.Reason == nil {
