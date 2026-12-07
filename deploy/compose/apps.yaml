@@ -1,0 +1,65 @@
+x-service: &service
+  stop_grace_period: 7s
+  ports: ["127.0.0.1::8080"]
+  healthcheck:
+    test: ["CMD", "/service", "ready"]
+    interval: 3s
+    timeout: 2s
+    retries: 20
+
+x-broker: &broker
+  READINESS_URLS: http://nats:8222/healthz?js-enabled-only=true
+
+services:
+  market-data:
+    <<: *service
+    build: {context: ., args: {SERVICE: market-data}}
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/s3.env
+    environment:
+      READINESS_URLS: http://nats:8222/healthz?js-enabled-only=true,http://victoriametrics:8428/health
+      S3_BUCKET: arb-archive
+      S3_ENDPOINT: http://s3:8333
+      AWS_REGION: us-east-1
+    depends_on:
+      nats: {condition: service_healthy}
+      victoriametrics: {condition: service_healthy}
+      s3: {condition: service_healthy}
+
+  arbitrage-engine:
+    <<: *service
+    build: {context: ., args: {SERVICE: arbitrage-engine}}
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
+    environment: *broker
+    depends_on:
+      nats: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+
+  api:
+    <<: *service
+    build: {context: ., args: {SERVICE: api}}
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
+    environment:
+      <<: *broker
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      nats: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+
+  notifier:
+    <<: *service
+    build: {context: ., args: {SERVICE: notifier}}
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
+    environment: *broker
+    depends_on:
+      nats: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+
+  frontend:
+    build: {context: ./frontend}
+    ports: ["127.0.0.1::8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 3s
+      timeout: 2s
+      retries: 20

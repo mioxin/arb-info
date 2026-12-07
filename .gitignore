@@ -1,1 +1,7 @@
 /build/qa-contracts/report.json
+/build/api
+/build/arbitrage-engine
+/build/market-data
+/build/notifier
+/frontend/node_modules/
+/frontend/dist/

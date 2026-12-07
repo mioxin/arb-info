@@ -1,0 +1,6 @@
+**
+!build/
+!build/market-data
+!build/arbitrage-engine
+!build/api
+!build/notifier
