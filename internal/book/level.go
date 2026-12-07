@@ -22,16 +22,42 @@ type Level struct {
 	Quantity string `json:"quantity"`
 }
 
-func validateLevel(l Level, side string) error {
+func validateLevel(l Level, side string, positiveQuantity bool) error {
 	if !wirePattern.MatchString(l.Price) || !wirePattern.MatchString(l.Quantity) {
 		return fmt.Errorf("book: malformed %s level %q/%q", side, l.Price, l.Quantity)
 	}
 	if isZero(l.Price) {
 		return fmt.Errorf("book: %s price must be positive, got %q", side, l.Price)
 	}
+	if positiveQuantity && isZero(l.Quantity) {
+		return fmt.Errorf("book: %s snapshot quantity must be positive, got %q", side, l.Quantity)
+	}
 	return nil
 }
 
+func validateSide(levels []Level, side string, positiveQuantity bool) error {
+	for _, l := range levels {
+		if err := validateLevel(l, side, positiveQuantity); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// canonicalPrice reduces equivalent decimal spellings ("90.00", "90.0",
+// "90") to one exact identity so updates and deletes cannot fork a level.
+func canonicalPrice(s string) string {
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		frac := strings.TrimRight(s[i+1:], "0")
+		if frac == "" {
+			return s[:i]
+		}
+		return s[:i+1] + frac
+	}
+	return s
+}
+
+// isZero reports whether a validated decimal string equals zero.
 func isZero(s string) bool {
 	intPart, frac := splitDec(s)
 	return intPart == "0" && strings.Trim(frac, "0") == ""

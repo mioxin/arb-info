@@ -1,6 +1,6 @@
 {
  "name": "reconnect",
- "description": "A dropped stream invalidates the book; stale deltas are ignored until a reconnect snapshot bridges.",
+ "description": "A dropped stream invalidates the book; new-generation events buffer and bridge after the reconnect snapshot.",
  "config": {
   "mode": "synthetic",
   "venue": "binance",
@@ -9,7 +9,6 @@
   "quote_asset_id": "synthetic:USDT",
   "catalog_version": 1,
   "epoch": "book-binance-1",
-  "sequence_key": "binance",
   "max_age_ms": 500,
   "buffer_limit": 8
  },
@@ -30,10 +29,15 @@
     "catalog_version": 1,
     "epoch": "book-binance-1",
     "book_version": 2,
+    "source_sequence": {
+     "lastUpdateId": "100"
+    },
     "source_time_ms": 1000,
     "received_at_ms": 1010,
     "quality": "invalid",
-    "reason": "interrupt"
+    "reason": "interrupt",
+    "bids": [],
+    "asks": []
    }
   },
   {
@@ -57,7 +61,7 @@
     "epoch": "book-binance-1",
     "book_version": 4,
     "source_sequence": {
-     "binance": "152"
+     "u": "152"
     },
     "source_time_ms": 1300,
     "received_at_ms": 1310,

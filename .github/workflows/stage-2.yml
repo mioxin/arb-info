@@ -43,8 +43,6 @@ jobs:
         env:
           SMOKE_REQUIRE_CLEAN: "1"
         run: make qa-smoke
-      - name: Run book replay acceptance
-        run: make qa-book
       - name: Retain build, lifecycle and scan evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -57,5 +55,25 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stage-2-book
+          path: build/qa-book
+          if-no-files-found: error
+
+  book:
+    name: Stage 3 book replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: go1.27.4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run book replay acceptance
+        run: make qa-book
+      - name: Retain book replay evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage-3-book
           path: build/qa-book
           if-no-files-found: error

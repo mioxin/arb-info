@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # qa-book: replay every synthetic depth-stream case and gate on the results.
-# Exits nonzero on the first failing case; the combined report is retained
-# under build/qa-book/ with the revision and a timestamp.
+# Exits nonzero if any case fails; remaining cases still run so the report
+# stays complete. The combined report is retained under build/qa-book/ with
+# the revision and a timestamp.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 

@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 )
 
 // Checkpoint verifies the book after the first AfterEvent replay events,
-// evaluating readiness at NowMS and comparing the full expected state when
-// one is given. Expectations are authored independently of the engine.
+// evaluating readiness at NowMS and comparing the complete serialized
+// book.state.v1 payload. Expectations are authored independently of the
+// engine; AfterEvent must reference a real event position in 1..len(events).
 type Checkpoint struct {
 	AfterEvent   int    `json:"afterEvent"`
 	NowMS        int64  `json:"nowMs"`
@@ -19,7 +22,7 @@ type Checkpoint struct {
 }
 
 // Case wires one replay scenario: a config, an NDJSON event file relative to
-// the case file, and ordered checkpoints.
+// the case file's directory, and ordered checkpoints.
 type Case struct {
 	Name        string       `json:"name"`
 	Description string       `json:"description,omitempty"`
@@ -39,9 +42,13 @@ type Observation struct {
 	Diff       string `json:"diff,omitempty"`
 }
 
-// Run replays the case's events and verifies every checkpoint in order.
-// It fails fast on the first violation, reporting it in the observation.
+// Run replays the case's events and verifies every checkpoint in order,
+// failing fast on the first violation and rejecting checkpoint positions
+// that do not reference a real event.
 func Run(c Case, events []Event) ([]Observation, error) {
+	if err := validateCheckpoints(c, len(events)); err != nil {
+		return nil, err
+	}
 	b := New(c.Config)
 	var observations []Observation
 	applied := 0
@@ -64,10 +71,24 @@ func Run(c Case, events []Event) ([]Observation, error) {
 		obs := verify(b, c.Name, c.Checkpoints[ci])
 		observations = append(observations, obs)
 		if !obs.Passed {
-			return observations, fmt.Errorf("case %s: trailing checkpoint %d failed: %s", c.Name, ci+1, obs.Diff)
+			return observations, fmt.Errorf("case %s: checkpoint after event %d failed: %s", c.Name, c.Checkpoints[ci].AfterEvent, obs.Diff)
 		}
 	}
 	return observations, nil
+}
+
+func validateCheckpoints(c Case, eventCount int) error {
+	prev := 0
+	for i, cp := range c.Checkpoints {
+		if cp.AfterEvent < 1 || cp.AfterEvent > eventCount {
+			return fmt.Errorf("case %s: checkpoint %d references event %d of %d", c.Name, i+1, cp.AfterEvent, eventCount)
+		}
+		if cp.AfterEvent < prev {
+			return fmt.Errorf("case %s: checkpoint %d is out of order at event %d", c.Name, i+1, cp.AfterEvent)
+		}
+		prev = cp.AfterEvent
+	}
+	return nil
 }
 
 func apply(b *Book, e Event) error {
@@ -104,61 +125,67 @@ func verify(b *Book, name string, cp Checkpoint) Observation {
 		obs.Diff = fmt.Sprintf("reason: got %q, want %q", reason, cp.ExpectReason)
 		return obs
 	}
-	if cp.ExpectState != nil {
-		got := b.State()
-		if diff, ok := stateDiff(got, *cp.ExpectState); !ok {
-			obs.Diff = diff
-			return obs
-		}
+	if cp.ExpectState == nil {
+		obs.Passed = true
+		return obs
+	}
+	diff, ok := stateDiff(b.State(), *cp.ExpectState)
+	if !ok {
+		obs.Diff = diff
+		return obs
 	}
 	obs.Passed = true
 	return obs
 }
 
-// stateDiff compares two states field by field, returning a precise diff.
+// stateDiff compares the complete serialized payloads so identity fields,
+// null versus empty arrays and absent versus present members all count.
 func stateDiff(got, want State) (string, bool) {
-	if got.Quality != want.Quality {
-		return fmt.Sprintf("quality: got %q, want %q", got.Quality, want.Quality), false
+	gotJSON, err := json.Marshal(got)
+	if err != nil {
+		return fmt.Sprintf("marshal got: %v", err), false
 	}
-	if got.BookVersion != want.BookVersion {
-		return fmt.Sprintf("book_version: got %d, want %d", got.BookVersion, want.BookVersion), false
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		return fmt.Sprintf("marshal want: %v", err), false
 	}
-	if got.Reason != want.Reason {
-		return fmt.Sprintf("reason: got %q, want %q", got.Reason, want.Reason), false
+	if string(gotJSON) == string(wantJSON) {
+		return "", true
 	}
-	for _, side := range []struct {
-		name      string
-		got, want []Level
-	}{
-		{"bids", got.Bids, want.Bids},
-		{"asks", got.Asks, want.Asks},
-	} {
-		if len(side.got) != len(side.want) {
-			return fmt.Sprintf("%s: got %d levels, want %d", side.name, len(side.got), len(side.want)), false
-		}
-		for i := range side.want {
-			if side.got[i] != side.want[i] {
-				return fmt.Sprintf("%s[%d]: got %s/%s, want %s/%s", side.name, i,
-					side.got[i].Price, side.got[i].Quantity, side.want[i].Price, side.want[i].Quantity), false
-			}
-		}
+	var gotMap, wantMap map[string]any
+	_ = json.Unmarshal(gotJSON, &gotMap)
+	_ = json.Unmarshal(wantJSON, &wantMap)
+	keys := make([]string, 0, len(gotMap)+len(wantMap))
+	seen := map[string]bool{}
+	for k := range gotMap {
+		keys = append(keys, k)
+		seen[k] = true
 	}
-	if got.Quality == QualityReady {
-		if got.SourceTimeMS != want.SourceTimeMS {
-			return fmt.Sprintf("source_time_ms: got %d, want %d", got.SourceTimeMS, want.SourceTimeMS), false
-		}
-		if got.ReceivedAtMS != want.ReceivedAtMS {
-			return fmt.Sprintf("received_at_ms: got %d, want %d", got.ReceivedAtMS, want.ReceivedAtMS), false
-		}
-		if fmt.Sprint(got.SourceSequence) != fmt.Sprint(want.SourceSequence) {
-			return fmt.Sprintf("source_sequence: got %v, want %v", got.SourceSequence, want.SourceSequence), false
+	for k := range wantMap {
+		if !seen[k] {
+			keys = append(keys, k)
 		}
 	}
-	return "", true
+	sort.Strings(keys)
+	for _, k := range keys {
+		g, gok := gotMap[k]
+		w, wok := wantMap[k]
+		if !gok || !wok || fmt.Sprint(g) != fmt.Sprint(w) {
+			return fmt.Sprintf("%s: got %s, want %s", k, presence(g, gok), presence(w, wok)), false
+		}
+	}
+	return "payloads differ byte-wise", false
+}
+
+func presence(v any, present bool) string {
+	if !present {
+		return "<absent>"
+	}
+	return fmt.Sprint(v)
 }
 
 // LoadCase reads a case file and its referenced event fixture. The events
-// path resolves relative to the case file's directory.
+// path must stay inside the case file's directory.
 func LoadCase(path string) (Case, []Event, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -174,13 +201,16 @@ func LoadCase(path string) (Case, []Event, error) {
 	if c.Events == "" {
 		return Case{}, nil, fmt.Errorf("book: case %s: missing events path", path)
 	}
-	dir := filepath.Dir(path)
-	events, err := LoadEvents(dir + "/" + c.Events)
-	if err != nil {
-		return Case{}, nil, err
-	}
 	if len(c.Checkpoints) == 0 {
 		return Case{}, nil, fmt.Errorf("book: case %s: no checkpoints", path)
+	}
+	eventsPath := filepath.Clean(c.Events)
+	if filepath.IsAbs(eventsPath) || strings.HasPrefix(eventsPath, "..") {
+		return Case{}, nil, fmt.Errorf("book: case %s: events path %q escapes the case directory", path, c.Events)
+	}
+	events, err := LoadEvents(filepath.Join(filepath.Dir(path), eventsPath))
+	if err != nil {
+		return Case{}, nil, err
 	}
 	return c, events, nil
 }

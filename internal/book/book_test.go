@@ -1,6 +1,9 @@
 package book
 
 import (
+	"encoding/json"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -14,7 +17,6 @@ func testConfig() Config {
 		QuoteAssetID:   "synthetic:USDT",
 		CatalogVersion: 1,
 		Epoch:          "book-a-1",
-		SequenceKey:    "sim-a",
 		MaxAgeMS:       500,
 		BufferLimit:    8,
 	}
@@ -46,15 +48,24 @@ func delta(start, end uint64, e int64, bids, asks []Level) Delta {
 	return Delta{StartSeq: start, EndSeq: end, EventTimeMS: e, Bids: bids, Asks: asks}
 }
 
+func readyState(ver int64, bids, asks []Level, seq string, time, recv int64) State {
+	c := testConfig()
+	st := State{Type: "book.state.v1", Mode: c.Mode, Venue: c.Venue, Instrument: c.Instrument,
+		BaseAssetID: c.BaseAssetID, QuoteAssetID: c.QuoteAssetID, CatalogVersion: c.CatalogVersion,
+		Epoch: c.Epoch, Quality: QualityReady, BookVersion: ver, Bids: bids, Asks: asks,
+		SourceSequence: map[string]string{"u": seq}, ReceivedAtMS: recv}
+	st.SourceTimeMS = &time
+	return st
+}
+
 func TestBridgeAfterSnapshot(t *testing.T) {
 	b := New(testConfig())
-	// Deltas arrive before the snapshot and must be buffered, then drained.
 	// The first buffered delta straddles lastUpdateId+1 and bridges the snapshot.
-	mustApplyDelta(t, b, delta(99, 102, 100, levels(lvl("99", "1")), nil), 90)
-	mustApplyDelta(t, b, delta(103, 104, 110, nil, levels(lvl("101", "7"))), 100)
-	mustApplySnapshot(t, b, snapshot(100, 50, levels(lvl("90", "2")), levels(lvl("100", "1"))), 110)
+	mustApplyDelta(t, b, delta(99, 102, 1000, levels(lvl("99", "1")), nil), 1005)
+	mustApplyDelta(t, b, delta(103, 104, 1100, nil, levels(lvl("101", "7"))), 1105)
+	mustApplySnapshot(t, b, snapshot(100, 1005, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1110)
 
-	ready, reason := b.Readiness(120)
+	ready, reason := b.Readiness(1120)
 	if !ready || reason != "" {
 		t.Fatalf("readiness after bridge: got %v %q", ready, reason)
 	}
@@ -62,12 +73,13 @@ func TestBridgeAfterSnapshot(t *testing.T) {
 	if st.Quality != QualityReady || st.BookVersion != 3 {
 		t.Fatalf("state: quality %s version %d", st.Quality, st.BookVersion)
 	}
-	if st.SourceSequence["sim-a"] != "104" {
+	if st.SourceSequence["u"] != "104" {
 		t.Fatalf("sequence: %v", st.SourceSequence)
 	}
-	wantBids := []Level{lvl("99", "1"), lvl("90", "2")}
-	wantAsks := []Level{lvl("100", "1"), lvl("101", "7")}
-	if diff, ok := stateDiff(st, State{Quality: QualityReady, Bids: wantBids, Asks: wantAsks, SourceTimeMS: 110, ReceivedAtMS: 100, BookVersion: 3, SourceSequence: map[string]string{"sim-a": "104"}}); !ok {
+	want := readyState(3,
+		levels(lvl("99", "1"), lvl("90", "2")),
+		levels(lvl("100", "1"), lvl("101", "7")), "104", 1100, 1105)
+	if diff, ok := stateDiff(st, want); !ok {
 		t.Fatalf("%s", diff)
 	}
 }
@@ -78,22 +90,59 @@ func TestDuplicateDeltaDiscarded(t *testing.T) {
 	mustApplyDelta(t, b, delta(101, 102, 70, levels(lvl("91", "1")), nil), 71)
 	before := b.State().BookVersion
 	mustApplyDelta(t, b, delta(99, 100, 65, levels(lvl("88", "5")), nil), 72)
-	after := b.State().BookVersion
-	if before != after {
+	if after := b.State().BookVersion; before != after {
 		t.Fatalf("duplicate applied: version %d -> %d", before, after)
 	}
-	if st := b.State(); st.Bids[0].Price != "91" || st.Bids[1].Price != "90" {
+	st := b.State()
+	if st.Bids[0].Price != "91" || st.Bids[1].Price != "90" {
 		t.Fatalf("duplicate mutated bids: %v", st.Bids)
+	}
+	if st.SourceTimeMS == nil || *st.SourceTimeMS != 70 {
+		t.Fatalf("duplicate renewed freshness: %v", st.SourceTimeMS)
+	}
+}
+
+func TestDrainDuplicateDoesNotRollBack(t *testing.T) {
+	b := New(testConfig())
+	// A buffered range the applied ID already covers must be dropped, never
+	// re-applied: the book cannot move backward to an older end ID.
+	mustApplyDelta(t, b, delta(101, 105, 1000, levels(lvl("91", "1")), nil), 1005)
+	mustApplyDelta(t, b, delta(101, 103, 1010, levels(lvl("92", "9")), nil), 1015)
+	mustApplySnapshot(t, b, snapshot(100, 995, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1020)
+	st := b.State()
+	if st.SourceSequence["u"] != "105" {
+		t.Fatalf("sequence rolled back: %v", st.SourceSequence)
+	}
+	if st.BookVersion != 2 {
+		t.Fatalf("duplicate re-applied: version %d", st.BookVersion)
+	}
+	if st.Bids[0].Price != "91" || len(st.Bids) != 2 {
+		t.Fatalf("stale quantities restored: %v", st.Bids)
+	}
+}
+
+func TestMaxSequenceDoesNotWrap(t *testing.T) {
+	b := New(testConfig())
+	mustApplyDelta(t, b, delta(101, math.MaxUint64, 1000, levels(lvl("91", "1")), nil), 1005)
+	mustApplySnapshot(t, b, snapshot(100, 995, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	st := b.State()
+	if st.SourceSequence["u"] != fmt.Sprint(uint64(math.MaxUint64)) {
+		t.Fatalf("sequence: %v", st.SourceSequence)
+	}
+	// Any further range is already covered: a duplicate must not wrap the
+	// ceiling into a spurious bridge.
+	mustApplyDelta(t, b, delta(math.MaxUint64-1, math.MaxUint64, 1010, levels(lvl("93", "1")), nil), 1015)
+	if b.State().BookVersion != 2 {
+		t.Fatal("duplicate at the sequence ceiling was applied")
 	}
 }
 
 func TestOverlapDeltaBridges(t *testing.T) {
 	b := New(testConfig())
 	mustApplySnapshot(t, b, snapshot(100, 50, levels(lvl("90", "2")), levels(lvl("100", "1"))), 60)
-	// Overlapping range starts before lastUpdateId+1 but ends past it.
 	mustApplyDelta(t, b, delta(98, 103, 70, levels(lvl("89", "1")), nil), 71)
 	st := b.State()
-	if st.SourceSequence["sim-a"] != "103" {
+	if st.SourceSequence["u"] != "103" {
 		t.Fatalf("overlap not applied: %v", st.SourceSequence)
 	}
 	if st.Bids[0].Price != "90" || st.Bids[1].Price != "89" {
@@ -103,31 +152,55 @@ func TestOverlapDeltaBridges(t *testing.T) {
 
 func TestGapInvalidatesAndSnapshotRecovers(t *testing.T) {
 	b := New(testConfig())
-	mustApplySnapshot(t, b, snapshot(100, 50, levels(lvl("90", "2")), levels(lvl("100", "1"))), 60)
-	mustApplyDelta(t, b, delta(101, 102, 70, nil, nil), 71)
-	mustApplyDelta(t, b, delta(105, 106, 80, levels(lvl("95", "1")), nil), 81)
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	mustApplyDelta(t, b, delta(101, 102, 1100, nil, nil), 1110)
+	mustApplyDelta(t, b, delta(105, 106, 1200, levels(lvl("95", "1")), nil), 1210)
 
-	if ready, reason := b.Readiness(90); ready || reason != ReasonInvalidBook {
+	if ready, reason := b.Readiness(1220); ready || reason != ReasonInvalidBook {
 		t.Fatalf("gap not detected: %v %q", ready, reason)
 	}
 	st := b.State()
 	if st.Quality != QualityInvalid || st.Reason != causeGap || len(st.Bids) != 0 || len(st.Asks) != 0 {
 		t.Fatalf("invalid state: %+v", st)
 	}
+	if st.SourceSequence["u"] != "102" || st.SourceTimeMS == nil || *st.SourceTimeMS != 1100 {
+		t.Fatalf("invalid state lost source metadata: %+v", st)
+	}
 
-	// Late deltas from the broken stream are discarded.
-	mustApplyDelta(t, b, delta(107, 108, 85, levels(lvl("96", "1")), nil), 86)
-	mustApplySnapshot(t, b, snapshot(200, 100, levels(lvl("91", "3")), levels(lvl("101", "2"))), 110)
-	mustApplyDelta(t, b, delta(201, 201, 120, nil, levels(lvl("102", "4"))), 121)
-	if ready, reason := b.Readiness(130); !ready || reason != "" {
+	mustApplyDelta(t, b, delta(107, 108, 1250, levels(lvl("96", "1")), nil), 1260)
+	mustApplySnapshot(t, b, snapshot(200, 1300, levels(lvl("91", "3")), levels(lvl("101", "2"))), 1310)
+	mustApplyDelta(t, b, delta(201, 201, 1400, nil, levels(lvl("102", "4"))), 1410)
+	if ready, reason := b.Readiness(1420); !ready || reason != "" {
 		t.Fatalf("recovery failed: %v %q", ready, reason)
 	}
 	st = b.State()
-	if st.SourceSequence["sim-a"] != "201" || st.BookVersion != 5 {
+	if st.SourceSequence["u"] != "201" || st.BookVersion != 5 {
 		t.Fatalf("recovered state: seq %v version %d", st.SourceSequence, st.BookVersion)
 	}
 	if st.Bids[0].Price != "91" || st.Asks[0].Price != "101" || st.Asks[1].Price != "102" {
 		t.Fatalf("recovered levels: %v %v", st.Bids, st.Asks)
+	}
+}
+
+func TestRestartBridgesBufferedNewGeneration(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	mustApplyDelta(t, b, delta(101, 102, 1100, nil, nil), 1110)
+	mustApplyDelta(t, b, delta(105, 106, 1200, nil, nil), 1210)
+	// The reconnected stream's first event arrives while the replacement
+	// snapshot is in flight: it must be buffered and bridge, not dropped.
+	mustApplyDelta(t, b, delta(201, 201, 1300, levels(lvl("94", "1")), nil), 1310)
+	mustApplySnapshot(t, b, snapshot(200, 1290, levels(lvl("91", "3")), levels(lvl("101", "2"))), 1320)
+	ready, reason := b.Readiness(1330)
+	if !ready || reason != "" {
+		t.Fatalf("buffered new-generation delta did not bridge: %v %q", ready, reason)
+	}
+	st := b.State()
+	if st.SourceSequence["u"] != "201" {
+		t.Fatalf("sequence: %v", st.SourceSequence)
+	}
+	if st.Bids[0].Price != "94" {
+		t.Fatalf("bridged level missing: %v", st.Bids)
 	}
 }
 
@@ -136,25 +209,23 @@ func TestBufferOverflowInvalidates(t *testing.T) {
 	cfg.BufferLimit = 3
 	b := New(cfg)
 	for i := uint64(101); i <= 104; i++ {
-		if err := b.ApplyDelta(delta(i, i, int64(i), nil, nil), int64(i)); err != nil {
+		if err := b.ApplyDelta(delta(i, i, int64(1000+i), nil, nil), int64(1005+i)); err != nil {
 			t.Fatalf("delta %d: %v", i, err)
 		}
 	}
-	if ready, reason := b.Readiness(200); ready || reason != ReasonInvalidBook {
+	if ready, reason := b.Readiness(1200); ready || reason != ReasonInvalidBook {
 		t.Fatalf("overflow not detected: %v %q", ready, reason)
 	}
-	if st := b.State(); st.Reason != causeOverflow {
-		t.Fatalf("cause: %q", st.Reason)
+	if st := b.State(); st.Reason != causeOverflow || st.BookVersion != 1 {
+		t.Fatalf("overflow state: %+v", st)
 	}
 }
 
 func TestStaleSnapshotRejected(t *testing.T) {
 	b := New(testConfig())
-	mustApplyDelta(t, b, delta(120, 122, 100, levels(lvl("99", "1")), nil), 90)
+	mustApplyDelta(t, b, delta(120, 122, 1000, levels(lvl("99", "1")), nil), 1005)
 	// The snapshot is already behind the buffered stream: no delta can bridge.
-	if err := b.ApplySnapshot(snapshot(100, 50, levels(lvl("90", "2")), levels(lvl("100", "1"))), 110); err != nil {
-		t.Fatalf("ApplySnapshot: %v", err)
-	}
+	mustApplySnapshot(t, b, snapshot(100, 50, levels(lvl("90", "2")), levels(lvl("100", "1"))), 110)
 	if ready, reason := b.Readiness(120); ready || reason != ReasonInvalidBook {
 		t.Fatalf("stale snapshot accepted: %v %q", ready, reason)
 	}
@@ -165,20 +236,21 @@ func TestStaleSnapshotRejected(t *testing.T) {
 
 func TestInterruptBlocksUntilSnapshot(t *testing.T) {
 	b := New(testConfig())
-	mustApplySnapshot(t, b, snapshot(100, 50, levels(lvl("90", "2")), levels(lvl("100", "1"))), 60)
-	if err := b.Interrupt("", 70); err != nil {
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	if err := b.Interrupt("", 1100); err != nil {
 		t.Fatalf("Interrupt: %v", err)
 	}
-	if ready, reason := b.Readiness(80); ready || reason != ReasonInvalidBook {
+	if ready, reason := b.Readiness(1110); ready || reason != ReasonInvalidBook {
 		t.Fatalf("interrupt ignored: %v %q", ready, reason)
 	}
-	mustApplyDelta(t, b, delta(101, 101, 90, nil, nil), 91)
-	if ready, _ := b.Readiness(95); ready {
-		t.Fatal("delta restored a book without a snapshot")
+	// Stream events keep buffering for the replacement snapshot.
+	mustApplyDelta(t, b, delta(101, 101, 1150, levels(lvl("92", "1")), nil), 1160)
+	if ready, _ := b.Readiness(1165); ready {
+		t.Fatal("a buffered event made the book ready without a snapshot")
 	}
-	mustApplySnapshot(t, b, snapshot(150, 100, levels(lvl("92", "1")), levels(lvl("102", "2"))), 110)
-	mustApplyDelta(t, b, delta(151, 151, 110, nil, levels(lvl("103", "1"))), 115)
-	if ready, reason := b.Readiness(120); !ready || reason != "" {
+	mustApplySnapshot(t, b, snapshot(150, 1200, levels(lvl("92", "1")), levels(lvl("102", "2"))), 1210)
+	mustApplyDelta(t, b, delta(151, 151, 1250, nil, levels(lvl("103", "1"))), 1255)
+	if ready, reason := b.Readiness(1260); !ready || reason != "" {
 		t.Fatalf("no recovery: %v %q", ready, reason)
 	}
 }
@@ -190,12 +262,11 @@ func TestFreshnessExpiryDuringSilence(t *testing.T) {
 	if ready, reason := b.Readiness(1600); !ready || reason != "" {
 		t.Fatalf("fresh book blocked: %v %q", ready, reason)
 	}
-	// 500 ms of silence past the last event time expires readiness.
+	if ready, reason := b.Readiness(1900); !ready || reason != "" {
+		t.Fatalf("inclusive boundary must stay fresh: %v %q", ready, reason)
+	}
 	if ready, reason := b.Readiness(1901); ready || reason != ReasonStaleBook {
 		t.Fatalf("silence not expired: %v %q", ready, reason)
-	}
-	if ready, reason := b.Readiness(1900); !ready || reason != "" {
-		t.Fatalf("boundary: %v %q", ready, reason)
 	}
 }
 
@@ -206,6 +277,34 @@ func TestZeroQuantityDeletesLevel(t *testing.T) {
 	st := b.State()
 	if len(st.Bids) != 1 || st.Bids[0].Price != "90" {
 		t.Fatalf("zero level not deleted: %v", st.Bids)
+	}
+}
+
+func TestDeleteLastAskBlocksCalculations(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	mustApplyDelta(t, b, delta(101, 101, 1100, nil, levels(lvl("100", "0"))), 1110)
+	if ready, reason := b.Readiness(1200); ready || reason != ReasonEmptySide {
+		t.Fatalf("empty book still eligible: %v %q", ready, reason)
+	}
+	st := b.State()
+	if st.Quality != QualityInvalid || st.Reason != ReasonEmptySide || len(st.Asks) != 0 {
+		t.Fatalf("state and readiness disagree: %+v", st)
+	}
+}
+
+func TestPriceIdentityAcrossSpellings(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 50, levels(lvl("90.00", "2")), levels(lvl("100.00", "1"))), 60)
+	// Equivalent spellings address the same level; they must never fork it.
+	mustApplyDelta(t, b, delta(101, 101, 70, levels(lvl("90.0", "5")), nil), 71)
+	st := b.State()
+	if len(st.Bids) != 1 || st.Bids[0].Price != "90.0" || st.Bids[0].Quantity != "5" {
+		t.Fatalf("level forked: %v", st.Bids)
+	}
+	mustApplyDelta(t, b, delta(102, 102, 80, levels(lvl("90.0000", "0")), nil), 81)
+	if st = b.State(); len(st.Bids) != 0 {
+		t.Fatalf("delete missed the stored spelling: %v", st.Bids)
 	}
 }
 
@@ -238,6 +337,26 @@ func TestMalformedWireRejected(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exceeds end") {
 		t.Fatalf("inverted range accepted: %v", err)
 	}
+	err = b.ApplySnapshot(snapshot(100, 50, levels(lvl("90", "0")), levels(lvl("100", "1"))), 60)
+	if err == nil || !strings.Contains(err.Error(), "snapshot quantity must be positive") {
+		t.Fatalf("zero snapshot size accepted: %v", err)
+	}
+}
+
+func TestClockPolicyRejected(t *testing.T) {
+	b := New(testConfig())
+	err := b.ApplyDelta(delta(101, 101, 2000, nil, nil), 1000)
+	if err == nil || !strings.Contains(err.Error(), "future") {
+		t.Fatalf("future event time accepted: %v", err)
+	}
+	err = b.ApplyDelta(delta(101, 101, 0, nil, nil), 1000)
+	if err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("zero event time accepted: %v", err)
+	}
+	err = b.ApplySnapshot(snapshot(100, 2000, levels(lvl("90", "1")), levels(lvl("100", "1"))), 1000)
+	if err == nil || !strings.Contains(err.Error(), "future") {
+		t.Fatalf("future snapshot time accepted: %v", err)
+	}
 }
 
 func TestEmptySideStaysNotReady(t *testing.T) {
@@ -246,7 +365,113 @@ func TestEmptySideStaysNotReady(t *testing.T) {
 	if ready, reason := b.Readiness(70); ready || reason != ReasonSyncing {
 		t.Fatalf("empty ask side ready: %v %q", ready, reason)
 	}
-	if st := b.State(); st.Quality != QualityInvalid || st.Reason != "empty_side" {
+	if st := b.State(); st.Quality != QualityInvalid || st.Reason != ReasonSyncing {
 		t.Fatalf("state: %+v", st)
 	}
+}
+
+func TestOriginalBinanceFramesDecode(t *testing.T) {
+	var delta Event
+	raw := `{"e":"depthUpdate","E":1500,"s":"BTCUSDT","U":101,"u":102,"b":[["99.50000000","1.00000000"]],"a":[],"receivedAtMs":1510}`
+	if err := json.Unmarshal([]byte(raw), &delta); err != nil {
+		t.Fatalf("original depthUpdate frame rejected: %v", err)
+	}
+	if delta.Kind != KindDelta || delta.U != 101 || delta.UEnd != 102 || delta.E != 1500 || delta.ReceivedAtMS != 1510 {
+		t.Fatalf("decoded: %+v", delta)
+	}
+	var snap Event
+	raw = `{"lastUpdateId":100,"bids":[["90.00000000","2.00000000"]],"asks":[["100.00000000","1.00000000"]],"receivedAtMs":110}`
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		t.Fatalf("original REST snapshot frame rejected: %v", err)
+	}
+	if snap.Kind != KindSnapshot || snap.LastUpdateID != 100 {
+		t.Fatalf("decoded: %+v", snap)
+	}
+	var missing Event
+	raw = `{"e":"depthUpdate","E":1500,"u":102,"b":[],"a":[],"receivedAtMs":1510}`
+	if err := json.Unmarshal([]byte(raw), &missing); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("missing U silently decoded: %v", err)
+	}
+	var pair Event
+	raw = `{"kind":"delta","U":1,"u":2,"E":10,"b":[["p","q","x"]],"a":[],"receivedAtMs":11}`
+	if err := json.Unmarshal([]byte(raw), &pair); err == nil || !strings.Contains(err.Error(), "3 fields") {
+		t.Fatalf("overlong wire pair accepted: %v", err)
+	}
+}
+
+func TestComparatorRejectsWrongIdentity(t *testing.T) {
+	got := New(testConfig()).State()
+	want := got
+	want.Instrument = "ETH/USDT"
+	if diff, ok := stateDiff(got, want); ok {
+		t.Fatalf("wrong instrument passed: %s", diff)
+	} else if !strings.Contains(diff, "instrument") {
+		t.Fatalf("diff lacks identity field: %s", diff)
+	}
+}
+
+func TestRunRejectsOutOfRangeCheckpoint(t *testing.T) {
+	c := Case{Name: "bounds", Config: testConfig(),
+		Checkpoints: []Checkpoint{{AfterEvent: 1000, NowMS: 1, ExpectReady: false, ExpectReason: ReasonSyncing}}}
+	events := []Event{{Kind: KindSnapshot, ReceivedAtMS: 1}}
+	if _, err := Run(c, events); err == nil || !strings.Contains(err.Error(), "references event") {
+		t.Fatalf("fictional checkpoint accepted: %v", err)
+	}
+}
+
+func TestEmittedStatesSatisfyContractShape(t *testing.T) {
+	cfg := testConfig()
+	check := func(st State) {
+		t.Helper()
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if v, ok := m["book_version"].(float64); !ok || v < 1 {
+			t.Fatalf("book_version must be >= 1: %s", raw)
+		}
+		for _, side := range []string{"bids", "asks"} {
+			arr, ok := m[side].([]any)
+			if !ok {
+				t.Fatalf("%s must be an array, not null: %s", side, raw)
+			}
+			for _, e := range arr {
+				lvl := e.(map[string]any)
+				if s, _ := lvl["price"].(string); s == "" || s[0] == '0' && len(s) > 1 && s[1] != '.' {
+					t.Fatalf("invalid level price: %s", raw)
+				}
+			}
+		}
+		if _, ok := m["source_sequence"].(map[string]any); !ok {
+			t.Fatalf("source_sequence must be an object: %s", raw)
+		}
+		if st.Quality == QualityInvalid {
+			if _, ok := m["reason"]; !ok || len(m["bids"].([]any)) != 0 || len(m["asks"].([]any)) != 0 {
+				t.Fatalf("invalid state shape: %s", raw)
+			}
+		} else {
+			if _, ok := m["reason"]; ok {
+				t.Fatalf("ready state carries a reason: %s", raw)
+			}
+			if _, ok := m["source_time_ms"].(float64); !ok {
+				t.Fatalf("ready state lacks exchange time: %s", raw)
+			}
+			if len(m["bids"].([]any)) == 0 || len(m["asks"].([]any)) == 0 {
+				t.Fatalf("ready state has an empty side: %s", raw)
+			}
+		}
+	}
+	// Pristine state, an invalidated stream and a ready book must all hold.
+	check(New(cfg).State())
+	broken := New(cfg)
+	_ = broken.Interrupt("", 10)
+	check(broken.State())
+	ready := New(cfg)
+	mustApplySnapshot(t, ready, snapshot(100, 50, levels(lvl("90", "2")), levels(lvl("100", "1"))), 60)
+	mustApplyDelta(t, ready, delta(101, 101, 70, nil, nil), 71)
+	check(ready.State())
 }

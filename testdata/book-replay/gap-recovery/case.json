@@ -1,6 +1,6 @@
 {
  "name": "gap-recovery",
- "description": "A sequence hole invalidates the book; calculations stay blocked until a fresh snapshot recovers.",
+ "description": "A sequence hole invalidates the book and preserves source metadata; later events buffer until a fresh snapshot recovers.",
  "config": {
   "mode": "synthetic",
   "venue": "binance",
@@ -9,7 +9,6 @@
   "quote_asset_id": "synthetic:USDT",
   "catalog_version": 1,
   "epoch": "book-binance-1",
-  "sequence_key": "binance",
   "max_age_ms": 500,
   "buffer_limit": 8
  },
@@ -30,10 +29,15 @@
     "catalog_version": 1,
     "epoch": "book-binance-1",
     "book_version": 3,
+    "source_sequence": {
+     "u": "102"
+    },
     "source_time_ms": 1100,
     "received_at_ms": 1110,
     "quality": "invalid",
-    "reason": "gap"
+    "reason": "gap",
+    "bids": [],
+    "asks": []
    }
   },
   {
@@ -41,6 +45,12 @@
    "nowMs": 1265,
    "expectReady": false,
    "expectReason": "invalid_book"
+  },
+  {
+   "afterEvent": 5,
+   "nowMs": 1315,
+   "expectReady": false,
+   "expectReason": "syncing"
   },
   {
    "afterEvent": 6,
@@ -57,7 +67,7 @@
     "epoch": "book-binance-1",
     "book_version": 5,
     "source_sequence": {
-     "binance": "201"
+     "u": "201"
     },
     "source_time_ms": 1400,
     "received_at_ms": 1410,

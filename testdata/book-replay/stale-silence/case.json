@@ -1,6 +1,6 @@
 {
  "name": "stale-silence",
- "description": "Freshness expires during silence past max_age_ms; a later event makes the book fresh again.",
+ "description": "Freshness expires during silence past max_age_ms with the boundary inclusive; a later event makes the book fresh again.",
  "config": {
   "mode": "synthetic",
   "venue": "binance",
@@ -9,7 +9,6 @@
   "quote_asset_id": "synthetic:USDT",
   "catalog_version": 1,
   "epoch": "book-binance-1",
-  "sequence_key": "binance",
   "max_age_ms": 500,
   "buffer_limit": 8
  },
@@ -30,7 +29,7 @@
     "epoch": "book-binance-1",
     "book_version": 2,
     "source_sequence": {
-     "binance": "101"
+     "u": "101"
     },
     "source_time_ms": 10100,
     "received_at_ms": 10110,
@@ -55,6 +54,11 @@
   },
   {
    "afterEvent": 2,
+   "nowMs": 10600,
+   "expectReady": true
+  },
+  {
+   "afterEvent": 2,
    "nowMs": 10700,
    "expectReady": false,
    "expectReason": "stale_book"
@@ -74,7 +78,7 @@
     "epoch": "book-binance-1",
     "book_version": 3,
     "source_sequence": {
-     "binance": "102"
+     "u": "102"
     },
     "source_time_ms": 10800,
     "received_at_ms": 10810,
