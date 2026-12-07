@@ -72,14 +72,12 @@ func (b *Book) State() State {
 		Bids:           []Level{},
 		Asks:           []Level{},
 	}
-	if st.BookVersion < 1 {
-		st.BookVersion = 1
-	}
 	if b.lastSeqKey != "" {
 		st.SourceSequence[b.lastSeqKey] = fmt.Sprintf("%d", b.lastUpdateID)
 	}
 	if b.lastEventMS > 0 {
-		st.SourceTimeMS = &b.lastEventMS
+		sourceTime := b.lastEventMS
+		st.SourceTimeMS = &sourceTime
 	}
 	if b.eligible() {
 		st.Quality = QualityReady

@@ -3,22 +3,26 @@ package book
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 )
 
+// maxCaseBytes bounds the case document itself, matching the loader caps.
+const maxCaseBytes = 1 << 20
+
 // Checkpoint verifies the book after the first AfterEvent replay events,
 // evaluating readiness at NowMS and comparing the complete serialized
 // book.state.v1 payload. Expectations are authored independently of the
 // engine; AfterEvent must reference a real event position in 1..len(events).
 type Checkpoint struct {
-	AfterEvent   int    `json:"afterEvent"`
-	NowMS        int64  `json:"nowMs"`
-	ExpectReady  bool   `json:"expectReady"`
-	ExpectReason string `json:"expectReason,omitempty"`
-	ExpectState  *State `json:"expectState,omitempty"`
+	AfterEvent   int             `json:"afterEvent"`
+	NowMS        int64           `json:"nowMs"`
+	ExpectReady  bool            `json:"expectReady"`
+	ExpectReason string          `json:"expectReason,omitempty"`
+	ExpectState  json.RawMessage `json:"expectState,omitempty"`
 }
 
 // Case wires one replay scenario: a config, an NDJSON event file relative to
@@ -107,6 +111,8 @@ func apply(b *Book, e Event) error {
 		return b.ApplyDelta(d, e.ReceivedAtMS)
 	case KindInterrupt:
 		return b.Interrupt(e.Reason, e.ReceivedAtMS)
+	case KindEpoch:
+		return b.NewEpoch(e.Reason)
 	default:
 		return fmt.Errorf("book: unknown event kind %q", e.Kind)
 	}
@@ -125,11 +131,11 @@ func verify(b *Book, name string, cp Checkpoint) Observation {
 		obs.Diff = fmt.Sprintf("reason: got %q, want %q", reason, cp.ExpectReason)
 		return obs
 	}
-	if cp.ExpectState == nil {
+	if len(cp.ExpectState) == 0 {
 		obs.Passed = true
 		return obs
 	}
-	diff, ok := stateDiff(b.State(), *cp.ExpectState)
+	diff, ok := stateDiff(b.State(), cp.ExpectState)
 	if !ok {
 		obs.Diff = diff
 		return obs
@@ -138,23 +144,23 @@ func verify(b *Book, name string, cp Checkpoint) Observation {
 	return obs
 }
 
-// stateDiff compares the complete serialized payloads so identity fields,
-// null versus empty arrays and absent versus present members all count.
-func stateDiff(got, want State) (string, bool) {
+// stateDiff compares the complete serialized engine payload against the raw
+// expected JSON so identity fields, null versus empty arrays and absent
+// versus present members all count, without re-marshaling the expectation
+// through the producer's own type.
+func stateDiff(got State, wantRaw json.RawMessage) (string, bool) {
 	gotJSON, err := json.Marshal(got)
 	if err != nil {
 		return fmt.Sprintf("marshal got: %v", err), false
 	}
-	wantJSON, err := json.Marshal(want)
-	if err != nil {
-		return fmt.Sprintf("marshal want: %v", err), false
-	}
-	if string(gotJSON) == string(wantJSON) {
-		return "", true
-	}
 	var gotMap, wantMap map[string]any
 	_ = json.Unmarshal(gotJSON, &gotMap)
-	_ = json.Unmarshal(wantJSON, &wantMap)
+	_ = json.Unmarshal(wantRaw, &wantMap)
+	gotCanonical, _ := json.Marshal(gotMap)
+	wantCanonical, _ := json.Marshal(wantMap)
+	if string(gotCanonical) == string(wantCanonical) {
+		return "", true
+	}
 	keys := make([]string, 0, len(gotMap)+len(wantMap))
 	seen := map[string]bool{}
 	for k := range gotMap {
@@ -187,7 +193,12 @@ func presence(v any, present bool) string {
 // LoadCase reads a case file and its referenced event fixture. The events
 // path must stay inside the case file's directory.
 func LoadCase(path string) (Case, []Event, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return Case{}, nil, fmt.Errorf("book: open case %s: %w", path, err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxCaseBytes))
 	if err != nil {
 		return Case{}, nil, fmt.Errorf("book: read case %s: %w", path, err)
 	}
@@ -208,7 +219,19 @@ func LoadCase(path string) (Case, []Event, error) {
 	if filepath.IsAbs(eventsPath) || strings.HasPrefix(eventsPath, "..") {
 		return Case{}, nil, fmt.Errorf("book: case %s: events path %q escapes the case directory", path, c.Events)
 	}
-	events, err := LoadEvents(filepath.Join(filepath.Dir(path), eventsPath))
+	dir := filepath.Dir(path)
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return Case{}, nil, fmt.Errorf("book: resolve case dir %s: %w", dir, err)
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(dir, eventsPath))
+	if err != nil {
+		return Case{}, nil, fmt.Errorf("book: resolve events %s: %w", eventsPath, err)
+	}
+	if resolved != realDir && !strings.HasPrefix(resolved, realDir+string(filepath.Separator)) {
+		return Case{}, nil, fmt.Errorf("book: case %s: events path %q escapes the case directory", path, c.Events)
+	}
+	events, err := LoadEvents(resolved)
 	if err != nil {
 		return Case{}, nil, err
 	}

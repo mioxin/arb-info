@@ -100,8 +100,9 @@ func New(cfg Config) *Book {
 		cfg.DeltaSeqKey = "u"
 	}
 	return &Book{
-		cfg:   cfg,
-		sides: map[string]map[string]Level{"bids": {}, "asks": {}},
+		cfg:         cfg,
+		sides:       map[string]map[string]Level{"bids": {}, "asks": {}},
+		bookVersion: 1,
 	}
 }
 
@@ -158,17 +159,9 @@ func (b *Book) ApplyDelta(d Delta, receivedAtMS int64) error {
 		}
 		return nil
 	}
-	if d.EndSeq <= b.lastUpdateID {
-		return nil
+	if err := b.disposition(d, receivedAtMS); err != nil {
+		return err
 	}
-	next, ok := nextSeq(b.lastUpdateID)
-	if !ok || d.StartSeq > next {
-		if b.ready {
-			return b.invalidate(causeGap)
-		}
-		return b.invalidate(causeStaleSnapshot)
-	}
-	b.applyDelta(d, receivedAtMS)
 	return b.drainBuffer()
 }
 
@@ -180,6 +173,23 @@ func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
 		cause = causeInterrupt
 	}
 	return b.invalidate(cause)
+}
+
+// NewEpoch switches the connection generation after a reconnect: the old
+// generation's buffered events and source metadata are dropped, and the
+// book stays invalid until the new stream's snapshot bridges.
+func (b *Book) NewEpoch(epoch string) error {
+	if epoch == "" || epoch == b.cfg.Epoch {
+		return fmt.Errorf("book: epoch %q is not a new generation", epoch)
+	}
+	b.cfg.Epoch = epoch
+	b.sides["bids"] = map[string]Level{}
+	b.sides["asks"] = map[string]Level{}
+	b.lastUpdateID = 0
+	b.lastSeqKey = ""
+	b.lastEventMS = 0
+	b.lastReceivedMS = 0
+	return b.invalidate("epoch_change")
 }
 
 func (b *Book) invalidate(cause string) error {
@@ -217,18 +227,28 @@ func (b *Book) drainBuffer() error {
 	for len(b.buffer) > 0 {
 		bd := b.buffer[0]
 		b.buffer = b.buffer[1:]
-		if bd.delta.EndSeq <= b.lastUpdateID {
-			continue
+		if err := b.disposition(bd.delta, bd.at); err != nil {
+			return err
 		}
-		next, ok := nextSeq(b.lastUpdateID)
-		if !ok || bd.delta.StartSeq > next {
-			if b.ready {
-				return b.invalidate(causeGap)
-			}
-			return b.invalidate(causeStaleSnapshot)
-		}
-		b.applyDelta(bd.delta, bd.at)
 	}
+	return nil
+}
+
+// disposition orders one delta against the current ID: a covered range is
+// a duplicate and is dropped, a bridgeable range is applied, and a hole
+// reports a gap once a bridge exists or a stale snapshot before one does.
+func (b *Book) disposition(d Delta, receivedAtMS int64) error {
+	if d.EndSeq <= b.lastUpdateID {
+		return nil
+	}
+	next, ok := nextSeq(b.lastUpdateID)
+	if !ok || d.StartSeq > next {
+		if b.ready {
+			return b.invalidate(causeGap)
+		}
+		return b.invalidate(causeStaleSnapshot)
+	}
+	b.applyDelta(d, receivedAtMS)
 	return nil
 }
 

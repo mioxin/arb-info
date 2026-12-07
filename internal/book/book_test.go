@@ -48,14 +48,18 @@ func delta(start, end uint64, e int64, bids, asks []Level) Delta {
 	return Delta{StartSeq: start, EndSeq: end, EventTimeMS: e, Bids: bids, Asks: asks}
 }
 
-func readyState(ver int64, bids, asks []Level, seq string, time, recv int64) State {
+func readyState(ver int64, bids, asks []Level, seq string, time, recv int64) json.RawMessage {
 	c := testConfig()
 	st := State{Type: "book.state.v1", Mode: c.Mode, Venue: c.Venue, Instrument: c.Instrument,
 		BaseAssetID: c.BaseAssetID, QuoteAssetID: c.QuoteAssetID, CatalogVersion: c.CatalogVersion,
 		Epoch: c.Epoch, Quality: QualityReady, BookVersion: ver, Bids: bids, Asks: asks,
 		SourceSequence: map[string]string{"u": seq}, ReceivedAtMS: recv}
 	st.SourceTimeMS = &time
-	return st
+	raw, err := json.Marshal(st)
+	if err != nil {
+		panic(err)
+	}
+	return raw
 }
 
 func TestBridgeAfterSnapshot(t *testing.T) {
@@ -70,13 +74,13 @@ func TestBridgeAfterSnapshot(t *testing.T) {
 		t.Fatalf("readiness after bridge: got %v %q", ready, reason)
 	}
 	st := b.State()
-	if st.Quality != QualityReady || st.BookVersion != 3 {
+	if st.Quality != QualityReady || st.BookVersion != 4 {
 		t.Fatalf("state: quality %s version %d", st.Quality, st.BookVersion)
 	}
 	if st.SourceSequence["u"] != "104" {
 		t.Fatalf("sequence: %v", st.SourceSequence)
 	}
-	want := readyState(3,
+	want := readyState(4,
 		levels(lvl("99", "1"), lvl("90", "2")),
 		levels(lvl("100", "1"), lvl("101", "7")), "104", 1100, 1105)
 	if diff, ok := stateDiff(st, want); !ok {
@@ -113,7 +117,7 @@ func TestDrainDuplicateDoesNotRollBack(t *testing.T) {
 	if st.SourceSequence["u"] != "105" {
 		t.Fatalf("sequence rolled back: %v", st.SourceSequence)
 	}
-	if st.BookVersion != 2 {
+	if st.BookVersion != 3 {
 		t.Fatalf("duplicate re-applied: version %d", st.BookVersion)
 	}
 	if st.Bids[0].Price != "91" || len(st.Bids) != 2 {
@@ -132,7 +136,7 @@ func TestMaxSequenceDoesNotWrap(t *testing.T) {
 	// Any further range is already covered: a duplicate must not wrap the
 	// ceiling into a spurious bridge.
 	mustApplyDelta(t, b, delta(math.MaxUint64-1, math.MaxUint64, 1010, levels(lvl("93", "1")), nil), 1015)
-	if b.State().BookVersion != 2 {
+	if b.State().BookVersion != 3 {
 		t.Fatal("duplicate at the sequence ceiling was applied")
 	}
 }
@@ -174,7 +178,7 @@ func TestGapInvalidatesAndSnapshotRecovers(t *testing.T) {
 		t.Fatalf("recovery failed: %v %q", ready, reason)
 	}
 	st = b.State()
-	if st.SourceSequence["u"] != "201" || st.BookVersion != 5 {
+	if st.SourceSequence["u"] != "201" || st.BookVersion != 6 {
 		t.Fatalf("recovered state: seq %v version %d", st.SourceSequence, st.BookVersion)
 	}
 	if st.Bids[0].Price != "91" || st.Asks[0].Price != "101" || st.Asks[1].Price != "102" {
@@ -216,7 +220,7 @@ func TestBufferOverflowInvalidates(t *testing.T) {
 	if ready, reason := b.Readiness(1200); ready || reason != ReasonInvalidBook {
 		t.Fatalf("overflow not detected: %v %q", ready, reason)
 	}
-	if st := b.State(); st.Reason != causeOverflow || st.BookVersion != 1 {
+	if st := b.State(); st.Reason != causeOverflow || st.BookVersion != 2 {
 		t.Fatalf("overflow state: %+v", st)
 	}
 }
@@ -401,9 +405,17 @@ func TestOriginalBinanceFramesDecode(t *testing.T) {
 
 func TestComparatorRejectsWrongIdentity(t *testing.T) {
 	got := New(testConfig()).State()
-	want := got
-	want.Instrument = "ETH/USDT"
-	if diff, ok := stateDiff(got, want); ok {
+	gotJSON, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(gotJSON, &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	m["instrument"] = "ETH/USDT"
+	wrong, _ := json.Marshal(m)
+	if diff, ok := stateDiff(got, wrong); ok {
 		t.Fatalf("wrong instrument passed: %s", diff)
 	} else if !strings.Contains(diff, "instrument") {
 		t.Fatalf("diff lacks identity field: %s", diff)
@@ -474,4 +486,79 @@ func TestEmittedStatesSatisfyContractShape(t *testing.T) {
 	mustApplySnapshot(t, ready, snapshot(100, 50, levels(lvl("90", "2")), levels(lvl("100", "1"))), 60)
 	mustApplyDelta(t, ready, delta(101, 101, 70, nil, nil), 71)
 	check(ready.State())
+}
+func TestComparatorRejectsForbiddenMemberOnReady(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	mustApplyDelta(t, b, delta(101, 101, 1100, nil, nil), 1110)
+	got := b.State()
+	gotJSON, _ := json.Marshal(got)
+	var m map[string]any
+	_ = json.Unmarshal(gotJSON, &m)
+	m["reason"] = nil
+	tainted, _ := json.Marshal(m)
+	if diff, ok := stateDiff(got, tainted); ok {
+		t.Fatalf("ready state with reason:null passed: %s", diff)
+	} else if !strings.Contains(diff, "reason") {
+		t.Fatalf("diff lacks the forbidden member: %s", diff)
+	}
+}
+
+func TestPublishedStatesAreStable(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	retained := b.State()
+	if retained.SourceTimeMS == nil || *retained.SourceTimeMS != 1000 {
+		t.Fatalf("retained clock: %v", retained.SourceTimeMS)
+	}
+	mustApplyDelta(t, b, delta(101, 101, 1100, nil, nil), 1110)
+	if *retained.SourceTimeMS != 1000 {
+		t.Fatalf("retained state mutated: %d", *retained.SourceTimeMS)
+	}
+}
+
+func TestRevisionProgressesFromPristine(t *testing.T) {
+	b := New(testConfig())
+	pristine := b.State()
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	first := b.State()
+	if pristine.BookVersion != 1 || first.BookVersion != 2 {
+		t.Fatalf("pristine %d and first snapshot %d share a revision", pristine.BookVersion, first.BookVersion)
+	}
+}
+
+func TestNewEpochDropsOldGeneration(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	mustApplyDelta(t, b, delta(101, 102, 1100, nil, nil), 1110)
+	if err := b.NewEpoch("book-binance-2"); err != nil {
+		t.Fatalf("NewEpoch: %v", err)
+	}
+	if err := b.NewEpoch("book-binance-2"); err == nil {
+		t.Fatal("re-entering the same epoch accepted")
+	}
+	st := b.State()
+	if st.Quality != QualityInvalid || st.Reason != "epoch_change" || st.Epoch != "book-binance-2" {
+		t.Fatalf("epoch switch state: %+v", st)
+	}
+	if st.SourceSequence["u"] != "" || st.SourceTimeMS != nil {
+		t.Fatalf("old generation metadata leaked: %+v", st)
+	}
+	mustApplyDelta(t, b, delta(201, 201, 1200, levels(lvl("94", "1")), nil), 1210)
+	mustApplySnapshot(t, b, snapshot(200, 1250, levels(lvl("91", "3")), levels(lvl("101", "2"))), 1260)
+	ready, reason := b.Readiness(1270)
+	if !ready || reason != "" {
+		t.Fatalf("new generation did not bridge: %v %q", ready, reason)
+	}
+	if st = b.State(); st.Epoch != "book-binance-2" || st.SourceSequence["u"] != "201" {
+		t.Fatalf("new generation state: %+v", st)
+	}
+}
+
+func TestIncompleteDepthUpdateRejected(t *testing.T) {
+	var e Event
+	raw := "{\"e\":\"depthUpdate\",\"E\":1500,\"U\":101,\"u\":102,\"b\":[[\"99.5\",\"1\"]],\"receivedAtMs\":1510}"
+	if err := json.Unmarshal([]byte(raw), &e); err == nil || !strings.Contains(err.Error(), "b or a side array") {
+		t.Fatalf("delta without both side arrays accepted: %v", err)
+	}
 }

@@ -1,6 +1,6 @@
 {
  "name": "reconnect",
- "description": "A dropped stream invalidates the book; new-generation events buffer and bridge after the reconnect snapshot.",
+ "description": "A reconnect switches the connection epoch: the old generation's buffer and metadata are dropped, and a new-generation event received before the replacement snapshot bridges it.",
  "config": {
   "mode": "synthetic",
   "venue": "binance",
@@ -27,27 +27,19 @@
     "base_asset_id": "synthetic:BTC",
     "quote_asset_id": "synthetic:USDT",
     "catalog_version": 1,
-    "epoch": "book-binance-1",
-    "book_version": 2,
-    "source_sequence": {
-     "lastUpdateId": "100"
-    },
-    "source_time_ms": 1000,
-    "received_at_ms": 1010,
+    "epoch": "book-binance-2",
+    "book_version": 3,
+    "source_sequence": {},
+    "source_time_ms": null,
+    "received_at_ms": 0,
     "quality": "invalid",
-    "reason": "interrupt",
+    "reason": "epoch_change",
     "bids": [],
     "asks": []
    }
   },
   {
    "afterEvent": 4,
-   "nowMs": 1215,
-   "expectReady": false,
-   "expectReason": "syncing"
-  },
-  {
-   "afterEvent": 5,
    "nowMs": 1320,
    "expectReady": true,
    "expectState": {
@@ -58,32 +50,70 @@
     "base_asset_id": "synthetic:BTC",
     "quote_asset_id": "synthetic:USDT",
     "catalog_version": 1,
-    "epoch": "book-binance-1",
-    "book_version": 4,
+    "epoch": "book-binance-2",
+    "book_version": 5,
     "source_sequence": {
-     "u": "152"
+     "u": "201"
     },
-    "source_time_ms": 1300,
-    "received_at_ms": 1310,
+    "source_time_ms": 1250,
+    "received_at_ms": 1260,
     "quality": "ready",
     "bids": [
      {
-      "price": "93.00000000",
+      "price": "91.00000000",
       "quantity": "1.00000000"
      },
      {
-      "price": "92.00000000",
-      "quantity": "1.00000000"
+      "price": "90.00000000",
+      "quantity": "2.00000000"
      }
     ],
     "asks": [
      {
-      "price": "102.00000000",
-      "quantity": "2.00000000"
+      "price": "100.00000000",
+      "quantity": "1.00000000"
+     }
+    ]
+   }
+  },
+  {
+   "afterEvent": 5,
+   "nowMs": 1420,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-2",
+    "book_version": 6,
+    "source_sequence": {
+     "u": "202"
+    },
+    "source_time_ms": 1400,
+    "received_at_ms": 1410,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "91.00000000",
+      "quantity": "1.00000000"
      },
      {
-      "price": "103.00000000",
-      "quantity": "3.00000000"
+      "price": "90.00000000",
+      "quantity": "2.00000000"
+     }
+    ],
+    "asks": [
+     {
+      "price": "100.00000000",
+      "quantity": "1.00000000"
+     },
+     {
+      "price": "101.00000000",
+      "quantity": "5.00000000"
      }
     ]
    }

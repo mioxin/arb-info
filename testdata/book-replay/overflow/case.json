@@ -28,7 +28,7 @@
     "quote_asset_id": "synthetic:USDT",
     "catalog_version": 1,
     "epoch": "book-binance-1",
-    "book_version": 1,
+    "book_version": 2,
     "source_sequence": {},
     "source_time_ms": null,
     "received_at_ms": 0,
@@ -57,7 +57,7 @@
     "quote_asset_id": "synthetic:USDT",
     "catalog_version": 1,
     "epoch": "book-binance-1",
-    "book_version": 3,
+    "book_version": 4,
     "source_sequence": {
      "u": "111"
     },

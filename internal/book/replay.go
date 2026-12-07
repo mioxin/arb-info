@@ -15,6 +15,7 @@ const (
 	KindSnapshot  = "snapshot"
 	KindDelta     = "delta"
 	KindInterrupt = "interrupt"
+	KindEpoch     = "epoch"
 )
 
 // Loader caps keep fixture ingestion bounded: no line, event or byte count
@@ -92,6 +93,13 @@ func (e *Event) UnmarshalJSON(raw []byte) error {
 			e.Reason = *w.Reason
 		}
 		return nil
+	case KindEpoch:
+		if w.Reason == nil {
+			return fmt.Errorf("book: epoch event missing the generation id")
+		}
+		e.Kind = KindEpoch
+		e.Reason = *w.Reason
+		return nil
 	case KindSnapshot:
 		if w.UpdateID == nil || w.Bids == nil || w.Asks == nil {
 			return fmt.Errorf("book: snapshot missing lastUpdateId, bids or asks")
@@ -106,6 +114,9 @@ func (e *Event) UnmarshalJSON(raw []byte) error {
 	case KindDelta:
 		if w.U == nil || w.UEnd == nil || w.E == nil {
 			return fmt.Errorf("book: depthUpdate missing U, u or E")
+		}
+		if w.B == nil || w.A == nil {
+			return fmt.Errorf("book: depthUpdate missing the b or a side array")
 		}
 		e.Kind = KindDelta
 		e.U, e.UEnd, e.E = *w.U, *w.UEnd, *w.E
