@@ -80,6 +80,7 @@ type Book struct {
 	lastReceivedMS int64
 	sides          map[string]map[string]Level
 	retiredEpochs  map[string]bool
+	epochSwitched  bool
 	buffer         []bufferedDelta
 }
 
@@ -118,6 +119,9 @@ func (b *Book) ApplySnapshot(s Snapshot, receivedAtMS int64) error {
 	if s.Epoch != "" && s.Epoch != b.cfg.Epoch {
 		return nil
 	}
+	if err := b.requireOwnership(s.Epoch); err != nil {
+		return err
+	}
 	if err := validateSide(s.Bids, "bids", true); err != nil {
 		return err
 	}
@@ -148,6 +152,9 @@ func (b *Book) ApplySnapshot(s Snapshot, receivedAtMS int64) error {
 func (b *Book) ApplyDelta(d Delta, receivedAtMS int64) error {
 	if d.Epoch != "" && d.Epoch != b.cfg.Epoch {
 		return nil
+	}
+	if err := b.requireOwnership(d.Epoch); err != nil {
+		return err
 	}
 	if err := validateSide(d.Bids, "bids", false); err != nil {
 		return err
@@ -182,6 +189,9 @@ func (b *Book) Interrupt(epoch, cause string) error {
 	if epoch != "" && epoch != b.cfg.Epoch {
 		return nil
 	}
+	if err := b.requireOwnership(epoch); err != nil {
+		return err
+	}
 	if cause == "" {
 		cause = causeInterrupt
 	}
@@ -196,6 +206,7 @@ func (b *Book) NewEpoch(epoch string) error {
 		return fmt.Errorf("book: epoch %q is not a new generation", epoch)
 	}
 	b.retiredEpochs[b.cfg.Epoch] = true
+	b.epochSwitched = true
 	b.cfg.Epoch = epoch
 	b.sides["bids"] = map[string]Level{}
 	b.sides["asks"] = map[string]Level{}
@@ -204,6 +215,16 @@ func (b *Book) NewEpoch(epoch string) error {
 	b.lastEventMS = 0
 	b.lastReceivedMS = 0
 	return b.invalidate("epoch_change")
+}
+
+// requireOwnership rejects unlabeled deliveries once the stream has used
+// more than one generation: in a mixed journal an unlabeled event has no
+// provable owner, so it is an error rather than a guess.
+func (b *Book) requireOwnership(epoch string) error {
+	if b.epochSwitched && epoch == "" {
+		return fmt.Errorf("book: unlabeled delivery after an epoch switch")
+	}
+	return nil
 }
 
 func (b *Book) invalidate(cause string) error {

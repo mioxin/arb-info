@@ -46,6 +46,18 @@ func snapshot(id uint64, e int64, bids, asks []Level) Snapshot {
 	return Snapshot{LastUpdateID: id, EventTimeMS: e, Bids: bids, Asks: asks}
 }
 
+func labeledSnapshot(epoch string, id uint64, e int64, bids, asks []Level) Snapshot {
+	s := snapshot(id, e, bids, asks)
+	s.Epoch = epoch
+	return s
+}
+
+func labeledDelta(epoch string, start, end uint64, e int64, bids, asks []Level) Delta {
+	d := delta(start, end, e, bids, asks)
+	d.Epoch = epoch
+	return d
+}
+
 func delta(start, end uint64, e int64, bids, asks []Level) Delta {
 	return Delta{StartSeq: start, EndSeq: end, EventTimeMS: e, Bids: bids, Asks: asks}
 }
@@ -546,8 +558,8 @@ func TestNewEpochDropsOldGeneration(t *testing.T) {
 	if st.SourceSequence["u"] != "" || st.SourceTimeMS != nil {
 		t.Fatalf("old generation metadata leaked: %+v", st)
 	}
-	mustApplyDelta(t, b, delta(201, 201, 1200, levels(lvl("94", "1")), nil), 1210)
-	mustApplySnapshot(t, b, snapshot(200, 1250, levels(lvl("91", "3")), levels(lvl("101", "2"))), 1260)
+	mustApplyDelta(t, b, labeledDelta("book-binance-2", 201, 201, 1200, levels(lvl("94", "1")), nil), 1210)
+	mustApplySnapshot(t, b, labeledSnapshot("book-binance-2", 200, 1250, levels(lvl("91", "3")), levels(lvl("101", "2"))), 1260)
 	ready, reason := b.Readiness(1270)
 	if !ready || reason != "" {
 		t.Fatalf("new generation did not bridge: %v %q", ready, reason)
@@ -590,8 +602,8 @@ func TestOldGenerationDeliveryDropped(t *testing.T) {
 		t.Fatal("a revoked snapshot bridged the new generation")
 	}
 	// The new generation bridges normally.
-	mustApplyDelta(t, b, delta(201, 201, 1250, levels(lvl("94", "1")), nil), 1255)
-	mustApplySnapshot(t, b, snapshot(200, 1300, levels(lvl("91", "3")), levels(lvl("101", "2"))), 1310)
+	mustApplyDelta(t, b, labeledDelta("book-binance-2", 201, 201, 1250, levels(lvl("94", "1")), nil), 1255)
+	mustApplySnapshot(t, b, labeledSnapshot("book-binance-2", 200, 1300, levels(lvl("91", "3")), levels(lvl("101", "2"))), 1310)
 	ready, reason := b.Readiness(1320)
 	if !ready || reason != "" {
 		t.Fatalf("new generation did not bridge: %v %q", ready, reason)
@@ -655,8 +667,8 @@ func TestStaleInterruptIgnored(t *testing.T) {
 	if err := b.NewEpoch("book-binance-2"); err != nil {
 		t.Fatalf("NewEpoch: %v", err)
 	}
-	mustApplySnapshot(t, b, snapshot(200, 1200, levels(lvl("91", "1")), levels(lvl("101", "1"))), 1210)
-	mustApplyDelta(t, b, delta(201, 201, 1250, nil, nil), 1255)
+	mustApplySnapshot(t, b, labeledSnapshot("book-binance-2", 200, 1200, levels(lvl("91", "1")), levels(lvl("101", "1"))), 1210)
+	mustApplyDelta(t, b, labeledDelta("book-binance-2", 201, 201, 1250, nil, nil), 1255)
 	if ready, _ := b.Readiness(1260); !ready {
 		t.Fatal("replacement generation is not ready")
 	}
@@ -668,6 +680,9 @@ func TestStaleInterruptIgnored(t *testing.T) {
 	}
 	if err := b.Interrupt("book-binance-2", "gap"); err != nil {
 		t.Fatalf("current interrupt: %v", err)
+	}
+	if err := b.Interrupt("", ""); err == nil {
+		t.Fatal("an unlabeled interrupt after a switch was accepted")
 	}
 	if ready, reason := b.Readiness(1280); ready || reason != ReasonInvalidBook {
 		t.Fatalf("current disconnect ignored: %v %q", ready, reason)
@@ -698,5 +713,26 @@ func TestCaseSizeCapRejectsExcess(t *testing.T) {
 	}
 	if _, _, err := LoadCase(filepath.Join(dir, "case.json")); err == nil || !strings.Contains(err.Error(), "byte cap") {
 		t.Fatalf("oversized case accepted: %v", err)
+	}
+}
+func TestMixedReplayRejectsUnlabeledBridge(t *testing.T) {
+	// Once a journal has used more than one generation, an unlabeled
+	// delivery has no provable owner: replay must reject it loudly instead
+	// of letting it bridge the current book.
+	cfg := testConfig()
+	events := []Event{
+		{Kind: KindSnapshot, Epoch: "book-a-1", LastUpdateID: 100, E: 1000,
+			Bids: [][]string{{"90", "2"}}, Asks: [][]string{{"100", "1"}}, ReceivedAtMS: 1010},
+		{Kind: KindEpoch, Reason: "book-a-2", ReceivedAtMS: 1100},
+		{Kind: KindDelta, U: 201, UEnd: 201, E: 1200,
+			B: [][]string{{"94", "1"}}, A: [][]string{}, ReceivedAtMS: 1210},
+		{Kind: KindSnapshot, Epoch: "book-a-2", LastUpdateID: 200, E: 1300,
+			Bids: [][]string{{"91", "3"}}, Asks: [][]string{{"101", "2"}}, ReceivedAtMS: 1310},
+	}
+	c := Case{Name: "mixed-unlabeled", Config: cfg,
+		Checkpoints: []Checkpoint{{AfterEvent: 4, NowMS: 1320, ExpectReady: true}}}
+	_, err := Run(c, events)
+	if err == nil || !strings.Contains(err.Error(), "unlabeled") {
+		t.Fatalf("unlabeled bridge accepted: %v", err)
 	}
 }

@@ -25,7 +25,7 @@ func decodeExact(raw []byte) (map[string]any, error) {
 		return nil, err
 	}
 	if m == nil {
-		m = map[string]any{}
+		return nil, fmt.Errorf("expected a JSON object, got null")
 	}
 	return m, nil
 }
