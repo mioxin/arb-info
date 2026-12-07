@@ -60,3 +60,13 @@ while read -r svc ref id; do
     fi
 done < "$report/images.txt"
 trivy --version > "$report/trivy-version.txt"
+
+# Collection and package coverage do not decide the vulnerability verdict.
+# Every entry in vulnerability-exceptions.json must carry an exact reviewed
+# applicability rationale and a recheck date, as described in docs/smoke.md.
+jq -n --arg today "$(date -u +%F)" \
+    --argjson exceptions "$(cat "$(dirname "$0")/vulnerability-exceptions.json")" \
+    --rawfile inventory "$report/images.txt" \
+    --slurpfile go "$report/go-vulnerabilities.jsonl" \
+    --slurpfile npm "$report/npm-audit.json" \
+    -f "$(dirname "$0")/vulnerability-policy.jq" "$report"/image-*.json

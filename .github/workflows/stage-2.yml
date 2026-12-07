@@ -40,6 +40,8 @@ jobs:
           tar -xzf "$archive" -C trivy-bin trivy
           echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
       - name: Run stage acceptance
+        env:
+          SMOKE_REQUIRE_CLEAN: "1"
         run: make qa-smoke
       - name: Retain build, lifecycle and scan evidence
         if: always()

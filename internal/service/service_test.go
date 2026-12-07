@@ -80,6 +80,46 @@ func TestProbeRoutes(t *testing.T) {
 	}
 }
 
+func TestReadinessStartsIndependentChecksBeforeEitherCompletes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		drain := newReadinessDrain()
+		defer drain.begin()
+		release := make(chan struct{})
+		started := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+		checks := make([]checkFunc, 0, len(started))
+		for _, signal := range started {
+			checks = append(checks, func(context.Context) error {
+				close(signal)
+				<-release
+				return nil
+			})
+		}
+		handler := routes(drain, dependencies{checks: checks})
+		response := httptest.NewRecorder()
+		responded := make(chan struct{})
+		go func() {
+			defer close(responded)
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ready", nil))
+		}()
+
+		synctest.Wait()
+		for i, signal := range started {
+			select {
+			case <-signal:
+			default:
+				t.Errorf("check %d did not start while both checks were held", i+1)
+			}
+		}
+		// Release even on failure so a serial handler can finish.
+		close(release)
+		<-responded
+		if response.Code != http.StatusOK {
+			t.Errorf("readiness after both checks returned %d, want 200", response.Code)
+		}
+	})
+}
+
 func TestInFlightReadinessFailsDuringDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		drain := newReadinessDrain()

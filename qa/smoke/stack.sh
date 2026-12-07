@@ -3,15 +3,24 @@ set -euo pipefail
 report=$1
 ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
 export ARB_LOCAL_ENV_DIR
-project="arb-smoke-${ARB_LOCAL_ENV_DIR##*.}"
-compose=(docker compose -p "${project,,}" -f compose.yaml -f deploy/compose/apps.yaml)
+suffix=${ARB_LOCAL_ENV_DIR##*.}
+project="arb-smoke-${suffix,,}"
+compose=(docker compose -p "$project" -f compose.yaml -f deploy/compose/apps.yaml)
 dc() { "${compose[@]}" "$@"; }
 services=(market-data arbitrage-engine api notifier)
 cleanup() {
     local rc=$?
-    dc down --volumes --rmi local --remove-orphans || rc=1
-    rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,database,migrate,s3}.env || rc=1
-    rmdir -- "$ARB_LOCAL_ENV_DIR" || rc=1
+    if ! dc down --volumes --rmi local --remove-orphans >/dev/null 2>&1; then
+        printf 'Compose teardown failed for project %s; credentials retained at %s\n' \
+            "$project" "$ARB_LOCAL_ENV_DIR" >&2
+        exit "$((rc == 0 ? 1 : rc))"
+    fi
+    if ! rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,database,migrate,s3}.env; then
+        rc=$((rc == 0 ? 1 : rc))
+    fi
+    if ! rmdir -- "$ARB_LOCAL_ENV_DIR"; then
+        rc=$((rc == 0 ? 1 : rc))
+    fi
     exit "$rc"
 }
 trap cleanup EXIT
@@ -43,6 +52,18 @@ for svc in "${services[@]}"; do
 done
 expect_http frontend / 200
 curl --noproxy '*' -fsS --max-time 2 "${base[frontend]}/" | cmp - frontend/dist/index.html
+
+# Package scans cannot prove the Redis server binary; check it directly against
+# the version documented by the pinned image reference.
+redis_image=$(dc config --format json | jq -r '.services.redis.image')
+expected_redis=${redis_image#*:}; expected_redis=${expected_redis%%-*}
+redis_version=$(dc exec -T redis redis-cli --raw INFO server \
+    | awk -F: '/^redis_version:/{sub(/\r$/, "", $2); print $2}')
+if [[ $redis_version != "$expected_redis" ]]; then
+    echo "redis server version $redis_version, want $expected_redis (image $redis_image)" >&2
+    exit 1
+fi
+echo "redis server version: $redis_version ($redis_image)"
 
 dc stop postgres
 for svc in arbitrage-engine api notifier; do

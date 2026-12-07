@@ -2,12 +2,29 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+# Check before creating evidence or build output; never record status paths.
+revision=$(git rev-parse --verify HEAD)
+status=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
+source_state=clean
+if [[ -n $status ]]; then
+    source_state=dirty
+fi
+evidence_mode=non-acceptance
+if [[ ${SMOKE_REQUIRE_CLEAN:-0} == 1 && $source_state == clean ]]; then
+    evidence_mode=acceptance
+fi
+
 root=${SMOKE_EVIDENCE:-.omo/evidence/qa-smoke}
 mkdir -p "$root"
 report=$(mktemp -d "$(realpath "$root")/run.XXXXXXXX")
-echo "Smoke evidence: $report"
-git rev-parse HEAD > "$report/revision.txt"
 trap 'printf "%s\n" "$?" > "$report/exit-code.txt"' EXIT
+printf '%s\n' "$revision" > "$report/revision.txt"
+printf 'source=%s\nmode=%s\n' "$source_state" "$evidence_mode" > "$report/source.txt"
+printf 'Smoke evidence (%s, %s source): %s\n' "$evidence_mode" "$source_state" "$report"
+if [[ ${SMOKE_REQUIRE_CLEAN:-0} == 1 && $source_state == dirty ]]; then
+    echo "Acceptance smoke requires a clean source checkout" >&2
+    exit 1
+fi
 
 go version | tee "$report/go-version.txt"
 test "$(go env GOVERSION)" = "go$(awk '$1 == "go" {print $2}' go.mod)"
