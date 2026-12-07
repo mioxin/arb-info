@@ -37,7 +37,26 @@ govulncheck -json ./... > "$report/go-vulnerabilities.jsonl"
 )
 while read -r svc ref id; do
     echo "Scanning $svc ($ref, $id)"
+    image_report="$report/image-$svc.json"
     trivy image --image-src docker --scanners vuln --timeout 5m --format json \
-        --output "$report/image-$svc.json" "$id"
+        --exit-code 0 --list-all-pkgs --output "$image_report" "$id"
+    if ! jq -se --arg service "$svc" '
+        def nonempty_string: type == "string" and length > 0;
+        def versioned_package: (.Name | nonempty_string) and (.Version | nonempty_string);
+        length == 1 and (.[0] |
+            if $service == "frontend" then
+                .Metadata.OS.Family == "alpine" and
+                any(.Results[]?;
+                    .Class == "os-pkgs" and .Type == "alpine" and
+                    any(.Packages[]?; .Name == "busybox-extras" and versioned_package))
+            else
+                any(.Results[]?;
+                    (.Class == "os-pkgs" or .Class == "lang-pkgs") and
+                    any(.Packages[]?; versioned_package))
+            end)
+    ' "$image_report" >/dev/null; then
+        echo "Trivy package analysis missing for $svc ($image_report)" >&2
+        exit 1
+    fi
 done < "$report/images.txt"
 trivy --version > "$report/trivy-version.txt"

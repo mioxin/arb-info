@@ -11,19 +11,28 @@ docker compose run --rm --no-deps migrate
 docker compose ps
 ```
 
-The initializer creates credentials under a new private directory in `/tmp` and prints only its path. It writes separate PostgreSQL, application DSN, Goose and S3 environment files with mode 0600. Keep the same directory and exported variable when restarting existing volumes. A fresh PostgreSQL password will not authenticate against a previously initialized volume. For a longer-lived local stack, move the directory to a private location outside the checkout and export its new absolute path. Compose resolves service-specific credentials at startup. Use `config --quiet` for validation because expanded configuration can contain credentials.
+The initializer creates credentials under a new private directory in `/tmp` and prints only its path. It writes separate PostgreSQL, application DSN, Goose and S3 environment files with mode 0600. Keep the same directory and exported variable when reusing volumes; fresh passwords will not match existing roles. For a longer-lived local stack, move the directory to a private location outside the checkout and export its new absolute path. Use `config --quiet` for validation because expanded configuration can contain credentials.
 
 | Service | Address within the Compose network | Persistent contents or role |
 | --- | --- | --- |
-| PostgreSQL | `postgres:5432`, database and user `arb` | Application schema and Goose migration ledger |
-| Goose | One-shot `migrate` service | Runs numbered SQL files in `/migrations` after PostgreSQL is ready |
+| PostgreSQL | `postgres:5432`, database `arb` | Application schema and Goose migration ledger |
+| Goose | One-shot `migrate` service, role `arb_migrate` | Runs numbered SQL files in `/migrations` after PostgreSQL is ready |
 | Redis | `redis:6379` | Local projection and cache |
 | NATS | `nats:4222`, monitoring `http://nats:8222/healthz?js-enabled-only=true` | JetStream uses the `nats-data` volume |
 | VictoriaMetrics | `http://victoriametrics:8428`, readiness `/health` | Local numeric time series with 30-day retention |
 | SeaweedFS | `http://s3:8333`, region `us-east-1` | S3 path-style access to bucket `arb-archive`; the probe signs a real bucket request |
 
-The baseline creates the `arb` namespace in a transaction. Goose records applied versions in `public.goose_db_version`. PostgreSQL-dependent services can use Compose's `service_completed_successfully` condition on `migrate`; other services can wait for the corresponding datastore's `service_healthy` condition. Use the application probes for ongoing availability.
+PostgreSQL provisions roles on first initialization. Only the `postgres` container receives the bootstrap superuser credentials (`arb`). Goose uses the separate, non-superuser `arb_migrate` account to create and own the `arb` schema and `public.goose_db_version`. PostgreSQL-dependent apps receive only the `arb_app` login, which can connect and use application tables (SELECT, INSERT, UPDATE, DELETE) and sequences but cannot create objects, alter the schema, or write the Goose ledger. The runtime-grants migration sets default privileges for objects created in `arb` by `arb_migrate`. PostgreSQL-dependent services wait for `migrate` to complete successfully; use their application probes for ongoing availability.
 
-To verify migration on an empty database and after a restart, run `deploy/compose/check-migrations.sh`. It creates a uniquely named project, checks the empty database, applies the schema, restarts PostgreSQL and applies the migration again. It verifies that the same namespace and single baseline version survive. It removes its own temporary project and credentials at exit. Run future migrations with `docker compose run --rm migrate`.
+Volumes initialized by the older, single-login configuration do not run the role bootstrap again. For disposable data, start with a fresh Compose project or remove the old volumes explicitly. If the data must be retained, back it up and have a PostgreSQL administrator provision the roles and transfer ownership of the `arb` schema and Goose ledger before switching credentials.
+
+Run `deploy/compose/check-migrations.sh` to apply migrations in a fresh project and test the runtime role with SQL. The check forces PostgreSQL container replacement on the same named volume, asserts that the container ID changes, and checks the schema, ledger, and application data before rerunning Goose. It then checks that the rerun changes none of that state. Run future migrations with `docker compose run --rm migrate`.
+
+The check logs its project name and attempts teardown on success, failure, INT, or TERM. If Compose teardown fails, it preserves the credential directory and logs its path. From the repository root, use the values printed by the failed run to retry cleanup; remove the directory only after Compose teardown succeeds:
+
+```sh
+export ARB_LOCAL_ENV_DIR=/tmp/arb-local.REPLACE_ME
+docker compose -p arb-migration-replace-me down --volumes --rmi local --remove-orphans
+```
 
 Use `docker compose down` to stop the regular local project and keep its volumes. When finished with its data, `docker compose down --volumes` removes the project's named volumes. Then remove its matching private credentials directory.

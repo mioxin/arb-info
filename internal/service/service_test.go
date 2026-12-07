@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 type dependencyResponse func(*http.Request) (*http.Response, error)
@@ -17,9 +18,9 @@ func (f dependencyResponse) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestProbeRoutes(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	healthy := routes(ctx, dependencies{httpClient: client})
+	drain := newReadinessDrain()
+	defer drain.begin()
+	healthy := routes(drain, dependencies{})
 	transport := dependencyResponse(func(r *http.Request) (*http.Response, error) {
 		status := http.StatusOK
 		if r.URL.Path == "/down" {
@@ -28,16 +29,21 @@ func TestProbeRoutes(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(""))}, nil
 	})
 	httpClient := &http.Client{Transport: transport}
-	available := routes(ctx, dependencies{
-		endpoints:  []string{"http://dependency/available"},
-		httpClient: httpClient,
+	httpCheck := func(endpoint string) checkFunc {
+		return func(ctx context.Context) error {
+			return probe(ctx, endpoint, httpClient)
+		}
+	}
+	available := routes(drain, dependencies{
+		checks: []checkFunc{httpCheck("http://dependency/available")},
 	})
-	failing := routes(ctx, dependencies{
-		endpoints:  []string{"http://dependency/available", "http://dependency/down"},
-		httpClient: httpClient,
+	failing := routes(drain, dependencies{
+		checks: []checkFunc{
+			httpCheck("http://dependency/available"),
+			httpCheck("http://dependency/down"),
+		},
 	})
-	nativeFailing := routes(ctx, dependencies{
-		httpClient: httpClient,
+	nativeFailing := routes(drain, dependencies{
 		checks: []checkFunc{func(context.Context) error {
 			return errors.New("dependency unavailable")
 		}},
@@ -66,10 +72,50 @@ func TestProbeRoutes(t *testing.T) {
 			}
 		})
 	}
-	cancel()
+	drain.begin()
 	response := httptest.NewRecorder()
 	healthy.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ready", nil))
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("draining readiness returned %d", response.Code)
 	}
+}
+
+func TestInFlightReadinessFailsDuringDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		drain := newReadinessDrain()
+		defer drain.begin()
+		started := make(chan struct{})
+		canceled := make(chan struct{})
+		release := make(chan struct{})
+		finished := make(chan struct{})
+		handler := routes(drain, dependencies{checks: []checkFunc{func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			close(canceled)
+			<-release
+			close(finished)
+			return nil
+		}}})
+		response := httptest.NewRecorder()
+		responded := make(chan struct{})
+		go func() {
+			defer close(responded)
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ready", nil))
+		}()
+
+		<-started
+		drain.begin()
+		synctest.Wait()
+		select {
+		case <-canceled:
+		default:
+			t.Error("drain did not cancel the in-flight dependency")
+		}
+		close(release)
+		<-finished
+		<-responded
+		if response.Code != http.StatusServiceUnavailable {
+			t.Errorf("readiness during drain returned %d, want 503", response.Code)
+		}
+	})
 }

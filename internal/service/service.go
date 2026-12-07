@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -32,7 +33,7 @@ func Main(name string) {
 	}
 }
 
-func run(name string) error {
+func run(name string) (err error) {
 	addr := os.Getenv("HTTP_ADDR")
 	if addr == "" {
 		addr = ":8080"
@@ -50,16 +51,23 @@ func run(name string) error {
 		}
 		return probe(context.Background(), "http://"+net.JoinHostPort(host, port)+"/"+os.Args[1], client)
 	}
-	deps, err := configuredDependencies()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	deps, err := configuredDependencies(ctx)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if closeErr := deps.close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	readiness := newReadinessDrain()
+	defer readiness.begin()
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           routes(ctx, deps),
+		Handler:           routes(readiness, deps),
 		ReadHeaderTimeout: 3 * time.Second,
 		WriteTimeout:      3 * time.Second,
 		IdleTimeout:       30 * time.Second,
@@ -76,6 +84,7 @@ func run(name string) error {
 		return fmt.Errorf("serve: %w", err)
 	case <-ctx.Done():
 	}
+	readiness.begin()
 	drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := server.Shutdown(drain); err != nil {
@@ -87,17 +96,46 @@ func run(name string) error {
 	return nil
 }
 
-func routes(ctx context.Context, deps dependencies) http.Handler {
+type readinessDrain struct {
+	mu     sync.Mutex
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func newReadinessDrain() *readinessDrain {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &readinessDrain{ctx: ctx, cancel: cancel}
+}
+
+func (d *readinessDrain) begin() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.cancel()
+}
+
+func routes(drain *readinessDrain, deps dependencies) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
-		if ctx.Err() != nil || !ready(r.Context(), deps) {
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-			return
+		if drain.ctx.Err() == nil {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			stop := context.AfterFunc(drain.ctx, cancel)
+			defer stop()
+			if ready(ctx, deps) {
+				// Commit the 200 before drain begins, or refuse it after.
+				drain.mu.Lock()
+				if drain.ctx.Err() == nil {
+					w.WriteHeader(http.StatusOK)
+					drain.mu.Unlock()
+					return
+				}
+				drain.mu.Unlock()
+			}
 		}
-		w.WriteHeader(http.StatusOK)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	})
 	return mux
 }
@@ -121,18 +159,11 @@ func dependencyURLs(raw string) ([]string, error) {
 func ready(parent context.Context, deps dependencies) bool {
 	ctx, cancel := context.WithTimeout(parent, probeTimeout)
 	defer cancel()
-	checks := make([]checkFunc, 0, len(deps.endpoints)+len(deps.checks))
-	for _, endpoint := range deps.endpoints {
-		checks = append(checks, func(ctx context.Context) error {
-			return probe(ctx, endpoint, deps.httpClient)
-		})
+	results := make(chan error, len(deps.checks))
+	for _, check := range deps.checks {
+		go func(check checkFunc) { results <- check(ctx) }(check)
 	}
-	checks = append(checks, deps.checks...)
-	results := make(chan error, len(checks))
-	for _, check := range checks {
-		go func() { results <- check(ctx) }()
-	}
-	for range checks {
+	for range deps.checks {
 		select {
 		case err := <-results:
 			if err != nil {
@@ -142,7 +173,7 @@ func ready(parent context.Context, deps dependencies) bool {
 			return false
 		}
 	}
-	return true
+	return ctx.Err() == nil
 }
 
 func probe(ctx context.Context, endpoint string, httpClient *http.Client) error {

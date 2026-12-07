@@ -1,0 +1,13 @@
+\getenv migrate_password POSTGRES_MIGRATE_PASSWORD
+\getenv app_password POSTGRES_APP_PASSWORD
+
+BEGIN;
+CREATE ROLE arb_migrate LOGIN PASSWORD :'migrate_password';
+CREATE ROLE arb_app LOGIN PASSWORD :'app_password';
+
+REVOKE ALL ON DATABASE arb FROM PUBLIC;
+REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC;
+GRANT CONNECT, CREATE ON DATABASE arb TO arb_migrate;
+GRANT CONNECT ON DATABASE arb TO arb_app;
+GRANT CREATE ON SCHEMA public TO arb_migrate;
+COMMIT;
