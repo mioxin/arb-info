@@ -1,0 +1,84 @@
+{
+ "name": "gap-recovery",
+ "description": "A sequence hole invalidates the book; calculations stay blocked until a fresh snapshot recovers.",
+ "config": {
+  "mode": "synthetic",
+  "venue": "binance",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-binance-1",
+  "sequence_key": "binance",
+  "max_age_ms": 500,
+  "buffer_limit": 8
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 3,
+   "nowMs": 1220,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 3,
+    "source_time_ms": 1100,
+    "received_at_ms": 1110,
+    "quality": "invalid",
+    "reason": "gap"
+   }
+  },
+  {
+   "afterEvent": 4,
+   "nowMs": 1265,
+   "expectReady": false,
+   "expectReason": "invalid_book"
+  },
+  {
+   "afterEvent": 6,
+   "nowMs": 1420,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 5,
+    "source_sequence": {
+     "binance": "201"
+    },
+    "source_time_ms": 1400,
+    "received_at_ms": 1410,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "91.00000000",
+      "quantity": "3.00000000"
+     }
+    ],
+    "asks": [
+     {
+      "price": "101.00000000",
+      "quantity": "2.00000000"
+     },
+     {
+      "price": "102.00000000",
+      "quantity": "4.00000000"
+     }
+    ]
+   }
+  }
+ ]
+}

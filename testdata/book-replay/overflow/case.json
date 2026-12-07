@@ -1,0 +1,84 @@
+{
+ "name": "queue-overflow",
+ "description": "Exceeding the delta buffer while syncing invalidates the book; the fresh snapshot alone stays syncing until a delta bridges.",
+ "config": {
+  "mode": "synthetic",
+  "venue": "binance",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-binance-1",
+  "sequence_key": "binance",
+  "max_age_ms": 500,
+  "buffer_limit": 3
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 4,
+   "nowMs": 1040,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 1,
+    "source_time_ms": 0,
+    "received_at_ms": 0,
+    "quality": "invalid",
+    "reason": "queue_overflow"
+   }
+  },
+  {
+   "afterEvent": 5,
+   "nowMs": 1150,
+   "expectReady": false,
+   "expectReason": "syncing"
+  },
+  {
+   "afterEvent": 6,
+   "nowMs": 1250,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 3,
+    "source_sequence": {
+     "binance": "111"
+    },
+    "source_time_ms": 1200,
+    "received_at_ms": 1210,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "95.50000000",
+      "quantity": "1.00000000"
+     },
+     {
+      "price": "95.00000000",
+      "quantity": "5.00000000"
+     }
+    ],
+    "asks": [
+     {
+      "price": "105.00000000",
+      "quantity": "5.00000000"
+     }
+    ]
+   }
+  }
+ ]
+}

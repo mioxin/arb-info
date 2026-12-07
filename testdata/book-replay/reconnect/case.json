@@ -1,0 +1,88 @@
+{
+ "name": "reconnect",
+ "description": "A dropped stream invalidates the book; stale deltas are ignored until a reconnect snapshot bridges.",
+ "config": {
+  "mode": "synthetic",
+  "venue": "binance",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-binance-1",
+  "sequence_key": "binance",
+  "max_age_ms": 500,
+  "buffer_limit": 8
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 2,
+   "nowMs": 1110,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 2,
+    "source_time_ms": 1000,
+    "received_at_ms": 1010,
+    "quality": "invalid",
+    "reason": "interrupt"
+   }
+  },
+  {
+   "afterEvent": 4,
+   "nowMs": 1215,
+   "expectReady": false,
+   "expectReason": "syncing"
+  },
+  {
+   "afterEvent": 5,
+   "nowMs": 1320,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 4,
+    "source_sequence": {
+     "binance": "152"
+    },
+    "source_time_ms": 1300,
+    "received_at_ms": 1310,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "93.00000000",
+      "quantity": "1.00000000"
+     },
+     {
+      "price": "92.00000000",
+      "quantity": "1.00000000"
+     }
+    ],
+    "asks": [
+     {
+      "price": "102.00000000",
+      "quantity": "2.00000000"
+     },
+     {
+      "price": "103.00000000",
+      "quantity": "3.00000000"
+     }
+    ]
+   }
+  }
+ ]
+}

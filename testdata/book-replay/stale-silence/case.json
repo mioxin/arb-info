@@ -1,0 +1,105 @@
+{
+ "name": "stale-silence",
+ "description": "Freshness expires during silence past max_age_ms; a later event makes the book fresh again.",
+ "config": {
+  "mode": "synthetic",
+  "venue": "binance",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-binance-1",
+  "sequence_key": "binance",
+  "max_age_ms": 500,
+  "buffer_limit": 8
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 2,
+   "nowMs": 10200,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 2,
+    "source_sequence": {
+     "binance": "101"
+    },
+    "source_time_ms": 10100,
+    "received_at_ms": 10110,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "91.00000000",
+      "quantity": "1.00000000"
+     },
+     {
+      "price": "90.00000000",
+      "quantity": "2.00000000"
+     }
+    ],
+    "asks": [
+     {
+      "price": "100.00000000",
+      "quantity": "1.00000000"
+     }
+    ]
+   }
+  },
+  {
+   "afterEvent": 2,
+   "nowMs": 10700,
+   "expectReady": false,
+   "expectReason": "stale_book"
+  },
+  {
+   "afterEvent": 3,
+   "nowMs": 10850,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 3,
+    "source_sequence": {
+     "binance": "102"
+    },
+    "source_time_ms": 10800,
+    "received_at_ms": 10810,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "92.00000000",
+      "quantity": "1.00000000"
+     },
+     {
+      "price": "91.00000000",
+      "quantity": "1.00000000"
+     },
+     {
+      "price": "90.00000000",
+      "quantity": "2.00000000"
+     }
+    ],
+    "asks": [
+     {
+      "price": "100.00000000",
+      "quantity": "1.00000000"
+     }
+    ]
+   }
+  }
+ ]
+}
