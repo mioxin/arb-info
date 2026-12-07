@@ -1,6 +1,7 @@
 package book
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,18 @@ import (
 
 // maxCaseBytes bounds the case document itself, matching the loader caps.
 const maxCaseBytes = 1 << 20
+
+// decodeExact keeps JSON numbers as their original tokens so an expectation
+// of 4.0000000000000001 can never match an emitted 4.
+func decodeExact(raw []byte) map[string]any {
+	var m map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
+		return map[string]any{}
+	}
+	return m
+}
 
 // Checkpoint verifies the book after the first AfterEvent replay events,
 // evaluating readiness at NowMS and comparing the complete serialized
@@ -153,9 +166,8 @@ func stateDiff(got State, wantRaw json.RawMessage) (string, bool) {
 	if err != nil {
 		return fmt.Sprintf("marshal got: %v", err), false
 	}
-	var gotMap, wantMap map[string]any
-	_ = json.Unmarshal(gotJSON, &gotMap)
-	_ = json.Unmarshal(wantRaw, &wantMap)
+	gotMap := decodeExact(gotJSON)
+	wantMap := decodeExact(wantRaw)
 	gotCanonical, _ := json.Marshal(gotMap)
 	wantCanonical, _ := json.Marshal(wantMap)
 	if string(gotCanonical) == string(wantCanonical) {
@@ -198,9 +210,12 @@ func LoadCase(path string) (Case, []Event, error) {
 		return Case{}, nil, fmt.Errorf("book: open case %s: %w", path, err)
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxCaseBytes))
+	raw, err := io.ReadAll(io.LimitReader(f, maxCaseBytes+1))
 	if err != nil {
 		return Case{}, nil, fmt.Errorf("book: read case %s: %w", path, err)
+	}
+	if len(raw) > maxCaseBytes {
+		return Case{}, nil, fmt.Errorf("book: case %s: exceeds %d byte cap", path, maxCaseBytes)
 	}
 	var c Case
 	if err := json.Unmarshal(raw, &c); err != nil {
@@ -220,18 +235,12 @@ func LoadCase(path string) (Case, []Event, error) {
 		return Case{}, nil, fmt.Errorf("book: case %s: events path %q escapes the case directory", path, c.Events)
 	}
 	dir := filepath.Dir(path)
-	realDir, err := filepath.EvalSymlinks(dir)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return Case{}, nil, fmt.Errorf("book: resolve case dir %s: %w", dir, err)
+		return Case{}, nil, fmt.Errorf("book: open case dir %s: %w", dir, err)
 	}
-	resolved, err := filepath.EvalSymlinks(filepath.Join(dir, eventsPath))
-	if err != nil {
-		return Case{}, nil, fmt.Errorf("book: resolve events %s: %w", eventsPath, err)
-	}
-	if resolved != realDir && !strings.HasPrefix(resolved, realDir+string(filepath.Separator)) {
-		return Case{}, nil, fmt.Errorf("book: case %s: events path %q escapes the case directory", path, c.Events)
-	}
-	events, err := LoadEvents(resolved)
+	defer root.Close()
+	events, err := LoadEventsAt(root, eventsPath)
 	if err != nil {
 		return Case{}, nil, err
 	}

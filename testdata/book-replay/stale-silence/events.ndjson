@@ -1,3 +1,3 @@
-{"kind":"snapshot","lastUpdateId":100,"E":10000,"bids":[["90.00000000","2.00000000"]],"asks":[["100.00000000","1.00000000"]],"receivedAtMs":10010}
-{"kind":"delta","U":101,"u":101,"E":10100,"b":[["91.00000000","1.00000000"]],"a":[],"receivedAtMs":10110}
-{"kind":"delta","U":102,"u":102,"E":10800,"b":[["92.00000000","1.00000000"]],"a":[],"receivedAtMs":10810}
+{"kind":"snapshot","epoch":"book-binance-1","lastUpdateId":100,"E":10000,"bids":[["90.00000000","2.00000000"]],"asks":[["100.00000000","1.00000000"]],"receivedAtMs":10010}
+{"kind":"delta","epoch":"book-binance-1","U":101,"u":101,"E":10100,"b":[["91.00000000","1.00000000"]],"a":[],"receivedAtMs":10110}
+{"kind":"delta","epoch":"book-binance-1","U":102,"u":102,"E":10800,"b":[["92.00000000","1.00000000"]],"a":[],"receivedAtMs":10810}

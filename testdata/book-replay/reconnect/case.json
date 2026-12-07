@@ -1,6 +1,6 @@
 {
  "name": "reconnect",
- "description": "A reconnect switches the connection epoch: the old generation's buffer and metadata are dropped, and a new-generation event received before the replacement snapshot bridges it.",
+ "description": "A reconnect switches the connection epoch. The old generation's straggler is dropped by its epoch label, and a new-generation event received before the replacement snapshot bridges it.",
  "config": {
   "mode": "synthetic",
   "venue": "binance",
@@ -40,6 +40,12 @@
   },
   {
    "afterEvent": 4,
+   "nowMs": 1270,
+   "expectReady": false,
+   "expectReason": "invalid_book"
+  },
+  {
+   "afterEvent": 5,
    "nowMs": 1320,
    "expectReady": true,
    "expectState": {
@@ -55,8 +61,8 @@
     "source_sequence": {
      "u": "201"
     },
-    "source_time_ms": 1250,
-    "received_at_ms": 1260,
+    "source_time_ms": 1260,
+    "received_at_ms": 1265,
     "quality": "ready",
     "bids": [
      {
@@ -77,7 +83,7 @@
    }
   },
   {
-   "afterEvent": 5,
+   "afterEvent": 6,
    "nowMs": 1420,
    "expectReady": true,
    "expectState": {

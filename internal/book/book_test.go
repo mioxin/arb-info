@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -560,5 +562,72 @@ func TestIncompleteDepthUpdateRejected(t *testing.T) {
 	raw := "{\"e\":\"depthUpdate\",\"E\":1500,\"U\":101,\"u\":102,\"b\":[[\"99.5\",\"1\"]],\"receivedAtMs\":1510}"
 	if err := json.Unmarshal([]byte(raw), &e); err == nil || !strings.Contains(err.Error(), "b or a side array") {
 		t.Fatalf("delta without both side arrays accepted: %v", err)
+	}
+}
+func TestOldGenerationDeliveryDropped(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	mustApplyDelta(t, b, delta(101, 102, 1100, nil, nil), 1110)
+	if err := b.NewEpoch("book-binance-2"); err != nil {
+		t.Fatalf("NewEpoch: %v", err)
+	}
+	// A straggler still labeled with the revoked generation must be discarded
+	// before any mutation, neither bridging nor buffering.
+	straggler := delta(250, 250, 1150, levels(lvl("88", "9")), nil)
+	straggler.Epoch = "book-binance-1"
+	if err := b.ApplyDelta(straggler, 1160); err != nil {
+		t.Fatalf("straggler: %v", err)
+	}
+	if st := b.State(); st.SourceSequence["u"] != "" || st.SourceTimeMS != nil {
+		t.Fatalf("old generation mutated the book: %+v", st)
+	}
+	oldSnap := snapshot(150, 1200, levels(lvl("92", "1")), levels(lvl("102", "2")))
+	oldSnap.Epoch = "book-binance-1"
+	if err := b.ApplySnapshot(oldSnap, 1210); err != nil {
+		t.Fatalf("old snapshot: %v", err)
+	}
+	if ready, _ := b.Readiness(1215); ready {
+		t.Fatal("a revoked snapshot bridged the new generation")
+	}
+	// The new generation bridges normally.
+	mustApplyDelta(t, b, delta(201, 201, 1250, levels(lvl("94", "1")), nil), 1255)
+	mustApplySnapshot(t, b, snapshot(200, 1300, levels(lvl("91", "3")), levels(lvl("101", "2"))), 1310)
+	ready, reason := b.Readiness(1320)
+	if !ready || reason != "" {
+		t.Fatalf("new generation did not bridge: %v %q", ready, reason)
+	}
+}
+
+func TestComparatorNumericExactness(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 1000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 1010)
+	mustApplyDelta(t, b, delta(101, 101, 1100, nil, nil), 1110)
+	got := b.State()
+	gotJSON, _ := json.Marshal(got)
+	m := decodeExact(gotJSON)
+	m["book_version"] = json.Number("5.0000000000000001")
+	tainted, _ := json.Marshal(m)
+	if diff, ok := stateDiff(got, tainted); ok {
+		t.Fatalf("fractional revision matched an integer: %s", diff)
+	} else if !strings.Contains(diff, "book_version") {
+		t.Fatalf("diff lacks the numeric field: %s", diff)
+	}
+	m2 := decodeExact(gotJSON)
+	m2["catalog_version"] = json.Number("9007199254740991.1")
+	tainted2, _ := json.Marshal(m2)
+	if _, ok := stateDiff(got, tainted2); ok {
+		t.Fatal("a counter above the JSON integer range matched")
+	}
+}
+
+func TestCaseSizeCapRejectsExcess(t *testing.T) {
+	dir := t.TempDir()
+	valid := "{\"name\":\"cap\",\"config\":{\"venue\":\"x\",\"instrument\":\"BTC/USDT\",\"max_age_ms\":500,\"buffer_limit\":8,\"epoch\":\"e\",\"catalog_version\":1,\"mode\":\"synthetic\",\"base_asset_id\":\"b\",\"quote_asset_id\":\"q\"},\"events\":\"events.ndjson\",\"checkpoints\":[{\"afterEvent\":1,\"nowMs\":1,\"expectReady\":false,\"expectReason\":\"syncing\"}]}"
+	padded := valid + strings.Repeat(" ", 1<<20)
+	if err := os.WriteFile(filepath.Join(dir, "case.json"), []byte(padded), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, _, err := LoadCase(filepath.Join(dir, "case.json")); err == nil || !strings.Contains(err.Error(), "byte cap") {
+		t.Fatalf("oversized case accepted: %v", err)
 	}
 }

@@ -48,6 +48,7 @@ type Config struct {
 // Snapshot is a full replacement of both sides, carrying the venue's
 // lastUpdateId that deltas must bridge from.
 type Snapshot struct {
+	Epoch        string
 	LastUpdateID uint64
 	EventTimeMS  int64
 	Bids         []Level
@@ -56,6 +57,7 @@ type Snapshot struct {
 
 // Delta is one depth-difference event covering sequence range [StartSeq, EndSeq].
 type Delta struct {
+	Epoch       string
 	StartSeq    uint64
 	EndSeq      uint64
 	EventTimeMS int64
@@ -111,6 +113,9 @@ func New(cfg Config) *Book {
 // delta that arrived while a previous book was invalid counts as the new
 // generation and participates in the bridge like any buffered event.
 func (b *Book) ApplySnapshot(s Snapshot, receivedAtMS int64) error {
+	if s.Epoch != "" && s.Epoch != b.cfg.Epoch {
+		return nil
+	}
 	if err := validateSide(s.Bids, "bids", true); err != nil {
 		return err
 	}
@@ -130,7 +135,6 @@ func (b *Book) ApplySnapshot(s Snapshot, receivedAtMS int64) error {
 	b.ready = false
 	b.invalidCause = ""
 	b.snapshotted = true
-	b.buffer = trimBuffered(b.buffer, s.LastUpdateID)
 	return b.drainBuffer()
 }
 
@@ -148,6 +152,9 @@ func (b *Book) ApplyDelta(d Delta, receivedAtMS int64) error {
 	}
 	if err := validateClock(d.EventTimeMS, receivedAtMS, false); err != nil {
 		return err
+	}
+	if d.Epoch != "" && d.Epoch != b.cfg.Epoch {
+		return nil
 	}
 	if d.StartSeq > d.EndSeq {
 		return fmt.Errorf("book: delta start %d exceeds end %d", d.StartSeq, d.EndSeq)
@@ -207,16 +214,6 @@ func nextSeq(last uint64) (uint64, bool) {
 		return 0, false
 	}
 	return last + 1, true
-}
-
-func trimBuffered(buffer []bufferedDelta, lastUpdateID uint64) []bufferedDelta {
-	kept := buffer[:0]
-	for _, bd := range buffer {
-		if bd.delta.EndSeq > lastUpdateID {
-			kept = append(kept, bd)
-		}
-	}
-	return kept
 }
 
 // drainBuffer applies buffered events end-first: a range the current ID
