@@ -1,6 +1,7 @@
 {
   "name": "zero-quantity",
   "request": {
+    "preset_version": "demo-preset-1",
     "route": {
       "strategy": "spot_spot_prefunded",
       "scenario": "taker_taker",
@@ -61,6 +62,7 @@
   },
   "expected": {
     "strategy": "spot_spot_prefunded",
+    "preset_version": "demo-preset-1",
     "scenario": "taker_taker",
     "requested_quote": "100.10",
     "filled_base": "0",
@@ -84,9 +86,9 @@
       "fee": {
         "asset_id": "synthetic:USDT",
         "rate_fraction": "0.001",
-        "amount": "",
-        "quote_rate": "",
-        "quote_amount": ""
+        "amount": "0",
+        "quote_rate": "1",
+        "quote_amount": "0"
       }
     },
     "sell": {
@@ -108,9 +110,9 @@
       "fee": {
         "asset_id": "synthetic:USDT",
         "rate_fraction": "0.001",
-        "amount": "",
-        "quote_rate": "",
-        "quote_amount": ""
+        "amount": "0",
+        "quote_rate": "1",
+        "quote_amount": "0"
       }
     },
     "execution_buffer_quote": "0",
@@ -119,7 +121,7 @@
     "net_profit_quote": "0",
     "return_denominator_quote": "0",
     "return_on_purchase_cost_pct": "0",
-    "positive": true,
+    "positive": false,
     "eligible": false,
     "indicative": false,
     "assumptions": [

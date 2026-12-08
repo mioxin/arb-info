@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -52,10 +53,17 @@ func (c Case) Diff() (Result, string, error) {
 	if err != nil {
 		return actual, "", fmt.Errorf("pricing: marshal actual: %w", err)
 	}
-	if err := json.Unmarshal(rawActual, &actualTree); err != nil {
+	// Numbers decode as json.Number strings: two integers that only a
+	// float64 would collapse (9007199254740992 vs 9007199254740993)
+	// must compare unequal.
+	decActual := json.NewDecoder(bytes.NewReader(rawActual))
+	decActual.UseNumber()
+	if err := decActual.Decode(&actualTree); err != nil {
 		return actual, "", fmt.Errorf("pricing: decode actual: %w", err)
 	}
-	if err := json.Unmarshal(c.Expected, &expectedTree); err != nil {
+	decExpected := json.NewDecoder(bytes.NewReader(c.Expected))
+	decExpected.UseNumber()
+	if err := decExpected.Decode(&expectedTree); err != nil {
 		return actual, "", fmt.Errorf("pricing: decode expected: %w", err)
 	}
 	if !jsonEqual(actualTree, expectedTree) {

@@ -25,6 +25,7 @@ package pricing
 
 import (
 	"fmt"
+	"math/big"
 )
 
 // Route strategies and execution scenarios.
@@ -66,6 +67,9 @@ const (
 	AsmMakerHypothetical = "maker_fill_hypothetical"
 	AsmTransferEstimate  = "transfer_scenario_estimate"
 )
+
+// maxCounter is the largest integer the v1 contracts allow on the wire.
+const maxCounter = int64(9007199254740991)
 
 // Level is one aggregated book level, in the exact wire decimal form.
 type Level struct {
@@ -125,9 +129,11 @@ type Route struct {
 	SellFee  Fee    `json:"sell_fee"`
 }
 
-// Request is one priced route evaluation.
+// Request is one priced route evaluation. PresetVersion binds the fee
+// schedules to the recorded preset revision, date and source.
 type Request struct {
 	Route                Route     `json:"route"`
+	PresetVersion        string    `json:"preset_version"`
 	RequestedQuote       string    `json:"requested_quote"`
 	ExecutionBufferQuote string    `json:"execution_buffer_quote"`
 	RebalancingQuote     string    `json:"rebalancing_quote"`
@@ -176,6 +182,7 @@ type LegResult struct {
 // reports whether the route may enter rankings and alerts at all.
 type Result struct {
 	Strategy                string    `json:"strategy"`
+	PresetVersion           string    `json:"preset_version"`
 	Scenario                string    `json:"scenario"`
 	RequestedQuote          string    `json:"requested_quote"`
 	FilledBase              string    `json:"filled_base"`
@@ -222,6 +229,9 @@ func validateRequest(req Request) error {
 	if _, err := parsePositive(req.RequestedQuote, "requested_quote"); err != nil {
 		return err
 	}
+	if req.PresetVersion == "" {
+		return fmt.Errorf("pricing: preset_version is required")
+	}
 	for name, amount := range map[string]string{
 		"execution_buffer_quote": req.ExecutionBufferQuote,
 		"rebalancing_quote":      req.RebalancingQuote,
@@ -244,10 +254,10 @@ func validateRequest(req Request) error {
 	if r.Buy.BaseAssetID != r.Sell.BaseAssetID || r.Buy.QuoteAssetID != r.Sell.QuoteAssetID {
 		return fmt.Errorf("pricing: route legs trade different assets")
 	}
-	if err := validateFee(r.BuyFee, "buy"); err != nil {
+	if err := validateFee(r.BuyFee, "buy", r.Buy); err != nil {
 		return err
 	}
-	if err := validateFee(r.SellFee, "sell"); err != nil {
+	if err := validateFee(r.SellFee, "sell", r.Sell); err != nil {
 		return err
 	}
 	if req.Transfer != nil && req.Route.Strategy != StrategyTransfer {
@@ -257,13 +267,29 @@ func validateRequest(req Request) error {
 		return fmt.Errorf("pricing: transfer route without transfer data")
 	}
 	if t := req.Transfer; t != nil {
+		if t.Network == "" {
+			return fmt.Errorf("pricing: transfer network is required")
+		}
 		if t.FeeKnown {
 			if _, err := parseWire(t.FeeQuote, "transfer fee_quote"); err != nil {
 				return err
 			}
-		}
-		if t.FeeKnown == false && t.FeeQuote != "" {
+		} else if t.FeeQuote != "" {
 			return fmt.Errorf("pricing: transfer fee_quote set but fee_known is false")
+		}
+		if t.LatencyKnown {
+			if t.LatencyMS < 1 {
+				return fmt.Errorf("pricing: transfer latency_ms must be positive when known")
+			}
+		} else if t.LatencyMS != 0 {
+			return fmt.Errorf("pricing: transfer latency_ms set but latency_known is false")
+		}
+		if t.AvailabilityKnown {
+			if t.Availability == "" {
+				return fmt.Errorf("pricing: transfer availability is required when known")
+			}
+		} else if t.Availability != "" {
+			return fmt.Errorf("pricing: transfer availability set but availability_known is false")
 		}
 	}
 	return nil
@@ -281,8 +307,12 @@ func validateLeg(l Leg, name string, ascending bool) error {
 			return fmt.Errorf("pricing: %s leg: %s is required", name, what)
 		}
 	}
-	if l.BookVersion < 1 {
-		return fmt.Errorf("pricing: %s leg: book_version must be >= 1", name)
+	if l.BookVersion < 1 || l.BookVersion > maxCounter {
+		return fmt.Errorf("pricing: %s leg: book_version must be within the contract counter range", name)
+	}
+	if l.SourceTimeMS < 0 || l.SourceTimeMS > maxCounter ||
+		l.ReceivedAtMS < 0 || l.ReceivedAtMS > maxCounter {
+		return fmt.Errorf("pricing: %s leg: book times must be within the contract counter range", name)
 	}
 	if _, err := parsePositive(l.PriceTick, name+" price_tick"); err != nil {
 		return err
@@ -305,6 +335,14 @@ func validateLeg(l Leg, name string, ascending bool) error {
 	if len(l.Levels) == 0 {
 		return fmt.Errorf("pricing: %s leg: at least one level is required", name)
 	}
+	tick, err := parsePositive(l.PriceTick, name+" price_tick")
+	if err != nil {
+		return err
+	}
+	tickR, err := ratOfWire(l.PriceTick, name+" price_tick")
+	if err != nil {
+		return err
+	}
 	prev := ""
 	for i, lv := range l.Levels {
 		if err := validateLevel(lv, name, i); err != nil {
@@ -314,6 +352,16 @@ func validateLeg(l Leg, name string, ascending bool) error {
 		if err != nil {
 			return err
 		}
+		priceR, err := ratOfWire(lv.Price, name+" level price")
+		if err != nil {
+			return err
+		}
+		// A venue only quotes prices on its tick grid; an off-tick
+		// level cannot be a real executable price.
+		if !new(big.Rat).Quo(priceR, tickR).IsInt() {
+			return fmt.Errorf("pricing: %s level %d price %s is not a multiple of tick %s", name, i, lv.Price, l.PriceTick)
+		}
+		_ = tick
 		if _, err := parsePositive(lv.Quantity, name+" level quantity"); err != nil {
 			return err
 		}
@@ -342,7 +390,10 @@ func validateLevel(lv Level, name string, i int) error {
 	return nil
 }
 
-func validateFee(f Fee, name string) error {
+// validateFee checks one fee schedule against its leg's asset identities:
+// quote settlement charges the quote asset, base settlement the base asset,
+// and a third-asset fee must be neither.
+func validateFee(f Fee, name string, leg Leg) error {
 	switch f.Settlement {
 	case SettlementQuote, SettlementBase, SettlementThird:
 	default:
@@ -358,10 +409,20 @@ func validateFee(f Fee, name string) error {
 	}
 	switch f.Settlement {
 	case SettlementQuote:
+		if f.AssetID != leg.QuoteAssetID {
+			return fmt.Errorf("pricing: %s fee: quote settlement must charge the quote asset %s", name, leg.QuoteAssetID)
+		}
 		if f.QuoteRate != "" {
 			return fmt.Errorf("pricing: %s fee: quote settlement must not set quote_rate", name)
 		}
-	case SettlementBase, SettlementThird:
+	case SettlementBase:
+		if f.AssetID != leg.BaseAssetID {
+			return fmt.Errorf("pricing: %s fee: base settlement must charge the base asset %s", name, leg.BaseAssetID)
+		}
+	case SettlementThird:
+		if f.AssetID == leg.QuoteAssetID || f.AssetID == leg.BaseAssetID {
+			return fmt.Errorf("pricing: %s fee: third settlement must charge a third asset", name)
+		}
 	}
 	if f.QuoteRate != "" {
 		if _, err := parsePositive(f.QuoteRate, name+" fee quote_rate"); err != nil {

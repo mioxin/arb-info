@@ -1,6 +1,7 @@
 {
   "name": "transfer-incomplete",
   "request": {
+    "preset_version": "demo-preset-1",
     "route": {
       "strategy": "spot_spot_transfer",
       "scenario": "taker_taker",
@@ -68,6 +69,7 @@
   },
   "expected": {
     "strategy": "spot_spot_transfer",
+    "preset_version": "demo-preset-1",
     "scenario": "taker_taker",
     "requested_quote": "100.10",
     "filled_base": "1",
@@ -135,10 +137,10 @@
     "execution_buffer_quote": "0",
     "rebalancing_quote": "0",
     "transfer_fee_quote": "0",
-    "net_profit_quote": "1.798",
+    "net_profit_quote": "",
     "return_denominator_quote": "100.1",
-    "return_on_purchase_cost_pct": "1.7962038",
-    "positive": true,
+    "return_on_purchase_cost_pct": "",
+    "positive": false,
     "eligible": false,
     "indicative": true,
     "assumptions": [

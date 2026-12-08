@@ -1,6 +1,7 @@
 {
   "name": "sizing-100",
   "request": {
+    "preset_version": "demo-preset-1",
     "route": {
       "strategy": "spot_spot_prefunded",
       "scenario": "taker_taker",
@@ -73,6 +74,7 @@
   },
   "expected": {
     "strategy": "spot_spot_prefunded",
+    "preset_version": "demo-preset-1",
     "scenario": "taker_taker",
     "requested_quote": "100",
     "filled_base": "0.996",

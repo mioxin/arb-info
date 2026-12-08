@@ -123,7 +123,9 @@ func affordableQuantityRat(pl parsedLeg, fee Fee, budgetR *big.Rat) (*big.Rat, b
 		qt.Add(qt, qLevel)
 		return qt, false, nil
 	}
-	return qt, true, nil
+	// The whole book was consumed: it limits the route only when the
+	// budget is not already fully spent.
+	return qt, remaining.Sign() > 0, nil
 }
 
 // sideDepthRat returns the total exact quantity on one side.
@@ -256,6 +258,9 @@ func legFee(f Fee, fills []Fill, filled, gross *apd.Decimal) (FeeResult, *apd.De
 		if err != nil {
 			return res, nil, err
 		}
+		// The exchange charges fee units rounded up at 8 decimals; the
+		// actual quote debit is that amount at the conversion rate, and
+		// the SAME debit feeds sizing, denominator and net.
 		amt := new(apd.Decimal)
 		if _, err := ceilCtx.Quo(amt, due, qr); err != nil {
 			return res, nil, fmt.Errorf("pricing: third-asset fee: %w", err)
@@ -264,12 +269,46 @@ func legFee(f Fee, fills []Fill, filled, gross *apd.Decimal) (FeeResult, *apd.De
 		if err != nil {
 			return res, nil, err
 		}
+		if rounded.Sign() <= 0 {
+			return res, nil, fmt.Errorf("pricing: third-asset fee debit rounded to zero")
+		}
+		quoteAmt, err := mul(rounded, qr)
+		if err != nil {
+			return res, nil, err
+		}
 		res.Amount = text(rounded)
 		res.QuoteRate = text(qr)
-		res.QuoteAmount = text(due)
-		return res, due, nil
+		res.QuoteAmount = text(quoteAmt)
+		return res, quoteAmt, nil
 	}
 	return res, nil, fmt.Errorf("pricing: unknown settlement %q", f.Settlement)
+}
+
+// feeKnown reports whether a fee's quote cost is computable at all.
+func feeKnown(f Fee) bool {
+	return f.RateFraction != "" &&
+		!(f.Settlement == SettlementThird && f.QuoteRate == "")
+}
+
+// zeroFee reports the fee of a zero-quantity leg: exactly zero when the
+// schedule is computable, unknown (empty) otherwise.
+func zeroFee(f Fee) FeeResult {
+	res := FeeResult{AssetID: f.AssetID, RateFraction: f.RateFraction}
+	if !feeKnown(f) {
+		return res
+	}
+	res.Amount = "0"
+	res.QuoteAmount = "0"
+	res.QuoteRate = "1"
+	switch f.Settlement {
+	case SettlementBase:
+		if f.QuoteRate != "" {
+			res.QuoteRate = f.QuoteRate
+		}
+	case SettlementThird:
+		res.QuoteRate = f.QuoteRate
+	}
+	return res
 }
 
 func zeroLeg(l Leg, fee Fee) LegResult {
@@ -289,8 +328,7 @@ func zeroLeg(l Leg, fee Fee) LegResult {
 		Fills:        []Fill{},
 		FilledBase:   "0",
 		GrossQuote:   "0",
-		Fee: FeeResult{AssetID: fee.AssetID, RateFraction: fee.RateFraction,
-			Amount: "", QuoteRate: "", QuoteAmount: ""},
+		Fee:          zeroFee(fee),
 	}
 }
 
@@ -348,6 +386,7 @@ func execute(req Request) (Result, error) {
 
 	res := Result{
 		Strategy:             r.Strategy,
+		PresetVersion:        req.PresetVersion,
 		Scenario:             r.Scenario,
 		RequestedQuote:       req.RequestedQuote,
 		ExecutionBufferQuote: req.ExecutionBufferQuote,
@@ -368,7 +407,23 @@ func execute(req Request) (Result, error) {
 	// Sizing: the exact continuous quantity the budget affords on the
 	// asks, capped by bid depth, then floored to the combined step. The
 	// bound is rational; the executable quantity is a finite decimal.
-	qAff, buyDepthOut, err := affordableQuantityRat(buy, r.BuyFee, budgetR)
+	// A third-asset buy fee is charged in fee units rounded UP at 8
+	// decimals, so its quote debit can exceed the exact due by up to
+	// one 8-decimal unit of the fee asset; the sizing budget reserves
+	// that ceiling upfront and the executed debit is charged exactly.
+	effBudget := new(big.Rat).Set(budgetR)
+	if r.BuyFee.Settlement == SettlementThird && r.BuyFee.QuoteRate != "" && r.BuyFee.RateFraction != "" {
+		qrR, err := ratOfWire(r.BuyFee.QuoteRate, "fee quote_rate")
+		if err != nil {
+			return Result{}, err
+		}
+		eps := new(big.Rat).Quo(qrR, new(big.Rat).SetInt64(100000000))
+		effBudget.Sub(effBudget, eps)
+		if effBudget.Sign() <= 0 {
+			effBudget = new(big.Rat)
+		}
+	}
+	qAff, buyDepthOut, err := affordableQuantityRat(buy, r.BuyFee, effBudget)
 	if err != nil {
 		return Result{}, err
 	}
@@ -397,6 +452,12 @@ func execute(req Request) (Result, error) {
 		res.NetProfitQuote = "0"
 		res.ReturnDenominatorQuote = "0"
 		res.ReturnOnPurchaseCostPct = "0"
+		res.Indicative = r.Strategy == StrategyTransfer
+		if !feeKnown(r.BuyFee) || !feeKnown(r.SellFee) {
+			res.NetProfitQuote = ""
+			res.ReturnDenominatorQuote = ""
+			res.ReturnOnPurchaseCostPct = ""
+		}
 		exclusions = append(exclusions, ExclZeroQuantity)
 		if buyDepthOut {
 			exclusions = append(exclusions, ExclBuyDepth)
@@ -454,26 +515,38 @@ func execute(req Request) (Result, error) {
 		exclusions = append(exclusions, ExclMinNotional)
 	}
 
-	// Pre-funded base: the sold quantity must be covered by a pre-placed
-	// balance; a base-settled buy fee without one blocks the route.
-	if r.BuyFee.Settlement == SettlementBase {
-		if req.PrefundedSellBase == "" {
+	// Pre-funded base coverage. Without a declared balance the sold
+	// quantity would have to come from the buy leg net of its own base
+	// fee, which cannot cover a same-quantity sale: any base-settled
+	// fee requires a pre-placed balance. With one, the balance must
+	// cover the full debit: the delivered quantity plus the sell-side
+	// fee when that fee settles in base.
+	baseFeeOnRoute := r.BuyFee.Settlement == SettlementBase || r.SellFee.Settlement == SettlementBase
+	if req.PrefundedSellBase == "" {
+		if baseFeeOnRoute {
 			exclusions = append(exclusions, ExclPrefundedBaseRequired)
-		} else {
-			bal, err := parsePositive(req.PrefundedSellBase, "prefunded_sell_base")
-			if err != nil {
-				return res, err
-			}
-			if cmp(q, bal) > 0 {
-				exclusions = append(exclusions, ExclInsufficientPrefundedBase)
-			}
 		}
-	} else if req.PrefundedSellBase != "" {
+	} else {
 		bal, err := parsePositive(req.PrefundedSellBase, "prefunded_sell_base")
 		if err != nil {
 			return res, err
 		}
-		if cmp(q, bal) > 0 {
+		required := new(apd.Decimal).Set(q)
+		if r.SellFee.Settlement == SettlementBase && r.SellFee.RateFraction != "" {
+			sellRate, err := parseWire(r.SellFee.RateFraction, "sell fee rate")
+			if err != nil {
+				return res, err
+			}
+			sellBaseFee, err := mul(sellRate, q)
+			if err != nil {
+				return res, err
+			}
+			required, err = add(required, sellBaseFee)
+			if err != nil {
+				return res, err
+			}
+		}
+		if cmp(required, bal) > 0 {
 			exclusions = append(exclusions, ExclInsufficientPrefundedBase)
 		}
 	}
@@ -508,38 +581,44 @@ func execute(req Request) (Result, error) {
 		assumptions = append(assumptions, AsmBaseFeeVwap)
 	}
 
-	// Costs.
-	net, err := sub(grossSell, grossBuy)
-	if err != nil {
-		return res, err
+	// Costs. A total is reported only when every cost that feeds it is
+	// known; a missing fee never becomes a zero.
+	netKnown := buyFeeQ != nil && sellFeeQ != nil
+	denKnown := buyFeeQ != nil
+	if r.Strategy == StrategyTransfer && !req.Transfer.FeeKnown {
+		netKnown = false
 	}
-	denominator, err := add(grossBuy, apd.New(0, 0))
-	if err != nil {
-		return res, err
-	}
-	if buyFeeQ != nil {
+	net := apd.New(0, 0)
+	denominator := apd.New(0, 0)
+	if netKnown {
+		var err error
+		net, err = sub(grossSell, grossBuy)
+		if err != nil {
+			return res, err
+		}
 		net, err = sub(net, buyFeeQ)
 		if err != nil {
 			return res, err
 		}
-		denominator, err = add(denominator, buyFeeQ)
-		if err != nil {
-			return res, err
-		}
-	}
-	if sellFeeQ != nil {
 		net, err = sub(net, sellFeeQ)
 		if err != nil {
 			return res, err
 		}
+		net, err = sub(net, execBuffer)
+		if err != nil {
+			return res, err
+		}
+		net, err = sub(net, rebal)
+		if err != nil {
+			return res, err
+		}
 	}
-	net, err = sub(net, execBuffer)
-	if err != nil {
-		return res, err
-	}
-	net, err = sub(net, rebal)
-	if err != nil {
-		return res, err
+	if denKnown {
+		var err error
+		denominator, err = add(grossBuy, buyFeeQ)
+		if err != nil {
+			return res, err
+		}
 	}
 
 	// Transfer scenario costs and incompleteness.
@@ -554,9 +633,11 @@ func execute(req Request) (Result, error) {
 				return res, err
 			}
 			res.TransferFeeQuote = text(fee)
-			net, err = sub(net, fee)
-			if err != nil {
-				return res, err
+			if netKnown {
+				net, err = sub(net, fee)
+				if err != nil {
+					return res, err
+				}
 			}
 		} else {
 			exclusions = append(exclusions, ExclIncompleteTransferFee)
@@ -575,13 +656,25 @@ func execute(req Request) (Result, error) {
 		assumptions = append(assumptions, AsmMakerHypothetical)
 	}
 
-	res.NetProfitQuote = text(net)
-	res.ReturnDenominatorQuote = text(denominator)
-	p, err := pct(net, denominator)
-	if err != nil {
-		return res, err
+	if netKnown {
+		res.NetProfitQuote = text(net)
+	} else {
+		res.NetProfitQuote = ""
 	}
-	res.ReturnOnPurchaseCostPct = p
+	if denKnown {
+		res.ReturnDenominatorQuote = text(denominator)
+	} else {
+		res.ReturnDenominatorQuote = ""
+	}
+	if netKnown && denKnown {
+		p, err := pct(net, denominator)
+		if err != nil {
+			return res, err
+		}
+		res.ReturnOnPurchaseCostPct = p
+	} else {
+		res.ReturnOnPurchaseCostPct = ""
+	}
 	res.Exclusions = exclusions
 	res.Assumptions = assumptions
 	finalize(&res)
@@ -590,7 +683,11 @@ func execute(req Request) (Result, error) {
 
 // finalize derives the ranking flags from the computed state.
 func finalize(res *Result) {
-	res.Positive = res.NetProfitQuote != "" && res.NetProfitQuote[0] != '-'
+	// Positive means a KNOWN net strictly greater than zero: a break-even
+	// or unknown-cost route is never positive.
+	res.Positive = res.NetProfitQuote != "" &&
+		res.NetProfitQuote != "0" &&
+		res.NetProfitQuote[0] != '-'
 	res.Eligible = res.Strategy == StrategyPrefunded &&
 		res.Scenario == ScenarioTakerTaker &&
 		len(res.Exclusions) == 0

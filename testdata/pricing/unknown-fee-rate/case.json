@@ -1,6 +1,7 @@
 {
   "name": "unknown-fee-rate",
   "request": {
+    "preset_version": "demo-preset-1",
     "route": {
       "strategy": "spot_spot_prefunded",
       "scenario": "taker_taker",
@@ -65,6 +66,7 @@
   },
   "expected": {
     "strategy": "spot_spot_prefunded",
+    "preset_version": "demo-preset-1",
     "scenario": "taker_taker",
     "requested_quote": "100.10",
     "filled_base": "1",
@@ -132,10 +134,10 @@
     "execution_buffer_quote": "0",
     "rebalancing_quote": "0",
     "transfer_fee_quote": "0",
-    "net_profit_quote": "1.898",
-    "return_denominator_quote": "100",
-    "return_on_purchase_cost_pct": "1.898",
-    "positive": true,
+    "net_profit_quote": "",
+    "return_denominator_quote": "",
+    "return_on_purchase_cost_pct": "",
+    "positive": false,
     "eligible": false,
     "indicative": false,
     "assumptions": [

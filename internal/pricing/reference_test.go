@@ -79,7 +79,15 @@ func refFeeQuote(f Fee, filled, gross *big.Rat) (*big.Rat, error) {
 		if f.QuoteRate == "" {
 			return nil, nil
 		}
-		return ratMul(rate, gross), nil
+		qr, err := ratFromWire(f.QuoteRate)
+		if err != nil {
+			return nil, err
+		}
+		// The exchange charges fee units rounded UP at 8 decimals; the
+		// quote debit is that amount at the conversion rate.
+		due := ratMul(rate, gross)
+		units := ratCeil8(new(big.Rat).Quo(due, qr))
+		return ratMul(units, qr), nil
 	case SettlementBase:
 		if f.QuoteRate != "" {
 			qr, err := ratFromWire(f.QuoteRate)
@@ -124,8 +132,19 @@ func refExecute(r Route, qStr, execBufferStr, rebalStr string) (grossBuy, grossS
 	if err != nil {
 		return "", "", "", "", "", err
 	}
-	netR := ratSub(ratSub(ratSub(ratSub(gs, gb), bfOrZero(bf)), sfOrZero(sf)), ratAdd(execBuffer, rebal))
-	den := ratAdd(gb, bfOrZero(bf))
+	// A total is reported only when every cost feeding it is known;
+	// unknown totals are empty strings, never zeros.
+	if bf == nil || sf == nil {
+		netOut := ""
+		denOut := ""
+		pctOut := ""
+		if bf != nil {
+			denOut = ratString(ratAdd(gb, bf))
+		}
+		return ratString(gb), ratString(gs), netOut, denOut, pctOut, nil
+	}
+	netR := ratSub(ratSub(ratSub(ratSub(gs, gb), bf), sf), ratAdd(execBuffer, rebal))
+	den := ratAdd(gb, bf)
 	pctR := new(big.Rat).Mul(netR, new(big.Rat).SetInt64(100))
 	if den.Sign() > 0 {
 		pctR = new(big.Rat).Quo(pctR, den)
@@ -181,15 +200,44 @@ func ratString(r *big.Rat) string {
 	return canonicalString(out)
 }
 
+// ratCeil8 returns the smallest 8-decimal value not below r.
+func ratCeil8(r *big.Rat) *big.Rat {
+	scaled := ratMul(r, new(big.Rat).SetInt64(100000000))
+	quo, rem := new(big.Int).QuoRem(scaled.Num(), scaled.Denom(), new(big.Int))
+	if rem.Sign() > 0 && scaled.Sign() > 0 {
+		quo = new(big.Int).Add(quo, big.NewInt(1))
+	}
+	return new(big.Rat).SetFrac(quo, big.NewInt(100000000))
+}
+
+// stepMultipleRat reports whether a wire decimal quantity is an exact
+// integer multiple of a wire decimal step, by exact rational remainder.
+func stepMultipleRat(qStr, stepStr string) (bool, error) {
+	q, err := ratFromWire(qStr)
+	if err != nil {
+		return false, err
+	}
+	step, err := ratFromWire(stepStr)
+	if err != nil {
+		return false, err
+	}
+	if step.Sign() <= 0 {
+		return false, fmt.Errorf("reference: step %s not positive", stepStr)
+	}
+	return new(big.Rat).Quo(q, step).IsInt(), nil
+}
+
 // ratHalfEven8 rounds an exact rational half-even at 8 fractional digits.
 func ratHalfEven8(r *big.Rat) string {
 	neg := r.Sign() < 0
 	abs := new(big.Rat).Abs(r)
 	scaled := ratMul(abs, new(big.Rat).SetInt64(100000000))
 	quo, rem := new(big.Int).QuoRem(scaled.Num(), scaled.Denom(), new(big.Int))
-	half := new(big.Int).Div(scaled.Denom(), big.NewInt(2))
+	// Compare twice the remainder with the denominator: an exact tie,
+	// correct even for odd denominators.
+	twice := new(big.Int).Mul(rem, big.NewInt(2))
+	cmpHalf := twice.Cmp(scaled.Denom())
 	roundUp := false
-	cmpHalf := rem.Cmp(half)
 	if cmpHalf > 0 {
 		roundUp = true
 	} else if cmpHalf == 0 {

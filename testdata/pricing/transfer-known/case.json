@@ -1,6 +1,7 @@
 {
   "name": "transfer-known",
   "request": {
+    "preset_version": "demo-preset-1",
     "route": {
       "strategy": "spot_spot_transfer",
       "scenario": "taker_taker",
@@ -76,6 +77,7 @@
   },
   "expected": {
     "strategy": "spot_spot_transfer",
+    "preset_version": "demo-preset-1",
     "scenario": "taker_taker",
     "requested_quote": "100.10",
     "filled_base": "1",

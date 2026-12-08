@@ -38,7 +38,8 @@ func goldenRoute() Route {
 
 func TestGoldenBuy1Sell1(t *testing.T) {
 	res, err := Execute(Request{
-		Route: goldenRoute(), RequestedQuote: "100.10",
+		PresetVersion: "demo-preset-1",
+		Route:         goldenRoute(), RequestedQuote: "100.10",
 		ExecutionBufferQuote: "0", RebalancingQuote: "0",
 	})
 	if err != nil {
@@ -73,7 +74,8 @@ func TestGoldenBuy1Sell1(t *testing.T) {
 
 func TestDepthConsumedOnce(t *testing.T) {
 	res, err := Execute(Request{
-		Route: goldenRoute(), RequestedQuote: "1000",
+		PresetVersion: "demo-preset-1",
+		Route:         goldenRoute(), RequestedQuote: "1000",
 		ExecutionBufferQuote: "0", RebalancingQuote: "0",
 	})
 	if err != nil {
@@ -163,7 +165,8 @@ func TestStandardSizes(t *testing.T) {
 	for _, size := range []string{"100", "1000", "10000"} {
 		route := multiLevelRoute()
 		res, err := Execute(Request{
-			Route: route, RequestedQuote: size,
+			PresetVersion: "demo-preset-1",
+			Route:         route, RequestedQuote: size,
 			ExecutionBufferQuote: "0", RebalancingQuote: "0",
 		})
 		if err != nil {
@@ -206,7 +209,8 @@ func TestFeeMonotonicity(t *testing.T) {
 			route.BuyFee.RateFraction = rate
 			route.SellFee.RateFraction = rate
 			res, err := Execute(Request{
-				Route: route, RequestedQuote: size,
+				PresetVersion: "demo-preset-1",
+				Route:         route, RequestedQuote: size,
 				ExecutionBufferQuote: "0", RebalancingQuote: "0",
 			})
 			if err != nil {
@@ -299,9 +303,9 @@ func TestRandomizedCrossCheck(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		route := randRoute(rnd)
 		size := sizes[rnd.Intn(len(sizes))]
-		req := Request{Route: route, RequestedQuote: size,
+		req := Request{PresetVersion: "demo-preset-1", Route: route, RequestedQuote: size,
 			ExecutionBufferQuote: "0", RebalancingQuote: "0"}
-		if route.BuyFee.Settlement == SettlementBase && route.BuyFee.QuoteRate == "" {
+		if route.BuyFee.Settlement == SettlementBase || route.SellFee.Settlement == SettlementBase {
 			req.PrefundedSellBase = "1000000"
 		}
 		res, err := Execute(req)
@@ -311,18 +315,14 @@ func TestRandomizedCrossCheck(t *testing.T) {
 		if res.FilledBase == "0" {
 			continue
 		}
-		// Step invariant: the quantity is an exact multiple of both steps.
+		// Step invariant: the quantity is an exact multiple of both
+		// steps, checked by exact rational remainder.
 		for _, leg := range []Leg{route.Buy, route.Sell} {
-			q := mustDec(t, res.FilledBase)
-			n := new(apd.Decimal)
-			if _, err := floorCtx.Quo(n, q, mustDec(t, leg.QuantityStep)); err != nil {
-				t.Fatalf("case %d: %v", i, err)
-			}
-			prod, err := mul(n, mustDec(t, leg.QuantityStep))
+			ok, err := stepMultipleRat(res.FilledBase, leg.QuantityStep)
 			if err != nil {
 				t.Fatalf("case %d: %v", i, err)
 			}
-			if prod.Cmp(q) != 0 {
+			if !ok {
 				t.Fatalf("case %d: quantity %s is not a multiple of step %s", i, res.FilledBase, leg.QuantityStep)
 			}
 		}
@@ -380,7 +380,7 @@ func TestExclusionStates(t *testing.T) {
 			req: func() Request {
 				r := goldenRoute()
 				r.BuyFee.RateFraction = ""
-				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 			}(),
 			want: []string{ExclUnknownFeeRate},
 			fill: "full", elig: false,
@@ -390,7 +390,7 @@ func TestExclusionStates(t *testing.T) {
 			req: func() Request {
 				r := goldenRoute()
 				r.SellFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BNB", Settlement: SettlementThird}
-				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 			}(),
 			want: []string{ExclUnknownFeeConversion},
 			fill: "full", elig: false,
@@ -400,7 +400,7 @@ func TestExclusionStates(t *testing.T) {
 			req: func() Request {
 				r := goldenRoute()
 				r.BuyFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BTC", Settlement: SettlementBase}
-				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 			}(),
 			want: []string{ExclPrefundedBaseRequired},
 			fill: "full", elig: false,
@@ -410,7 +410,7 @@ func TestExclusionStates(t *testing.T) {
 			req: func() Request {
 				r := goldenRoute()
 				r.BuyFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BTC", Settlement: SettlementBase}
-				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
 					PrefundedSellBase: "0.5"}
 			}(),
 			want: []string{ExclInsufficientPrefundedBase},
@@ -421,7 +421,7 @@ func TestExclusionStates(t *testing.T) {
 			req: func() Request {
 				r := goldenRoute()
 				r.Buy.MinNotional = "200"
-				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 			}(),
 			want: []string{ExclMinNotional},
 			fill: "full", elig: false,
@@ -431,7 +431,7 @@ func TestExclusionStates(t *testing.T) {
 			req: func() Request {
 				r := goldenRoute()
 				r.Sell.MinQuantity = "2"
-				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 			}(),
 			want: []string{ExclMinQuantity},
 			fill: "full", elig: false,
@@ -442,7 +442,7 @@ func TestExclusionStates(t *testing.T) {
 				r := goldenRoute()
 				r.Buy.Levels = []Level{{Price: "100", Quantity: "0.005"}}
 				r.Sell.Levels = []Level{{Price: "102", Quantity: "0.005"}}
-				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 			}(),
 			want: []string{ExclZeroQuantity, ExclBuyDepth, ExclMinQuantity, ExclMinNotional},
 			fill: "partial", elig: false,
@@ -452,7 +452,7 @@ func TestExclusionStates(t *testing.T) {
 			req: func() Request {
 				r := goldenRoute()
 				r.Sell.Levels = []Level{{Price: "102", Quantity: "0.5"}}
-				return Request{Route: r, RequestedQuote: "1000", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "1000", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 			}(),
 			want: []string{ExclBuyDepth, ExclSellDepth},
 			fill: "partial", elig: false,
@@ -461,7 +461,7 @@ func TestExclusionStates(t *testing.T) {
 			name: "buy depth partial",
 			req: func() Request {
 				r := goldenRoute()
-				return Request{Route: r, RequestedQuote: "10000", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "10000", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 			}(),
 			want: []string{ExclBuyDepth},
 			fill: "partial", elig: false,
@@ -472,7 +472,7 @@ func TestExclusionStates(t *testing.T) {
 				r := goldenRoute()
 				r.Scenario = ScenarioMakerTaker
 				r.BuyFee.RateFraction = "0.0001"
-				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 			}(),
 			want: []string{},
 			fill: "full", elig: false,
@@ -480,7 +480,7 @@ func TestExclusionStates(t *testing.T) {
 		{
 			name: "transfer incomplete",
 			req: func() Request {
-				return Request{Route: Route{
+				return Request{PresetVersion: "demo-preset-1", Route: Route{
 					Strategy: StrategyTransfer, Scenario: ScenarioTakerTaker,
 					Buy: goldenRoute().Buy, Sell: goldenRoute().Sell,
 					BuyFee: goldenRoute().BuyFee, SellFee: goldenRoute().SellFee,
@@ -491,11 +491,43 @@ func TestExclusionStates(t *testing.T) {
 			fill: "full", elig: false,
 		},
 		{
+			name: "sell base fee requires prefunded balance",
+			req: func() Request {
+				r := goldenRoute()
+				r.SellFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BTC", Settlement: SettlementBase}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{ExclPrefundedBaseRequired},
+			fill: "full", elig: false,
+		},
+		{
+			name: "sell base fee insufficient balance",
+			req: func() Request {
+				r := goldenRoute()
+				r.SellFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BTC", Settlement: SettlementBase}
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0", PrefundedSellBase: "1"}
+			}(),
+			want: []string{ExclInsufficientPrefundedBase},
+			fill: "full", elig: false,
+		},
+		{
+			name: "break-even is not positive",
+			req: func() Request {
+				r := goldenRoute()
+				r.Sell.Levels = []Level{{Price: "100", Quantity: "2"}}
+				r.BuyFee.RateFraction = "0"
+				r.SellFee.RateFraction = "0"
+				return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{},
+			fill: "full", elig: true,
+		},
+		{
 			name: "transfer with known fee",
 			req: func() Request {
 				g := goldenRoute()
 				g.Strategy = StrategyTransfer
-				return Request{Route: g, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+				return Request{PresetVersion: "demo-preset-1", Route: g, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
 					Transfer: &Transfer{Network: "synthetic:net", FeeKnown: true, FeeQuote: "0.5",
 						LatencyKnown: true, LatencyMS: 300000,
 						AvailabilityKnown: true, Availability: "available"}}
@@ -522,7 +554,7 @@ func TestExclusionStates(t *testing.T) {
 	// Transfer results are indicative and charge the known fee.
 	g := goldenRoute()
 	g.Strategy = StrategyTransfer
-	res, err := Execute(Request{Route: g, RequestedQuote: "100.10",
+	res, err := Execute(Request{PresetVersion: "demo-preset-1", Route: g, RequestedQuote: "100.10",
 		ExecutionBufferQuote: "0", RebalancingQuote: "0",
 		Transfer: &Transfer{Network: "synthetic:net", FeeKnown: true, FeeQuote: "0.5",
 			LatencyKnown: true, LatencyMS: 300000,
@@ -546,38 +578,60 @@ func TestValidationErrors(t *testing.T) {
 		{"unsorted asks", func() Request {
 			r := goldenRoute()
 			r.Buy.Levels = []Level{{Price: "101", Quantity: "1"}, {Price: "100", Quantity: "1"}}
-			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 		}()},
 		{"asset mismatch", func() Request {
 			r := goldenRoute()
 			r.Sell.BaseAssetID = "synthetic:ETH"
-			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 		}()},
 		{"bad decimal", func() Request {
 			r := goldenRoute()
 			r.Buy.PriceTick = "0.0.1"
-			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 		}()},
 		{"unknown settlement", func() Request {
 			r := goldenRoute()
 			r.BuyFee.Settlement = "in-kind"
-			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 		}()},
 		{"transfer data on prefunded", func() Request {
 			r := goldenRoute()
-			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
 				Transfer: &Transfer{Network: "synthetic:net"}}
 		}()},
 		{"transfer route without data", func() Request {
 			r := goldenRoute()
 			r.Strategy = StrategyTransfer
-			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 		}()},
-		{"negative request", Request{Route: goldenRoute(), RequestedQuote: "-100", ExecutionBufferQuote: "0", RebalancingQuote: "0"}},
+		{"negative request", Request{PresetVersion: "demo-preset-1", Route: goldenRoute(), RequestedQuote: "-100", ExecutionBufferQuote: "0", RebalancingQuote: "0"}},
+		{"off-tick price", func() Request {
+			r := goldenRoute()
+			r.Sell.Levels = []Level{{Price: "102.009", Quantity: "2"}}
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		}()},
+		{"quote fee on wrong asset", func() Request {
+			r := goldenRoute()
+			r.BuyFee.AssetID = "synthetic:BNB"
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		}()},
+		{"book version beyond counter range", func() Request {
+			r := goldenRoute()
+			r.Buy.BookVersion = 9007199254740992
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		}()},
+		{"transfer latency zero when known", func() Request {
+			g := goldenRoute()
+			g.Strategy = StrategyTransfer
+			return Request{PresetVersion: "demo-preset-1", Route: g, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+				Transfer: &Transfer{Network: "synthetic:net", LatencyKnown: true, LatencyMS: 0}}
+		}()},
+		{"missing preset version", Request{Route: goldenRoute(), RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}},
 		{"unknown strategy", func() Request {
 			r := goldenRoute()
 			r.Strategy = "triangular"
-			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			return Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
 		}()},
 	}
 	for _, c := range cases {

@@ -326,5 +326,9 @@ func vwap(gross, q *apd.Decimal) (string, error) {
 	if _, err := halfEvenCtx.Quo(r, gross, q); err != nil {
 		return "", fmt.Errorf("pricing: vwap: %w", err)
 	}
-	return text(r), nil
+	rounded := new(apd.Decimal)
+	if _, err := halfEvenCtx.Quantize(rounded, r, displayScale); err != nil {
+		return "", fmt.Errorf("pricing: vwap: %w", err)
+	}
+	return text(rounded), nil
 }
