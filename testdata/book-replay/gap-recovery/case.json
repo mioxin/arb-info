@@ -1,0 +1,94 @@
+{
+ "name": "gap-recovery",
+ "description": "A sequence hole invalidates the book and preserves source metadata; later events buffer until a fresh snapshot recovers.",
+ "config": {
+  "mode": "synthetic",
+  "venue": "binance",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-binance-1",
+  "max_age_ms": 500,
+  "buffer_limit": 8
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 3,
+   "nowMs": 1220,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 4,
+    "source_sequence": {
+     "u": "102"
+    },
+    "source_time_ms": 1100,
+    "received_at_ms": 1110,
+    "quality": "invalid",
+    "reason": "gap",
+    "bids": [],
+    "asks": []
+   }
+  },
+  {
+   "afterEvent": 4,
+   "nowMs": 1265,
+   "expectReady": false,
+   "expectReason": "invalid_book"
+  },
+  {
+   "afterEvent": 5,
+   "nowMs": 1315,
+   "expectReady": false,
+   "expectReason": "syncing"
+  },
+  {
+   "afterEvent": 6,
+   "nowMs": 1420,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-binance-1",
+    "book_version": 6,
+    "source_sequence": {
+     "u": "201"
+    },
+    "source_time_ms": 1400,
+    "received_at_ms": 1410,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "91.00000000",
+      "quantity": "3.00000000"
+     }
+    ],
+    "asks": [
+     {
+      "price": "101.00000000",
+      "quantity": "2.00000000"
+     },
+     {
+      "price": "102.00000000",
+      "quantity": "4.00000000"
+     }
+    ]
+   }
+  }
+ ]
+}

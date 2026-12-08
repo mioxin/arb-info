@@ -8,3 +8,7 @@ qa-contracts:
 .PHONY: qa-smoke
 qa-smoke:
 	bash qa/smoke/run.sh
+
+.PHONY: qa-book
+qa-book:
+	bash qa/book/run.sh
