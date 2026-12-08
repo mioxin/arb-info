@@ -1,0 +1,588 @@
+package pricing
+
+import (
+	"fmt"
+	"math/rand"
+	"strings"
+	"testing"
+
+	"github.com/cockroachdb/apd/v3"
+)
+
+func goldenRoute() Route {
+	return Route{
+		Strategy: StrategyPrefunded,
+		Scenario: ScenarioTakerTaker,
+		Buy: Leg{
+			Venue: "sim-a", Instrument: "BTC/USDT",
+			BaseAssetID: "synthetic:BTC", QuoteAssetID: "synthetic:USDT",
+			BookEpoch: "book-a-1", BookVersion: 7,
+			SourceTimeMS: 1780000000000, ReceivedAtMS: 1780000000010,
+			PriceTick: "0.01", QuantityStep: "0.01",
+			MinQuantity: "0.01", MinNotional: "1",
+			Levels: []Level{{Price: "100", Quantity: "1"}, {Price: "101", Quantity: "1"}},
+		},
+		Sell: Leg{
+			Venue: "sim-b", Instrument: "BTC/USDT",
+			BaseAssetID: "synthetic:BTC", QuoteAssetID: "synthetic:USDT",
+			BookEpoch: "book-b-1", BookVersion: 3,
+			SourceTimeMS: 1780000000020, ReceivedAtMS: 1780000000030,
+			PriceTick: "0.01", QuantityStep: "0.01",
+			MinQuantity: "0.01", MinNotional: "1",
+			Levels: []Level{{Price: "102", Quantity: "2"}},
+		},
+		BuyFee:  Fee{RateFraction: "0.001", AssetID: "synthetic:USDT", Settlement: SettlementQuote},
+		SellFee: Fee{RateFraction: "0.001", AssetID: "synthetic:USDT", Settlement: SettlementQuote},
+	}
+}
+
+func TestGoldenBuy1Sell1(t *testing.T) {
+	res, err := Execute(Request{
+		Route: goldenRoute(), RequestedQuote: "100.10",
+		ExecutionBufferQuote: "0", RebalancingQuote: "0",
+	})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	checks := []struct{ field, got, want string }{
+		{"filled_base", res.FilledBase, "1"},
+		{"fill", res.Fill, "full"},
+		{"buy gross", res.Buy.GrossQuote, "100"},
+		{"sell gross", res.Sell.GrossQuote, "102"},
+		{"buy fee", res.Buy.Fee.Amount, "0.1"},
+		{"sell fee", res.Sell.Fee.Amount, "0.102"},
+		{"net", res.NetProfitQuote, "1.798"},
+		{"denominator", res.ReturnDenominatorQuote, "100.1"},
+		{"pct", res.ReturnOnPurchaseCostPct, "1.7962038"},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s: got %q want %q", c.field, c.got, c.want)
+		}
+	}
+	if !res.Positive || !res.Eligible || res.Indicative {
+		t.Fatalf("flags: positive=%v eligible=%v indicative=%v", res.Positive, res.Eligible, res.Indicative)
+	}
+	if len(res.Exclusions) != 0 {
+		t.Fatalf("exclusions: %v", res.Exclusions)
+	}
+	if fmt.Sprint(res.Assumptions) != fmt.Sprint([]string{AsmPreplacedSellBase}) {
+		t.Fatalf("assumptions: %v", res.Assumptions)
+	}
+}
+
+func TestDepthConsumedOnce(t *testing.T) {
+	res, err := Execute(Request{
+		Route: goldenRoute(), RequestedQuote: "1000",
+		ExecutionBufferQuote: "0", RebalancingQuote: "0",
+	})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	// The buy book holds 2 base total; the sell book 2. The budget affords
+	// 1.98..., capped by sell depth to 2 and floored to the 0.01 step; the
+	// walks must consume each level exactly once.
+	for _, leg := range []LegResult{res.Buy, res.Sell} {
+		perLevel := map[string]*apd.Decimal{}
+		total := apd.New(0, 0)
+		for _, f := range leg.Fills {
+			q, _, err := apd.NewFromString(f.Quantity)
+			if err != nil {
+				t.Fatalf("fill quantity: %v", err)
+			}
+			total, _ = add(total, q)
+			if prev, ok := perLevel[f.Price]; ok {
+				merged, _ := add(prev, q)
+				perLevel[f.Price] = merged
+			} else {
+				perLevel[f.Price] = q
+			}
+		}
+		if total.Cmp(mustDec(t, leg.FilledBase)) != 0 {
+			t.Fatalf("leg %s: fills %s != filled_base %s", leg.Venue, total.Text('f'), leg.FilledBase)
+		}
+		for _, f := range leg.Fills {
+			if perLevel[f.Price].Cmp(mustDec(t, f.Quantity)) != 0 {
+				t.Fatalf("level %s consumed more than once", f.Price)
+			}
+		}
+	}
+	if res.Buy.GrossQuote != "201" {
+		t.Fatalf("buy gross: %s", res.Buy.GrossQuote)
+	}
+	if res.Sell.GrossQuote != "204" {
+		t.Fatalf("sell gross: %s", res.Sell.GrossQuote)
+	}
+}
+
+func mustDec(t *testing.T, s string) *apd.Decimal {
+	t.Helper()
+	d, _, err := apd.NewFromString(s)
+	if err != nil {
+		t.Fatalf("decimal %q: %v", s, err)
+	}
+	return d
+}
+
+// A multi-level book pair shared by the standard-size and randomized tests.
+func multiLevelRoute() Route {
+	return Route{
+		Strategy: StrategyPrefunded,
+		Scenario: ScenarioTakerTaker,
+		Buy: Leg{
+			Venue: "sim-a", Instrument: "BTC/USDT",
+			BaseAssetID: "synthetic:BTC", QuoteAssetID: "synthetic:USDT",
+			BookEpoch: "book-a-1", BookVersion: 7,
+			SourceTimeMS: 1000, ReceivedAtMS: 1010,
+			PriceTick: "0.01", QuantityStep: "0.001",
+			MinQuantity: "0.001", MinNotional: "5",
+			Levels: []Level{
+				{Price: "100.00", Quantity: "0.500"},
+				{Price: "100.50", Quantity: "0.500"},
+				{Price: "101.00", Quantity: "2.000"},
+			},
+		},
+		Sell: Leg{
+			Venue: "sim-b", Instrument: "BTC/USDT",
+			BaseAssetID: "synthetic:BTC", QuoteAssetID: "synthetic:USDT",
+			BookEpoch: "book-b-1", BookVersion: 3,
+			SourceTimeMS: 1020, ReceivedAtMS: 1030,
+			PriceTick: "0.01", QuantityStep: "0.0001",
+			MinQuantity: "0.0001", MinNotional: "5",
+			Levels: []Level{
+				{Price: "102.00", Quantity: "1.500"},
+				{Price: "101.50", Quantity: "1.000"},
+			},
+		},
+		BuyFee:  Fee{RateFraction: "0.001", AssetID: "synthetic:USDT", Settlement: SettlementQuote},
+		SellFee: Fee{RateFraction: "0.001", AssetID: "synthetic:USDT", Settlement: SettlementQuote},
+	}
+}
+
+func TestStandardSizes(t *testing.T) {
+	for _, size := range []string{"100", "1000", "10000"} {
+		route := multiLevelRoute()
+		res, err := Execute(Request{
+			Route: route, RequestedQuote: size,
+			ExecutionBufferQuote: "0", RebalancingQuote: "0",
+		})
+		if err != nil {
+			t.Fatalf("size %s: %v", size, err)
+		}
+		// Cross-check the money fields against the independent rational
+		// reference at the engine's own quantity.
+		gb, gs, net, den, p, err := refExecute(route, res.FilledBase, "0", "0")
+		if err != nil {
+			t.Fatalf("size %s reference: %v", size, err)
+		}
+		if res.Buy.GrossQuote != gb || res.Sell.GrossQuote != gs ||
+			res.NetProfitQuote != net || res.ReturnDenominatorQuote != den ||
+			res.ReturnOnPurchaseCostPct != p {
+			t.Fatalf("size %s: engine vs reference\nengine: buy=%s sell=%s net=%s den=%s pct=%s\nref:    buy=%s sell=%s net=%s den=%s pct=%s",
+				size, res.Buy.GrossQuote, res.Sell.GrossQuote, res.NetProfitQuote,
+				res.ReturnDenominatorQuote, res.ReturnOnPurchaseCostPct, gb, gs, net, den, p)
+		}
+		// Budget invariant: cost plus buy fee never exceeds the request.
+		cost, _ := add(mustDec(t, res.Buy.GrossQuote), mustDec(t, res.Buy.Fee.QuoteAmount))
+		if cost.Cmp(mustDec(t, size)) > 0 {
+			t.Fatalf("size %s: cost+fee %s exceeds budget", size, cost.Text('f'))
+		}
+		// Depth invariant for the 10000 request: the buy book holds 3
+		// base; the budget caps below that, so the fill stays full unless
+		// the sell depth (2.5) binds: q_aff ~ 9.9 at ~101 prices; sell
+		// depth 2.5 binds -> partial.
+		if size == "10000" && res.Fill != "partial" {
+			t.Fatalf("size 10000: expected sell-depth partial, got %s", res.Fill)
+		}
+	}
+}
+
+func TestFeeMonotonicity(t *testing.T) {
+	rates := []string{"0", "0.0005", "0.001", "0.002", "0.01", "0.05"}
+	for _, size := range []string{"100", "1000", "10000"} {
+		prev := ""
+		for _, rate := range rates {
+			route := multiLevelRoute()
+			route.BuyFee.RateFraction = rate
+			route.SellFee.RateFraction = rate
+			res, err := Execute(Request{
+				Route: route, RequestedQuote: size,
+				ExecutionBufferQuote: "0", RebalancingQuote: "0",
+			})
+			if err != nil {
+				t.Fatalf("rate %s: %v", rate, err)
+			}
+			if prev != "" {
+				if mustDec(t, res.NetProfitQuote).Cmp(mustDec(t, prev)) > 0 {
+					t.Fatalf("size %s: higher fee %s raised net %s above %s", size, rate, res.NetProfitQuote, prev)
+				}
+			}
+			prev = res.NetProfitQuote
+		}
+	}
+}
+
+// randomized route generator with a fixed seed.
+func randRoute(rnd *rand.Rand) Route {
+	steps := []string{"0.0001", "0.001", "0.01", "0.1", "1"}
+	mkLeg := func(name string, ascending bool) Leg {
+		n := 1 + rnd.Intn(5)
+		levels := []Level{}
+		// Strictly ordered prices via cumulative increments: the buy
+		// book ascends from a base price, the sell book descends from a
+		// higher one.
+		p := float64(10+rnd.Intn(150)) + float64(rnd.Intn(100))/100
+		if !ascending {
+			p += float64(20 + rnd.Intn(80))
+		}
+		for i := 0; i < n; i++ {
+			qty := fmt.Sprintf("%d.%03d", rnd.Intn(3), rnd.Intn(900)+100)
+			levels = append(levels, Level{Price: fmtDec(p), Quantity: qty})
+			inc := float64(1+rnd.Intn(20)) + float64(rnd.Intn(100))/100
+			if ascending {
+				p += inc
+			} else {
+				p -= inc
+				if p <= 0.02 {
+					break
+				}
+			}
+		}
+		return Leg{
+			Venue: name, Instrument: "BTC/USDT",
+			BaseAssetID: "synthetic:BTC", QuoteAssetID: "synthetic:USDT",
+			BookEpoch: "book-" + name + "-1", BookVersion: int64(1 + rnd.Intn(9)),
+			SourceTimeMS: 1000, ReceivedAtMS: 1010,
+			PriceTick: "0.01", QuantityStep: steps[rnd.Intn(len(steps))],
+			MinQuantity: "0", MinNotional: "0",
+			Levels: levels,
+		}
+	}
+	settlements := []string{SettlementQuote, SettlementQuote, SettlementQuote, SettlementBase, SettlementBase, SettlementThird}
+	fee := func() Fee {
+		set := settlements[rnd.Intn(len(settlements))]
+		f := Fee{RateFraction: "0.001", AssetID: "synthetic:USDT", Settlement: set}
+		switch set {
+		case SettlementBase:
+			if rnd.Intn(2) == 0 {
+				f.AssetID = "synthetic:BTC"
+				f.QuoteRate = "101.5"
+			} else {
+				f.AssetID = "synthetic:BTC"
+			}
+		case SettlementThird:
+			f.AssetID = "synthetic:BNB"
+			if rnd.Intn(2) == 0 {
+				f.QuoteRate = "600"
+			}
+		}
+		return f
+	}
+	return Route{
+		Strategy: StrategyPrefunded,
+		Scenario: ScenarioTakerTaker,
+		Buy:      mkLeg("sim-a", true),
+		Sell:     mkLeg("sim-b", false),
+		BuyFee:   fee(),
+		SellFee:  fee(),
+	}
+}
+
+func fmtDec(p float64) string {
+	s := fmt.Sprintf("%.2f", p)
+	return canonicalString(s)
+}
+
+func TestRandomizedCrossCheck(t *testing.T) {
+	rnd := rand.New(rand.NewSource(20261208))
+	sizes := []string{"100", "1000", "10000"}
+	for i := 0; i < 300; i++ {
+		route := randRoute(rnd)
+		size := sizes[rnd.Intn(len(sizes))]
+		req := Request{Route: route, RequestedQuote: size,
+			ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		if route.BuyFee.Settlement == SettlementBase && route.BuyFee.QuoteRate == "" {
+			req.PrefundedSellBase = "1000000"
+		}
+		res, err := Execute(req)
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		if res.FilledBase == "0" {
+			continue
+		}
+		// Step invariant: the quantity is an exact multiple of both steps.
+		for _, leg := range []Leg{route.Buy, route.Sell} {
+			q := mustDec(t, res.FilledBase)
+			n := new(apd.Decimal)
+			if _, err := floorCtx.Quo(n, q, mustDec(t, leg.QuantityStep)); err != nil {
+				t.Fatalf("case %d: %v", i, err)
+			}
+			prod, err := mul(n, mustDec(t, leg.QuantityStep))
+			if err != nil {
+				t.Fatalf("case %d: %v", i, err)
+			}
+			if prod.Cmp(q) != 0 {
+				t.Fatalf("case %d: quantity %s is not a multiple of step %s", i, res.FilledBase, leg.QuantityStep)
+			}
+		}
+		// Unknown third-asset conversion: no fee quote, marked excluded.
+		if route.BuyFee.Settlement == SettlementThird && route.BuyFee.QuoteRate == "" {
+			if res.Buy.Fee.QuoteAmount != "" {
+				t.Fatalf("case %d: unknown conversion emitted a fee", i)
+			}
+		}
+		// Money cross-check against the rational reference. The
+		// reference mirrors every settlement rule including the
+		// base-fee vwap algebra.
+		gb, gs, net, den, p, err := refExecute(route, res.FilledBase, "0", "0")
+		if err != nil {
+			t.Fatalf("case %d reference: %v", i, err)
+		}
+		expNet := net
+		if res.Buy.GrossQuote != gb || res.Sell.GrossQuote != gs {
+			t.Fatalf("case %d gross: engine buy=%s sell=%s; ref buy=%s sell=%s",
+				i, res.Buy.GrossQuote, res.Sell.GrossQuote, gb, gs)
+		}
+		if res.NetProfitQuote != expNet || res.ReturnDenominatorQuote != den || res.ReturnOnPurchaseCostPct != p {
+			t.Fatalf("case %d money: engine net=%s den=%s pct=%s; ref net=%s den=%s pct=%s",
+				i, res.NetProfitQuote, res.ReturnDenominatorQuote, res.ReturnOnPurchaseCostPct, expNet, den, p)
+		}
+		// Budget invariant: buy cost plus any KNOWN buy fee never exceeds
+		// the request.
+		if res.Buy.Fee.QuoteAmount != "" {
+			cost, _ := add(mustDec(t, res.Buy.GrossQuote), mustDec(t, res.Buy.Fee.QuoteAmount))
+			if cost.Cmp(mustDec(t, size)) > 0 {
+				t.Fatalf("case %d: cost+fee %s exceeds budget %s", i, cost.Text('f'), size)
+			}
+		} else {
+			if mustDec(t, res.Buy.GrossQuote).Cmp(mustDec(t, size)) > 0 {
+				t.Fatalf("case %d: cost exceeds budget", i)
+			}
+		}
+		// Depth invariant: the sell side must not be consumed twice.
+		if len(res.Sell.Fills) > len(route.Sell.Levels) {
+			t.Fatalf("case %d: more sell fills than levels", i)
+		}
+	}
+}
+
+func TestExclusionStates(t *testing.T) {
+	cases := []struct {
+		name string
+		req  Request
+		want []string
+		fill string
+		elig bool
+	}{
+		{
+			name: "unknown fee rate",
+			req: func() Request {
+				r := goldenRoute()
+				r.BuyFee.RateFraction = ""
+				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{ExclUnknownFeeRate},
+			fill: "full", elig: false,
+		},
+		{
+			name: "third fee unknown conversion",
+			req: func() Request {
+				r := goldenRoute()
+				r.SellFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BNB", Settlement: SettlementThird}
+				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{ExclUnknownFeeConversion},
+			fill: "full", elig: false,
+		},
+		{
+			name: "base fee requires prefunded balance",
+			req: func() Request {
+				r := goldenRoute()
+				r.BuyFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BTC", Settlement: SettlementBase}
+				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{ExclPrefundedBaseRequired},
+			fill: "full", elig: false,
+		},
+		{
+			name: "base fee insufficient prefunded balance",
+			req: func() Request {
+				r := goldenRoute()
+				r.BuyFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BTC", Settlement: SettlementBase}
+				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+					PrefundedSellBase: "0.5"}
+			}(),
+			want: []string{ExclInsufficientPrefundedBase},
+			fill: "full", elig: false,
+		},
+		{
+			name: "min notional violated",
+			req: func() Request {
+				r := goldenRoute()
+				r.Buy.MinNotional = "200"
+				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{ExclMinNotional},
+			fill: "full", elig: false,
+		},
+		{
+			name: "min quantity violated",
+			req: func() Request {
+				r := goldenRoute()
+				r.Sell.MinQuantity = "2"
+				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{ExclMinQuantity},
+			fill: "full", elig: false,
+		},
+		{
+			name: "zero quantity",
+			req: func() Request {
+				r := goldenRoute()
+				r.Buy.Levels = []Level{{Price: "100", Quantity: "0.005"}}
+				r.Sell.Levels = []Level{{Price: "102", Quantity: "0.005"}}
+				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{ExclZeroQuantity, ExclBuyDepth, ExclMinQuantity, ExclMinNotional},
+			fill: "partial", elig: false,
+		},
+		{
+			name: "sell depth partial",
+			req: func() Request {
+				r := goldenRoute()
+				r.Sell.Levels = []Level{{Price: "102", Quantity: "0.5"}}
+				return Request{Route: r, RequestedQuote: "1000", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{ExclBuyDepth, ExclSellDepth},
+			fill: "partial", elig: false,
+		},
+		{
+			name: "buy depth partial",
+			req: func() Request {
+				r := goldenRoute()
+				return Request{Route: r, RequestedQuote: "10000", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{ExclBuyDepth},
+			fill: "partial", elig: false,
+		},
+		{
+			name: "maker scenario stays hypothetical",
+			req: func() Request {
+				r := goldenRoute()
+				r.Scenario = ScenarioMakerTaker
+				r.BuyFee.RateFraction = "0.0001"
+				return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+			}(),
+			want: []string{},
+			fill: "full", elig: false,
+		},
+		{
+			name: "transfer incomplete",
+			req: func() Request {
+				return Request{Route: Route{
+					Strategy: StrategyTransfer, Scenario: ScenarioTakerTaker,
+					Buy: goldenRoute().Buy, Sell: goldenRoute().Sell,
+					BuyFee: goldenRoute().BuyFee, SellFee: goldenRoute().SellFee,
+				}, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+					Transfer: &Transfer{Network: "synthetic:net"}}
+			}(),
+			want: []string{ExclIncompleteTransferFee, ExclIncompleteTransferLatency, ExclIncompleteTransferAvail},
+			fill: "full", elig: false,
+		},
+		{
+			name: "transfer with known fee",
+			req: func() Request {
+				g := goldenRoute()
+				g.Strategy = StrategyTransfer
+				return Request{Route: g, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+					Transfer: &Transfer{Network: "synthetic:net", FeeKnown: true, FeeQuote: "0.5",
+						LatencyKnown: true, LatencyMS: 300000,
+						AvailabilityKnown: true, Availability: "available"}}
+			}(),
+			want: []string{},
+			fill: "full", elig: false,
+		},
+	}
+	for _, c := range cases {
+		res, err := Execute(c.req)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if res.Fill != c.fill {
+			t.Errorf("%s: fill %q want %q", c.name, res.Fill, c.fill)
+		}
+		if res.Eligible != c.elig {
+			t.Errorf("%s: eligible %v want %v", c.name, res.Eligible, c.elig)
+		}
+		if strings.Join(res.Exclusions, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: exclusions %v want %v", c.name, res.Exclusions, c.want)
+		}
+	}
+	// Transfer results are indicative and charge the known fee.
+	g := goldenRoute()
+	g.Strategy = StrategyTransfer
+	res, err := Execute(Request{Route: g, RequestedQuote: "100.10",
+		ExecutionBufferQuote: "0", RebalancingQuote: "0",
+		Transfer: &Transfer{Network: "synthetic:net", FeeKnown: true, FeeQuote: "0.5",
+			LatencyKnown: true, LatencyMS: 300000,
+			AvailabilityKnown: true, Availability: "available"}})
+	if err != nil {
+		t.Fatalf("transfer known: %v", err)
+	}
+	if !res.Indicative {
+		t.Fatalf("transfer known: not indicative")
+	}
+	if res.NetProfitQuote != "1.298" {
+		t.Fatalf("transfer known: net %s want 1.298", res.NetProfitQuote)
+	}
+}
+
+func TestValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		req  Request
+	}{
+		{"unsorted asks", func() Request {
+			r := goldenRoute()
+			r.Buy.Levels = []Level{{Price: "101", Quantity: "1"}, {Price: "100", Quantity: "1"}}
+			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		}()},
+		{"asset mismatch", func() Request {
+			r := goldenRoute()
+			r.Sell.BaseAssetID = "synthetic:ETH"
+			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		}()},
+		{"bad decimal", func() Request {
+			r := goldenRoute()
+			r.Buy.PriceTick = "0.0.1"
+			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		}()},
+		{"unknown settlement", func() Request {
+			r := goldenRoute()
+			r.BuyFee.Settlement = "in-kind"
+			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		}()},
+		{"transfer data on prefunded", func() Request {
+			r := goldenRoute()
+			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+				Transfer: &Transfer{Network: "synthetic:net"}}
+		}()},
+		{"transfer route without data", func() Request {
+			r := goldenRoute()
+			r.Strategy = StrategyTransfer
+			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		}()},
+		{"negative request", Request{Route: goldenRoute(), RequestedQuote: "-100", ExecutionBufferQuote: "0", RebalancingQuote: "0"}},
+		{"unknown strategy", func() Request {
+			r := goldenRoute()
+			r.Strategy = "triangular"
+			return Request{Route: r, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}
+		}()},
+	}
+	for _, c := range cases {
+		if _, err := Execute(c.req); err == nil {
+			t.Errorf("%s: expected error", c.name)
+		}
+	}
+}
