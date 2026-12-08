@@ -108,8 +108,8 @@ func validateConfig(c Case) error {
 		return fmt.Errorf("book: case %s: mode %q must be synthetic or live", c.Name, cfg.Mode)
 	case cfg.Venue == "" || cfg.Instrument == "" || cfg.BaseAssetID == "" || cfg.QuoteAssetID == "" || cfg.Epoch == "":
 		return fmt.Errorf("book: case %s: venue, instrument, assets and epoch are required", c.Name)
-	case cfg.CatalogVersion < 1:
-		return fmt.Errorf("book: case %s: catalog_version must be >= 1", c.Name)
+	case cfg.CatalogVersion < 1 || cfg.CatalogVersion > maxCounter:
+		return fmt.Errorf("book: case %s: catalog_version %d is outside the contract counter range", c.Name, cfg.CatalogVersion)
 	case cfg.MaxAgeMS <= 0:
 		return fmt.Errorf("book: case %s: max_age_ms must be positive", c.Name)
 	case cfg.BufferLimit < 1:

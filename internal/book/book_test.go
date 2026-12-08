@@ -787,3 +787,29 @@ func TestConfigValidationRejectsInvalidStreams(t *testing.T) {
 		t.Fatalf("valid configuration rejected: %v", err)
 	}
 }
+func TestConfigValidationBoundsThroughLoadCase(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig()
+	if err := os.WriteFile(filepath.Join(dir, "events.ndjson"),
+		[]byte("{\"kind\":\"snapshot\",\"epoch\":\"book-a-1\",\"lastUpdateId\":100,\"E\":1000,\"bids\":[[\"90\",\"2\"]],\"asks\":[[\"100\",\"1\"]],\"receivedAtMs\":1010}\n"), 0o644); err != nil {
+		t.Fatalf("write events: %v", err)
+	}
+	write := func(catalog int64) string {
+		c := Case{Name: "bounds", Config: cfg, Events: "events.ndjson",
+			Checkpoints: []Checkpoint{{AfterEvent: 1, NowMS: 2000, ExpectReady: false, ExpectReason: ReasonSyncing}}}
+		c.Config.CatalogVersion = catalog
+		p := filepath.Join(dir, fmt.Sprintf("case-%d.json", catalog))
+		raw, _ := json.Marshal(c)
+		if err := os.WriteFile(p, raw, 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		return p
+	}
+	// The maximum contract revision loads; one above it is rejected.
+	if _, _, err := LoadCase(write(maxCounter)); err != nil {
+		t.Fatalf("maximum catalog revision rejected: %v", err)
+	}
+	if _, _, err := LoadCase(write(maxCounter + 1)); err == nil || !strings.Contains(err.Error(), "counter range") {
+		t.Fatalf("catalog revision above the counter range accepted: %v", err)
+	}
+}
