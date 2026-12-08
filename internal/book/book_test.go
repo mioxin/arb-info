@@ -736,3 +736,54 @@ func TestMixedReplayRejectsUnlabeledBridge(t *testing.T) {
 		t.Fatalf("unlabeled bridge accepted: %v", err)
 	}
 }
+func TestFutureDecisionRejected(t *testing.T) {
+	b := New(testConfig())
+	mustApplySnapshot(t, b, snapshot(100, 10000, levels(lvl("90", "2")), levels(lvl("100", "1"))), 10010)
+	mustApplyDelta(t, b, delta(101, 101, 10100, levels(lvl("91", "1")), nil), 10110)
+	// A decision time before the data existed must fail closed: the book
+	// cannot be eligible before its own exchange clock.
+	if ready, reason := b.Readiness(10000); ready || reason != ReasonFutureClock {
+		t.Fatalf("future decision accepted: %v %q", ready, reason)
+	}
+	if ready, reason := b.Readiness(10100); !ready || reason != "" {
+		t.Fatalf("data is not eligible at its own time: %v %q", ready, reason)
+	}
+}
+
+func TestRunRejectsCheckpointBeforeEvents(t *testing.T) {
+	cfg := testConfig()
+	events := []Event{
+		{Kind: KindSnapshot, Epoch: "book-a-1", LastUpdateID: 100, E: 10000,
+			Bids: [][]string{{"90", "2"}}, Asks: [][]string{{"100", "1"}}, ReceivedAtMS: 10010},
+		{Kind: KindDelta, Epoch: "book-a-1", U: 101, UEnd: 101, E: 10100,
+			B: [][]string{{"91", "1"}}, A: [][]string{}, ReceivedAtMS: 10110},
+	}
+	c := Case{Name: "early-checkpoint", Config: cfg,
+		Checkpoints: []Checkpoint{{AfterEvent: 2, NowMS: 10000, ExpectReady: true}}}
+	_, err := Run(c, events)
+	if err == nil || !strings.Contains(err.Error(), "before the applied events were captured") {
+		t.Fatalf("early checkpoint accepted: %v", err)
+	}
+}
+
+func TestConfigValidationRejectsInvalidStreams(t *testing.T) {
+	valid := testConfig()
+	for name, mutate := range map[string]func(*Config){
+		"catalog-version-zero": func(c *Config) { c.CatalogVersion = 0 },
+		"empty-venue":          func(c *Config) { c.Venue = "" },
+		"unknown-mode":         func(c *Config) { c.Mode = "backtest" },
+		"zero-max-age":         func(c *Config) { c.MaxAgeMS = 0 },
+		"zero-buffer-limit":    func(c *Config) { c.BufferLimit = 0 },
+		"empty-epoch":          func(c *Config) { c.Epoch = "" },
+	} {
+		cfg := valid
+		mutate(&cfg)
+		c := Case{Name: name, Config: cfg}
+		if err := validateConfig(c); err == nil {
+			t.Fatalf("%s: invalid configuration accepted", name)
+		}
+	}
+	if err := validateConfig(Case{Name: "valid", Config: valid}); err != nil {
+		t.Fatalf("valid configuration rejected: %v", err)
+	}
+}

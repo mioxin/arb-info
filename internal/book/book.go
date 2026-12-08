@@ -18,6 +18,7 @@ const (
 	ReasonStaleBook    = "stale_book"
 	ReasonInvalidBook  = "invalid_book"
 	ReasonEmptySide    = "empty_side"
+	ReasonFutureClock  = "future_clock"
 	causeGap           = "gap"
 	causeOverflow      = "queue_overflow"
 	causeStaleSnapshot = "stale_snapshot"

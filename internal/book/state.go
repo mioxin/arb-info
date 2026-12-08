@@ -46,6 +46,8 @@ func (b *Book) Readiness(nowMS int64) (bool, string) {
 		return false, ReasonSyncing
 	case len(b.sides["bids"]) == 0 || len(b.sides["asks"]) == 0:
 		return false, ReasonEmptySide
+	case nowMS < b.lastEventMS:
+		return false, ReasonFutureClock
 	case nowMS-b.lastEventMS > b.cfg.MaxAgeMS:
 		return false, ReasonStaleBook
 	default:

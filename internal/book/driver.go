@@ -73,13 +73,20 @@ func Run(c Case, events []Event) ([]Observation, error) {
 	b := New(c.Config)
 	var observations []Observation
 	applied := 0
+	captured := int64(0)
 	ci := 0
 	for _, e := range events {
 		if err := apply(b, e); err != nil {
 			return nil, fmt.Errorf("case %s: event %d (%s): %w", c.Name, applied+1, e.Kind, err)
 		}
 		applied++
+		if e.ReceivedAtMS > captured {
+			captured = e.ReceivedAtMS
+		}
 		for ci < len(c.Checkpoints) && c.Checkpoints[ci].AfterEvent == applied {
+			if c.Checkpoints[ci].NowMS < captured {
+				return observations, fmt.Errorf("case %s: checkpoint after event %d decides at %d, before the applied events were captured at %d", c.Name, applied, c.Checkpoints[ci].NowMS, captured)
+			}
 			obs := verify(b, c.Name, c.Checkpoints[ci])
 			observations = append(observations, obs)
 			if !obs.Passed {
@@ -88,14 +95,27 @@ func Run(c Case, events []Event) ([]Observation, error) {
 			ci++
 		}
 	}
-	for ; ci < len(c.Checkpoints); ci++ {
-		obs := verify(b, c.Name, c.Checkpoints[ci])
-		observations = append(observations, obs)
-		if !obs.Passed {
-			return observations, fmt.Errorf("case %s: checkpoint after event %d failed: %s", c.Name, c.Checkpoints[ci].AfterEvent, obs.Diff)
-		}
-	}
 	return observations, nil
+}
+
+// validateConfig rejects a stream configuration that could not produce a
+// schema-valid book.state.v1: identity fields, the mode enum, a positive
+// catalog revision and positive limits are required at ingestion.
+func validateConfig(c Case) error {
+	cfg := c.Config
+	switch {
+	case cfg.Mode != "synthetic" && cfg.Mode != "live":
+		return fmt.Errorf("book: case %s: mode %q must be synthetic or live", c.Name, cfg.Mode)
+	case cfg.Venue == "" || cfg.Instrument == "" || cfg.BaseAssetID == "" || cfg.QuoteAssetID == "" || cfg.Epoch == "":
+		return fmt.Errorf("book: case %s: venue, instrument, assets and epoch are required", c.Name)
+	case cfg.CatalogVersion < 1:
+		return fmt.Errorf("book: case %s: catalog_version must be >= 1", c.Name)
+	case cfg.MaxAgeMS <= 0:
+		return fmt.Errorf("book: case %s: max_age_ms must be positive", c.Name)
+	case cfg.BufferLimit < 1:
+		return fmt.Errorf("book: case %s: buffer_limit must be >= 1", c.Name)
+	}
+	return nil
 }
 
 func validateCheckpoints(c Case, eventCount int) error {
@@ -239,6 +259,9 @@ func LoadCase(path string) (Case, []Event, error) {
 	}
 	if len(c.Checkpoints) == 0 {
 		return Case{}, nil, fmt.Errorf("book: case %s: no checkpoints", path)
+	}
+	if err := validateConfig(c); err != nil {
+		return Case{}, nil, err
 	}
 	eventsPath := filepath.Clean(c.Events)
 	if filepath.IsAbs(eventsPath) || strings.HasPrefix(eventsPath, "..") {
