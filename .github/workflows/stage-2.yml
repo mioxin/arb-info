@@ -70,3 +70,22 @@ jobs:
           name: stage-3-book
           path: build/qa-book
           if-no-files-found: error
+  pricing:
+    name: Stage 4 pricing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: go1.27.4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run pricing acceptance
+        run: make qa-pricing
+      - name: Retain pricing evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage-4-pricing
+          path: build/qa-pricing
+          if-no-files-found: error

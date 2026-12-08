@@ -1,0 +1,157 @@
+{
+  "name": "transfer-incomplete",
+  "request": {
+    "preset_version": "demo-preset-1",
+    "route": {
+      "strategy": "spot_spot_transfer",
+      "scenario": "taker_taker",
+      "buy": {
+        "venue": "sim-a",
+        "instrument": "BTC/USDT",
+        "base_asset_id": "synthetic:BTC",
+        "quote_asset_id": "synthetic:USDT",
+        "book_epoch": "book-a-1",
+        "book_version": 7,
+        "source_time_ms": 1780000000000,
+        "received_at_ms": 1780000000010,
+        "price_tick": "0.01",
+        "quantity_step": "0.01",
+        "min_quantity": "0.01",
+        "min_notional": "1",
+        "levels": [
+          {
+            "price": "100",
+            "quantity": "1"
+          },
+          {
+            "price": "101",
+            "quantity": "1"
+          }
+        ]
+      },
+      "sell": {
+        "venue": "sim-b",
+        "instrument": "BTC/USDT",
+        "base_asset_id": "synthetic:BTC",
+        "quote_asset_id": "synthetic:USDT",
+        "book_epoch": "book-b-1",
+        "book_version": 3,
+        "source_time_ms": 1780000000020,
+        "received_at_ms": 1780000000030,
+        "price_tick": "0.01",
+        "quantity_step": "0.01",
+        "min_quantity": "0.01",
+        "min_notional": "1",
+        "levels": [
+          {
+            "price": "102",
+            "quantity": "2"
+          }
+        ]
+      },
+      "buy_fee": {
+        "rate_fraction": "0.001",
+        "asset_id": "synthetic:USDT",
+        "settlement": "quote"
+      },
+      "sell_fee": {
+        "rate_fraction": "0.001",
+        "asset_id": "synthetic:USDT",
+        "settlement": "quote"
+      }
+    },
+    "requested_quote": "100.10",
+    "execution_buffer_quote": "0",
+    "rebalancing_quote": "0",
+    "transfer": {
+      "network": "synthetic:net",
+      "source": "synthetic:catalog",
+      "checked_at_ms": 1780000000000
+    }
+  },
+  "expected": {
+    "strategy": "spot_spot_transfer",
+    "preset_version": "demo-preset-1",
+    "scenario": "taker_taker",
+    "requested_quote": "100.10",
+    "filled_base": "1",
+    "fill": "full",
+    "buy": {
+      "venue": "sim-a",
+      "instrument": "BTC/USDT",
+      "base_asset_id": "synthetic:BTC",
+      "quote_asset_id": "synthetic:USDT",
+      "book_epoch": "book-a-1",
+      "book_version": 7,
+      "source_time_ms": 1780000000000,
+      "received_at_ms": 1780000000010,
+      "price_tick": "0.01",
+      "quantity_step": "0.01",
+      "min_quantity": "0.01",
+      "min_notional": "1",
+      "fills": [
+        {
+          "price": "100",
+          "quantity": "1",
+          "gross_quote": "100"
+        }
+      ],
+      "filled_base": "1",
+      "gross_quote": "100",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "rate_fraction": "0.001",
+        "amount": "0.1",
+        "quote_rate": "1",
+        "quote_amount": "0.1"
+      }
+    },
+    "sell": {
+      "venue": "sim-b",
+      "instrument": "BTC/USDT",
+      "base_asset_id": "synthetic:BTC",
+      "quote_asset_id": "synthetic:USDT",
+      "book_epoch": "book-b-1",
+      "book_version": 3,
+      "source_time_ms": 1780000000020,
+      "received_at_ms": 1780000000030,
+      "price_tick": "0.01",
+      "quantity_step": "0.01",
+      "min_quantity": "0.01",
+      "min_notional": "1",
+      "fills": [
+        {
+          "price": "102",
+          "quantity": "1",
+          "gross_quote": "102"
+        }
+      ],
+      "filled_base": "1",
+      "gross_quote": "102",
+      "fee": {
+        "asset_id": "synthetic:USDT",
+        "rate_fraction": "0.001",
+        "amount": "0.102",
+        "quote_rate": "1",
+        "quote_amount": "0.102"
+      }
+    },
+    "execution_buffer_quote": "0",
+    "rebalancing_quote": "0",
+    "transfer_fee_quote": "0",
+    "net_profit_quote": "",
+    "return_denominator_quote": "100.1",
+    "return_on_purchase_cost_pct": "",
+    "positive": false,
+    "eligible": false,
+    "indicative": true,
+    "assumptions": [
+      "transfer_scenario_estimate"
+    ],
+    "exclusions": [
+      "incomplete_transfer_fee",
+      "incomplete_transfer_latency",
+      "incomplete_transfer_availability"
+    ]
+  }
+}
