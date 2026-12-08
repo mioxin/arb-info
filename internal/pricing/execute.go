@@ -137,6 +137,82 @@ func sideDepthRat(pl parsedLeg) *big.Rat {
 	return total
 }
 
+// executableQuantity returns the largest exact step multiple whose buy
+// cost plus the ACTUAL buy fee (including the third-asset 8-decimal
+// ceiling) fits the budget, capped by the sell depth. The continuous
+// bound qAff is the search ceiling; the monotone cost-plus-fee condition
+// is evaluated exactly at each candidate, so rounding never rejects an
+// affordable lot nor accepts an unaffordable one.
+func executableQuantity(pl parsedLeg, fee Fee, budget *apd.Decimal, stepStr string, sellDepth, qAff *big.Rat) (string, error) {
+	cap := new(big.Rat).Set(qAff)
+	if sellDepth.Cmp(cap) < 0 {
+		cap.Set(sellDepth)
+	}
+	stepCoeff, stepExp, err := coeffExp(stepStr)
+	if err != nil || stepCoeff.Sign() <= 0 {
+		return "", fmt.Errorf("pricing: combined step %q is not a positive wire decimal", stepStr)
+	}
+	stepR := new(big.Rat).SetFrac(stepCoeff, pow10(stepExp))
+	if cap.Sign() <= 0 {
+		return "0", nil
+	}
+	scaled := new(big.Rat).Quo(cap, stepR)
+	if scaled.Sign() <= 0 {
+		return "0", nil
+	}
+	nHi, rem := new(big.Int).QuoRem(scaled.Num(), scaled.Denom(), new(big.Int))
+	_ = rem
+	if nHi.Sign() <= 0 {
+		return "0", nil
+	}
+	fits := func(n *big.Int) (bool, error) {
+		qCoeff := new(big.Int).Mul(n, stepCoeff)
+		qStr := formatCoeff(qCoeff, stepExp)
+		q, err := parseWire(qStr, "candidate quantity")
+		if err != nil {
+			return false, err
+		}
+		_, gross, err := walk(pl, q)
+		if err != nil {
+			return false, err
+		}
+		_, feeQ, err := legFee(fee, q, gross)
+		if err != nil {
+			return false, err
+		}
+		total := gross
+		if feeQ != nil {
+			total, err = add(gross, feeQ)
+			if err != nil {
+				return false, err
+			}
+		}
+		return cmp(total, budget) <= 0, nil
+	}
+	lo := big.NewInt(0)
+	hi := new(big.Int).Set(nHi)
+	// fits(0) holds vacuously; find the largest n with fits(n).
+	for lo.Cmp(hi) < 0 {
+		mid := new(big.Int).Add(lo, hi)
+		mid.Add(mid, big.NewInt(1))
+		mid.Div(mid, big.NewInt(2))
+		ok, err := fits(mid)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			lo.Set(mid)
+		} else {
+			hi.Sub(mid, big.NewInt(1))
+		}
+	}
+	if lo.Sign() <= 0 {
+		return "0", nil
+	}
+	qCoeff := new(big.Int).Mul(lo, stepCoeff)
+	return formatCoeff(qCoeff, stepExp), nil
+}
+
 // walk fills exactly q against the parsed levels and returns the fills and
 // the exact gross quote. q must not exceed the levels' total quantity.
 func walk(pl parsedLeg, q *apd.Decimal) ([]Fill, *apd.Decimal, error) {
@@ -190,7 +266,7 @@ func sideDepth(pl parsedLeg) (*apd.Decimal, error) {
 
 // legFee computes the fee charged on one executed leg. The returned quote
 // amount is "" when it is unknown (an exclusion the caller must record).
-func legFee(f Fee, fills []Fill, filled, gross *apd.Decimal) (FeeResult, *apd.Decimal, error) {
+func legFee(f Fee, filled, gross *apd.Decimal) (FeeResult, *apd.Decimal, error) {
 	res := FeeResult{AssetID: f.AssetID, RateFraction: f.RateFraction}
 	if f.RateFraction == "" {
 		res.Amount = ""
@@ -245,10 +321,6 @@ func legFee(f Fee, fills []Fill, filled, gross *apd.Decimal) (FeeResult, *apd.De
 		res.QuoteAmount = text(quoteAmt)
 		return res, quoteAmt, nil
 	case SettlementThird:
-		due, err := mul(rate, gross)
-		if err != nil {
-			return res, nil, err
-		}
 		if f.QuoteRate == "" {
 			res.Amount = ""
 			res.QuoteAmount = ""
@@ -258,25 +330,41 @@ func legFee(f Fee, fills []Fill, filled, gross *apd.Decimal) (FeeResult, *apd.De
 		if err != nil {
 			return res, nil, err
 		}
-		// The exchange charges fee units rounded up at 8 decimals; the
-		// actual quote debit is that amount at the conversion rate, and
-		// the SAME debit feeds sizing, denominator and net.
-		amt := new(apd.Decimal)
-		if _, err := ceilCtx.Quo(amt, due, qr); err != nil {
-			return res, nil, fmt.Errorf("pricing: third-asset fee: %w", err)
-		}
-		rounded, err := ceil8(amt)
+		// The exchange charges fee units rounded up at 8 decimals. The
+		// ceiling is computed in exact rationals: apd Quantize zeroes the
+		// coefficient before rounding when the shift exceeds its digits,
+		// so a sub-quantum positive fee would collapse to zero. The same
+		// debit then feeds sizing, denominator and net.
+		dueR, err := ratOfWire(f.RateFraction, "fee rate")
 		if err != nil {
 			return res, nil, err
 		}
-		if rounded.Sign() <= 0 {
-			return res, nil, fmt.Errorf("pricing: third-asset fee debit rounded to zero")
-		}
-		quoteAmt, err := mul(rounded, qr)
+		grossR, err := ratOfWire(text(gross), "leg gross")
 		if err != nil {
 			return res, nil, err
 		}
-		res.Amount = text(rounded)
+		dueR.Mul(dueR, grossR)
+		qrR, err := ratOfWire(f.QuoteRate, "fee quote_rate")
+		if err != nil {
+			return res, nil, err
+		}
+		if dueR.Sign() == 0 {
+			res.Amount = "0"
+			res.QuoteRate = text(qr)
+			res.QuoteAmount = "0"
+			return res, apd.New(0, 0), nil
+		}
+		units := ratCeil8Rat(new(big.Rat).Quo(dueR, qrR))
+		amountStr := ratEngineString(units)
+		amount, err := parseWire(amountStr, "third-asset fee amount")
+		if err != nil {
+			return res, nil, err
+		}
+		quoteAmt, err := mul(amount, qr)
+		if err != nil {
+			return res, nil, err
+		}
+		res.Amount = text(amount)
 		res.QuoteRate = text(qr)
 		res.QuoteAmount = text(quoteAmt)
 		return res, quoteAmt, nil
@@ -371,6 +459,10 @@ func execute(req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	budget, err := parsePositive(req.RequestedQuote, "requested_quote")
+	if err != nil {
+		return Result{}, err
+	}
 	budgetR, err := ratOfWire(req.RequestedQuote, "requested_quote")
 	if err != nil {
 		return Result{}, err
@@ -407,34 +499,19 @@ func execute(req Request) (Result, error) {
 	// Sizing: the exact continuous quantity the budget affords on the
 	// asks, capped by bid depth, then floored to the combined step. The
 	// bound is rational; the executable quantity is a finite decimal.
-	// A third-asset buy fee is charged in fee units rounded UP at 8
-	// decimals, so its quote debit can exceed the exact due by up to
-	// one 8-decimal unit of the fee asset; the sizing budget reserves
-	// that ceiling upfront and the executed debit is charged exactly.
-	effBudget := new(big.Rat).Set(budgetR)
-	if r.BuyFee.Settlement == SettlementThird && r.BuyFee.QuoteRate != "" && r.BuyFee.RateFraction != "" {
-		qrR, err := ratOfWire(r.BuyFee.QuoteRate, "fee quote_rate")
-		if err != nil {
-			return Result{}, err
-		}
-		eps := new(big.Rat).Quo(qrR, new(big.Rat).SetInt64(100000000))
-		effBudget.Sub(effBudget, eps)
-		if effBudget.Sign() <= 0 {
-			effBudget = new(big.Rat)
-		}
-	}
-	qAff, buyDepthOut, err := affordableQuantityRat(buy, r.BuyFee, effBudget)
+	// The buy fee is then charged at its ACTUAL post-rounding value: the
+	// affordable step count is found by an exact monotone search over
+	// the real cost-plus-fee condition, so a lot that fits with the
+	// rounded fee is never rejected and one that does not fit is never
+	// accepted.
+	qAff, buyDepthOut, err := affordableQuantityRat(buy, r.BuyFee, budgetR)
 	if err != nil {
 		return Result{}, err
 	}
 	sellDepth := sideDepthRat(sell)
-	qMax := new(big.Rat).Set(qAff)
-	if qMax.Cmp(sellDepth) > 0 {
-		qMax.Set(sellDepth)
-	}
 	sellDepthBound := sellDepth.Cmp(qAff) < 0
 
-	qStr, err := stepFloor(qMax, stepStr)
+	qStr, err := executableQuantity(buy, r.BuyFee, budget, stepStr, sellDepth, qAff)
 	if err != nil {
 		return Result{}, err
 	}
@@ -471,7 +548,7 @@ func execute(req Request) (Result, error) {
 		if buy.minNotional.Sign() > 0 || sell.minNotional.Sign() > 0 {
 			exclusions = append(exclusions, ExclMinNotional)
 		}
-		if r.BuyFee.Settlement == SettlementBase && req.PrefundedSellBase == "" {
+		if (r.BuyFee.Settlement == SettlementBase || r.SellFee.Settlement == SettlementBase) && req.PrefundedSellBase == "" {
 			exclusions = append(exclusions, ExclPrefundedBaseRequired)
 		}
 		res.Exclusions = exclusions
@@ -552,12 +629,12 @@ func execute(req Request) (Result, error) {
 	}
 
 	// Fees in their actual settlement currency.
-	buyFeeRes, buyFeeQ, err := legFee(r.BuyFee, buyFills, q, grossBuy)
+	buyFeeRes, buyFeeQ, err := legFee(r.BuyFee, q, grossBuy)
 	if err != nil {
 		return res, err
 	}
 	res.Buy.Fee = buyFeeRes
-	sellFeeRes, sellFeeQ, err := legFee(r.SellFee, sellFills, q, grossSell)
+	sellFeeRes, sellFeeQ, err := legFee(r.SellFee, q, grossSell)
 	if err != nil {
 		return res, err
 	}

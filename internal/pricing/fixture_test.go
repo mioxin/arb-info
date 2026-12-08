@@ -5,14 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/cockroachdb/apd/v3"
 )
 
-// Every recorded fixture must pass three independent gates at once:
-// the byte-exact recorded expectation, the rational reference recomputing
-// the money fields, and the sizing invariants.
 func TestFixtureExpectations(t *testing.T) {
+	// Every recorded fixture must pass three independent gates at once:
+	// the byte-exact recorded expectation, the rational reference
+	// recomputing the money fields, and the sizing invariants.
 	matches, err := filepath.Glob("../../testdata/pricing/*/case.json")
 	if err != nil || len(matches) == 0 {
 		t.Fatalf("fixtures not found: %v", err)
@@ -62,16 +60,11 @@ func TestFixtureExpectations(t *testing.T) {
 		}
 		// Sizing invariants.
 		for _, leg := range []Leg{c.Request.Route.Buy, c.Request.Route.Sell} {
-			q := mustDec(t, result.FilledBase)
-			n := new(apd.Decimal)
-			if _, err := floorCtx.Quo(n, q, mustDec(t, leg.QuantityStep)); err != nil {
-				t.Fatalf("%s: %v", c.Name, err)
-			}
-			prod, err := mul(n, mustDec(t, leg.QuantityStep))
+			ok, err := stepMultipleRat(result.FilledBase, leg.QuantityStep)
 			if err != nil {
 				t.Fatalf("%s: %v", c.Name, err)
 			}
-			if prod.Cmp(q) != 0 {
+			if !ok {
 				t.Errorf("%s: quantity %s is not a multiple of step %s", c.Name, result.FilledBase, leg.QuantityStep)
 			}
 		}

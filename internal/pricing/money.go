@@ -316,6 +316,37 @@ func stepFloor(r *big.Rat, step string) (string, error) {
 	return formatCoeff(qCoeff, stepExp), nil
 }
 
+// ratCeil8Rat returns the smallest exact rational not below r that
+// is a multiple of 10^-8. It is the engine's third-asset fee ceiling;
+// the independent reference keeps its own copy by design.
+func ratCeil8Rat(r *big.Rat) *big.Rat {
+	scaled := new(big.Rat).Mul(r, new(big.Rat).SetInt64(100000000))
+	quo, rem := new(big.Int).QuoRem(scaled.Num(), scaled.Denom(), new(big.Int))
+	if rem.Sign() > 0 && r.Sign() > 0 {
+		quo = new(big.Int).Add(quo, big.NewInt(1))
+	}
+	return new(big.Rat).SetFrac(quo, big.NewInt(100000000))
+}
+
+// ratEngineString renders a non-negative rational whose denominator is a
+// power of ten as a canonical decimal string.
+func ratEngineString(r *big.Rat) string {
+	if r.Sign() == 0 {
+		return "0"
+	}
+	scale := int32(0)
+	scaled := new(big.Rat).Set(r)
+	for scaled.Denom().Cmp(big.NewInt(1)) != 0 {
+		scaled.Mul(scaled, new(big.Rat).SetInt64(10))
+		scale++
+		if scale > 60 {
+			// Fee ceilings are bounded: 8 fractional digits.
+			break
+		}
+	}
+	return formatCoeff(scaled.Num(), scale)
+}
+
 // vwap returns gross/q rounded half-even at 8 fractional decimals; a display
 // value for base-settled fees, never used in the net computation.
 func vwap(gross, q *apd.Decimal) (string, error) {

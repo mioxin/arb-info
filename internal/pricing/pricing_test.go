@@ -485,7 +485,7 @@ func TestExclusionStates(t *testing.T) {
 					Buy: goldenRoute().Buy, Sell: goldenRoute().Sell,
 					BuyFee: goldenRoute().BuyFee, SellFee: goldenRoute().SellFee,
 				}, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
-					Transfer: &Transfer{Network: "synthetic:net"}}
+					Transfer: &Transfer{Network: "synthetic:net", Source: "synthetic:catalog", CheckedAtMS: 1780000000000}}
 			}(),
 			want: []string{ExclIncompleteTransferFee, ExclIncompleteTransferLatency, ExclIncompleteTransferAvail},
 			fill: "full", elig: false,
@@ -530,7 +530,8 @@ func TestExclusionStates(t *testing.T) {
 				return Request{PresetVersion: "demo-preset-1", Route: g, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
 					Transfer: &Transfer{Network: "synthetic:net", FeeKnown: true, FeeQuote: "0.5",
 						LatencyKnown: true, LatencyMS: 300000,
-						AvailabilityKnown: true, Availability: "available"}}
+						AvailabilityKnown: true, Availability: "available",
+						Source: "synthetic:catalog", CheckedAtMS: 1780000000000}}
 			}(),
 			want: []string{},
 			fill: "full", elig: false,
@@ -550,6 +551,14 @@ func TestExclusionStates(t *testing.T) {
 		if strings.Join(res.Exclusions, ",") != strings.Join(c.want, ",") {
 			t.Errorf("%s: exclusions %v want %v", c.name, res.Exclusions, c.want)
 		}
+		// Every computed route must state positivity: the break-even
+		// case proves a zero net is never positive.
+		if res.NetProfitQuote == "0" && res.Positive {
+			t.Errorf("%s: break-even net reported positive", c.name)
+		}
+		if res.NetProfitQuote != "" && res.NetProfitQuote != "0" && res.NetProfitQuote[0] != '-' && !res.Positive {
+			t.Errorf("%s: known positive net %s reported not positive", c.name, res.NetProfitQuote)
+		}
 	}
 	// Transfer results are indicative and charge the known fee.
 	g := goldenRoute()
@@ -558,7 +567,8 @@ func TestExclusionStates(t *testing.T) {
 		ExecutionBufferQuote: "0", RebalancingQuote: "0",
 		Transfer: &Transfer{Network: "synthetic:net", FeeKnown: true, FeeQuote: "0.5",
 			LatencyKnown: true, LatencyMS: 300000,
-			AvailabilityKnown: true, Availability: "available"}})
+			AvailabilityKnown: true, Availability: "available",
+			Source: "synthetic:catalog", CheckedAtMS: 1780000000000}})
 	if err != nil {
 		t.Fatalf("transfer known: %v", err)
 	}
@@ -567,6 +577,74 @@ func TestExclusionStates(t *testing.T) {
 	}
 	if res.NetProfitQuote != "1.298" {
 		t.Fatalf("transfer known: net %s want 1.298", res.NetProfitQuote)
+	}
+}
+
+func TestThirdFeeHighQuoteRate(t *testing.T) {
+	// A sub-quantum positive fee charges the minimum 8-decimal unit:
+	// apd Quantize would zero the coefficient; the exact rational
+	// ceiling must not.
+	r := goldenRoute()
+	r.BuyFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BNB", Settlement: SettlementThird, QuoteRate: "300000000"}
+	res, err := Execute(Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "103",
+		ExecutionBufferQuote: "0", RebalancingQuote: "0", PrefundedSellBase: "2"})
+	if err != nil {
+		t.Fatalf("high rate: %v", err)
+	}
+	if res.Buy.Fee.Amount != "0.00000001" {
+		t.Fatalf("fee amount: %s want 0.00000001", res.Buy.Fee.Amount)
+	}
+	if res.Buy.Fee.QuoteAmount != "3" {
+		t.Fatalf("fee quote debit: %s want 3", res.Buy.Fee.QuoteAmount)
+	}
+	// The minimum-unit debit is charged in full: net = 102 - 100 - 3 - 0.102.
+	if res.NetProfitQuote != "-1.102" {
+		t.Fatalf("net: %s want -1.102", res.NetProfitQuote)
+	}
+	if res.Positive {
+		t.Fatalf("negative net reported positive")
+	}
+}
+
+func TestThirdFeeExactBudget(t *testing.T) {
+	// The post-rounding fee still fits the exact budget: the monotone
+	// search must accept the full unit where the epsilon reserve
+	// rejected it (round-2 HIGH 2 probe).
+	r := goldenRoute()
+	r.BuyFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BNB", Settlement: SettlementThird, QuoteRate: "600"}
+	res, err := Execute(Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.100002",
+		ExecutionBufferQuote: "0", RebalancingQuote: "0", PrefundedSellBase: "2"})
+	if err != nil {
+		t.Fatalf("exact budget: %v", err)
+	}
+	if res.FilledBase != "1" || res.Fill != "full" {
+		t.Fatalf("sizing: filled %s fill %s want 1/full", res.FilledBase, res.Fill)
+	}
+	if res.Buy.Fee.Amount != "0.00016667" {
+		t.Fatalf("fee amount: %s", res.Buy.Fee.Amount)
+	}
+	if res.Buy.Fee.QuoteAmount != "0.100002" {
+		t.Fatalf("fee debit: %s want 0.100002", res.Buy.Fee.QuoteAmount)
+	}
+	// One more step unit must not fit: the budget is exactly consumed.
+	if res.Buy.GrossQuote != "100" {
+		t.Fatalf("gross: %s", res.Buy.GrossQuote)
+	}
+}
+
+func TestThirdFeeZeroRateIsNoFee(t *testing.T) {
+	r := goldenRoute()
+	r.BuyFee = Fee{RateFraction: "0", AssetID: "synthetic:BNB", Settlement: SettlementThird, QuoteRate: "600"}
+	res, err := Execute(Request{PresetVersion: "demo-preset-1", Route: r, RequestedQuote: "100.10",
+		ExecutionBufferQuote: "0", RebalancingQuote: "0"})
+	if err != nil {
+		t.Fatalf("zero rate: %v", err)
+	}
+	if res.Buy.Fee.Amount != "0" || res.Buy.Fee.QuoteAmount != "0" {
+		t.Fatalf("zero-rate fee: %+v", res.Buy.Fee)
+	}
+	if res.NetProfitQuote != "1.898" {
+		t.Fatalf("net: %s want 1.898", res.NetProfitQuote)
 	}
 }
 
@@ -625,7 +703,7 @@ func TestValidationErrors(t *testing.T) {
 			g := goldenRoute()
 			g.Strategy = StrategyTransfer
 			return Request{PresetVersion: "demo-preset-1", Route: g, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
-				Transfer: &Transfer{Network: "synthetic:net", LatencyKnown: true, LatencyMS: 0}}
+				Transfer: &Transfer{Network: "synthetic:net", Source: "synthetic:catalog", CheckedAtMS: 1780000000000, LatencyKnown: true, LatencyMS: 0}}
 		}()},
 		{"missing preset version", Request{Route: goldenRoute(), RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}},
 		{"unknown strategy", func() Request {

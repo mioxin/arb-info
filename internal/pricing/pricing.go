@@ -270,6 +270,12 @@ func validateRequest(req Request) error {
 		if t.Network == "" {
 			return fmt.Errorf("pricing: transfer network is required")
 		}
+		if t.Source == "" {
+			return fmt.Errorf("pricing: transfer source is required")
+		}
+		if t.CheckedAtMS < 1 || t.CheckedAtMS > maxCounter {
+			return fmt.Errorf("pricing: transfer checked_at_ms must be a known timestamp within the contract counter range")
+		}
 		if t.FeeKnown {
 			if _, err := parseWire(t.FeeQuote, "transfer fee_quote"); err != nil {
 				return err
@@ -335,21 +341,19 @@ func validateLeg(l Leg, name string, ascending bool) error {
 	if len(l.Levels) == 0 {
 		return fmt.Errorf("pricing: %s leg: at least one level is required", name)
 	}
-	tick, err := parsePositive(l.PriceTick, name+" price_tick")
-	if err != nil {
-		return err
-	}
+	// Validation parses each field exactly once, in rationals: the grid
+	// and ordering checks need no decimal objects.
 	tickR, err := ratOfWire(l.PriceTick, name+" price_tick")
 	if err != nil {
 		return err
 	}
-	prev := ""
+	if tickR.Sign() <= 0 {
+		return fmt.Errorf("pricing: %s price_tick must be positive", name)
+	}
+	prevR := new(big.Rat)
+	havePrev := false
 	for i, lv := range l.Levels {
 		if err := validateLevel(lv, name, i); err != nil {
-			return err
-		}
-		price, err := parsePositive(lv.Price, name+" level price")
-		if err != nil {
 			return err
 		}
 		priceR, err := ratOfWire(lv.Price, name+" level price")
@@ -361,13 +365,8 @@ func validateLeg(l Leg, name string, ascending bool) error {
 		if !new(big.Rat).Quo(priceR, tickR).IsInt() {
 			return fmt.Errorf("pricing: %s level %d price %s is not a multiple of tick %s", name, i, lv.Price, l.PriceTick)
 		}
-		_ = tick
-		if _, err := parsePositive(lv.Quantity, name+" level quantity"); err != nil {
-			return err
-		}
-		if prev != "" {
-			p, _ := parseWire(prev, "")
-			rel := cmp(price, p)
+		if havePrev {
+			rel := priceR.Cmp(prevR)
 			if ascending && rel <= 0 {
 				return fmt.Errorf("pricing: %s asks must strictly ascend at level %d", name, i)
 			}
@@ -375,7 +374,9 @@ func validateLeg(l Leg, name string, ascending bool) error {
 				return fmt.Errorf("pricing: %s bids must strictly descend at level %d", name, i)
 			}
 		}
-		prev = lv.Price
+		prevR.Set(priceR)
+		havePrev = true
+		_ = lv.Price
 	}
 	return nil
 }

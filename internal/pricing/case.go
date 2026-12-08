@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 )
@@ -73,6 +74,10 @@ func (c Case) Diff() (Result, string, error) {
 }
 
 // jsonEqual compares decoded JSON values with exact scalar equality.
+// Numbers were decoded as json.Number strings and compare as exact
+// rationals: 1 and 1.0 are the same value, while integers that only a
+// float64 would collapse (9007199254740992 vs 9007199254740993) stay
+// unequal.
 func jsonEqual(a, b any) bool {
 	switch av := a.(type) {
 	case map[string]any:
@@ -98,6 +103,17 @@ func jsonEqual(a, b any) bool {
 			}
 		}
 		return true
+	case json.Number:
+		bv, ok := b.(json.Number)
+		if !ok {
+			return false
+		}
+		ra, okA := new(big.Rat).SetString(av.String())
+		rb, okB := new(big.Rat).SetString(bv.String())
+		if !okA || !okB {
+			return av == bv
+		}
+		return ra.Cmp(rb) == 0
 	default:
 		return a == b
 	}
@@ -139,6 +155,15 @@ func firstDifference(a, b any, path string) string {
 			if d := firstDifference(av[i], bv[i], fmt.Sprintf("%s[%d]", path, i)); d != "" {
 				return d
 			}
+		}
+		return ""
+	case json.Number:
+		bv, ok := b.(json.Number)
+		if !ok {
+			return fmt.Sprintf("%s: expected a number", path)
+		}
+		if !jsonEqual(a, b) {
+			return fmt.Sprintf("%s: got %s want %s", path, av.String(), bv.String())
 		}
 		return ""
 	default:

@@ -64,7 +64,9 @@
     "execution_buffer_quote": "0",
     "rebalancing_quote": "0",
     "transfer": {
-      "network": "synthetic:net"
+      "network": "synthetic:net",
+      "source": "synthetic:catalog",
+      "checked_at_ms": 1780000000000
     }
   },
   "expected": {
