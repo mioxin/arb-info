@@ -5,6 +5,7 @@
 /build/market-data
 /build/notifier
 /frontend/node_modules/
+/qa/slice/browser/node_modules/
 /frontend/dist/
 /build/qa-pricing/
 /build/qa-slice/
