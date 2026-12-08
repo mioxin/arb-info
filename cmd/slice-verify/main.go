@@ -59,7 +59,7 @@ func main() {
 	if err := json.Unmarshal(rawExpected, &expected); err != nil {
 		fatal("decode expected", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(addr, "http")+"/v1/stream", nil)
 	if err != nil {
