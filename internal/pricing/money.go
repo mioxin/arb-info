@@ -292,30 +292,6 @@ func ratOfWire(s, what string) (*big.Rat, error) {
 	return r, nil
 }
 
-// stepFloor returns the largest exact multiple of step that does not exceed
-// the rational r, as a canonical decimal string. The result is always a
-// finite decimal: an integer count of steps.
-func stepFloor(r *big.Rat, step string) (string, error) {
-	stepCoeff, stepExp, err := coeffExp(step)
-	if err != nil || stepCoeff.Sign() <= 0 {
-		return "", fmt.Errorf("pricing: step %q is not a positive wire decimal", step)
-	}
-	if r.Sign() <= 0 {
-		return "0", nil
-	}
-	scaled := new(big.Rat).Quo(r, new(big.Rat).SetFrac(stepCoeff, pow10(stepExp)))
-	if scaled.Sign() <= 0 {
-		return "0", nil
-	}
-	n, rem := new(big.Int).QuoRem(scaled.Num(), scaled.Denom(), new(big.Int))
-	if n.Sign() <= 0 {
-		return "0", nil
-	}
-	_ = rem
-	qCoeff := new(big.Int).Mul(n, stepCoeff)
-	return formatCoeff(qCoeff, stepExp), nil
-}
-
 // ratCeil8Rat returns the smallest exact rational not below r that
 // is a multiple of 10^-8. It is the engine's third-asset fee ceiling;
 // the independent reference keeps its own copy by design.
@@ -328,23 +304,24 @@ func ratCeil8Rat(r *big.Rat) *big.Rat {
 	return new(big.Rat).SetFrac(quo, big.NewInt(100000000))
 }
 
-// ratEngineString renders a non-negative rational whose denominator is a
-// power of ten as a canonical decimal string.
-func ratEngineString(r *big.Rat) string {
+// ratEngineString renders a non-negative rational that has a finite
+// decimal representation as a canonical decimal string. A value that needs
+// more than 60 fractional digits is an error: the engine never silently
+// truncates.
+func ratEngineString(r *big.Rat) (string, error) {
 	if r.Sign() == 0 {
-		return "0"
+		return "0", nil
 	}
-	scale := int32(0)
 	scaled := new(big.Rat).Set(r)
+	scale := int32(0)
 	for scaled.Denom().Cmp(big.NewInt(1)) != 0 {
+		if scale >= 60 {
+			return "", fmt.Errorf("pricing: value %s needs more than 60 fractional digits", r.RatString())
+		}
 		scaled.Mul(scaled, new(big.Rat).SetInt64(10))
 		scale++
-		if scale > 60 {
-			// Fee ceilings are bounded: 8 fractional digits.
-			break
-		}
 	}
-	return formatCoeff(scaled.Num(), scale)
+	return formatCoeff(scaled.Num(), scale), nil
 }
 
 // vwap returns gross/q rounded half-even at 8 fractional decimals; a display

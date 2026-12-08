@@ -160,8 +160,7 @@ func executableQuantity(pl parsedLeg, fee Fee, budget *apd.Decimal, stepStr stri
 	if scaled.Sign() <= 0 {
 		return "0", nil
 	}
-	nHi, rem := new(big.Int).QuoRem(scaled.Num(), scaled.Denom(), new(big.Int))
-	_ = rem
+	nHi := new(big.Int).Quo(scaled.Num(), scaled.Denom())
 	if nHi.Sign() <= 0 {
 		return "0", nil
 	}
@@ -355,7 +354,10 @@ func legFee(f Fee, filled, gross *apd.Decimal) (FeeResult, *apd.Decimal, error) 
 			return res, apd.New(0, 0), nil
 		}
 		units := ratCeil8Rat(new(big.Rat).Quo(dueR, qrR))
-		amountStr := ratEngineString(units)
+		amountStr, err := ratEngineString(units)
+		if err != nil {
+			return res, nil, err
+		}
 		amount, err := parseWire(amountStr, "third-asset fee amount")
 		if err != nil {
 			return res, nil, err

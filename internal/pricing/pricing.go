@@ -320,9 +320,6 @@ func validateLeg(l Leg, name string, ascending bool) error {
 		l.ReceivedAtMS < 0 || l.ReceivedAtMS > maxCounter {
 		return fmt.Errorf("pricing: %s leg: book times must be within the contract counter range", name)
 	}
-	if _, err := parsePositive(l.PriceTick, name+" price_tick"); err != nil {
-		return err
-	}
 	if _, err := parsePositive(l.QuantityStep, name+" quantity_step"); err != nil {
 		return err
 	}
@@ -376,7 +373,6 @@ func validateLeg(l Leg, name string, ascending bool) error {
 		}
 		prevR.Set(priceR)
 		havePrev = true
-		_ = lv.Price
 	}
 	return nil
 }

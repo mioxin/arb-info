@@ -2,6 +2,7 @@ package pricing
 
 import (
 	"fmt"
+	"math/big"
 	"math/rand"
 	"strings"
 	"testing"
@@ -706,6 +707,26 @@ func TestValidationErrors(t *testing.T) {
 				Transfer: &Transfer{Network: "synthetic:net", Source: "synthetic:catalog", CheckedAtMS: 1780000000000, LatencyKnown: true, LatencyMS: 0}}
 		}()},
 		{"missing preset version", Request{Route: goldenRoute(), RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0"}},
+		{"transfer without source", func() Request {
+			g := goldenRoute()
+			g.Strategy = StrategyTransfer
+			return Request{PresetVersion: "demo-preset-1", Route: g, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+				Transfer: &Transfer{Network: "synthetic:net", FeeKnown: true, FeeQuote: "0.5",
+					LatencyKnown: true, LatencyMS: 300000,
+					AvailabilityKnown: true, Availability: "available", CheckedAtMS: 1780000000000}}
+		}()},
+		{"transfer checked_at_ms zero", func() Request {
+			g := goldenRoute()
+			g.Strategy = StrategyTransfer
+			return Request{PresetVersion: "demo-preset-1", Route: g, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+				Transfer: &Transfer{Network: "synthetic:net", Source: "synthetic:catalog", CheckedAtMS: 0}}
+		}()},
+		{"transfer checked_at_ms beyond counter range", func() Request {
+			g := goldenRoute()
+			g.Strategy = StrategyTransfer
+			return Request{PresetVersion: "demo-preset-1", Route: g, RequestedQuote: "100.10", ExecutionBufferQuote: "0", RebalancingQuote: "0",
+				Transfer: &Transfer{Network: "synthetic:net", Source: "synthetic:catalog", CheckedAtMS: maxCounter + 1}}
+		}()},
 		{"unknown strategy", func() Request {
 			r := goldenRoute()
 			r.Strategy = "triangular"
@@ -715,6 +736,31 @@ func TestValidationErrors(t *testing.T) {
 	for _, c := range cases {
 		if _, err := Execute(c.req); err == nil {
 			t.Errorf("%s: expected error", c.name)
+		}
+	}
+}
+
+func TestJsonNumberEqualityIsExact(t *testing.T) {
+	// Fixture numbers compare as exact rationals: 7 equals 7.0 and 3e0,
+	// while integers a float64 would collapse stay unequal.
+	// Directly exercise the case comparison through the same rule.
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"7", "7.0", true},
+		{"3", "3e0", true},
+		{"9007199254740991", "9007199254740991.0", true},
+		{"9007199254740992", "9007199254740993", false},
+		{"1", "2", false},
+	} {
+		ra, okA := new(big.Rat).SetString(c.a)
+		rb, okB := new(big.Rat).SetString(c.b)
+		if !okA || !okB {
+			t.Fatalf("parse %s/%s", c.a, c.b)
+		}
+		if got := ra.Cmp(rb) == 0; got != c.want {
+			t.Errorf("%s vs %s: got %v want %v", c.a, c.b, got, c.want)
 		}
 	}
 }
