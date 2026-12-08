@@ -1,2 +1,0 @@
-pricing-verify: case golden: mismatch at .net_profit_quote: got 1.798 want 1.797
-exit status 1
