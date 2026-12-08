@@ -1,0 +1,86 @@
+{
+  "engine": {
+    "epoch": "engine-1",
+    "mode": "synthetic",
+    "model_version": "prefunded-1",
+    "preset_version": "demo-preset-1",
+    "catalog_version": 1,
+    "venues": ["binance", "bybit"],
+    "markets": {
+      "binance": {
+        "instrument": "BTC/USDT",
+        "base_asset_id": "synthetic:BTC",
+        "quote_asset_id": "synthetic:USDT",
+        "price_tick": "0.01",
+        "quantity_step": "0.00001",
+        "min_quantity": "0.00001",
+        "min_notional": "5"
+      },
+      "bybit": {
+        "instrument": "BTC/USDT",
+        "base_asset_id": "synthetic:BTC",
+        "quote_asset_id": "synthetic:USDT",
+        "price_tick": "0.1",
+        "quantity_step": "0.000001",
+        "min_quantity": "0.000001",
+        "min_notional": "5"
+      }
+    },
+    "fees": {
+      "binance": {
+        "buy": {
+          "rate_fraction": "0.001",
+          "asset_id": "synthetic:BTC",
+          "settlement": "base"
+        },
+        "sell": {
+          "rate_fraction": "0.001",
+          "asset_id": "synthetic:USDT",
+          "settlement": "quote"
+        }
+      },
+      "bybit": {
+        "buy": {
+          "rate_fraction": "0.001",
+          "asset_id": "synthetic:BTC",
+          "settlement": "base"
+        },
+        "sell": {
+          "rate_fraction": "0.001",
+          "asset_id": "synthetic:USDT",
+          "settlement": "quote"
+        }
+      }
+    },
+    "requested_quote": "100.10",
+    "execution_buffer_quote": "0",
+    "rebalancing_quote": "0",
+    "prefunded_sell_base": "2",
+    "max_age_ms": 500,
+    "max_leg_difference_ms": 200
+  },
+  "binance": {
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "binance-book-1",
+    "snapshot_seq_key": "lastUpdateId",
+    "delta_seq_key": "u",
+    "max_age_ms": 500,
+    "buffer_limit": 32
+  },
+  "bybit": {
+    "mode": "synthetic",
+    "venue": "bybit",
+    "symbol": "BTCUSDT",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "bybit-book-1",
+    "max_age_ms": 500
+  }
+}

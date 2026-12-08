@@ -1,18 +1,111 @@
+import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
+type Level = { price: string; quantity: string };
+type Fee = { amount: string; asset_id: string };
+type Leg = { venue: string; levels: Level[]; source_time_ms: number; gross_quote: string; fee: Fee };
+type Signal = {
+  episode_id: string;
+  revision: number;
+  status: string;
+  requested_quote: string;
+  net_profit_quote: string;
+  return_denominator_quote: string;
+  return_on_purchase_cost_pct: string;
+  expires_at_ms: number;
+  calculated_at_ms: number;
+  buy: Leg;
+  sell: Leg;
+};
+type Snapshot = { type: "stream.snapshot.v1"; cursor: number; signals: Signal[] };
+type Change = { type: "stream.change.v1"; cursor: number; change: { type: string; signal?: Signal; episode_id?: string } };
+
+function formatAge(now: number, source: number) {
+  return `${Math.max(0, (now - source) / 1000).toFixed(1)}s`;
+}
+
+function SignalCard({ signal, now }: { signal: Signal; now: number }) {
+  const buyPrice = signal.buy.levels[0]?.price ?? "—";
+  const sellPrice = signal.sell.levels[0]?.price ?? "—";
+  const expires = Math.max(0, (signal.expires_at_ms - now) / 1000).toFixed(1);
+  return (
+    <article className="signal-card" data-testid={`signal-${signal.episode_id}`}>
+      <div className="card-top">
+        <div>
+          <p className="eyebrow">Active opportunity</p>
+          <h2>{signal.buy.venue} <span>→</span> {signal.sell.venue}</h2>
+        </div>
+        <span className="status">{signal.status}</span>
+      </div>
+      <div className="prices">
+        <div><span>Buy</span><strong>{buyPrice}</strong><small>{signal.buy.venue}</small></div>
+        <div><span>Sell</span><strong>{sellPrice}</strong><small>{signal.sell.venue}</small></div>
+      </div>
+      <dl className="metrics">
+        <div><dt>Net profit</dt><dd className="positive">{signal.net_profit_quote} USDT</dd></div>
+        <div><dt>Return</dt><dd className="positive">{signal.return_on_purchase_cost_pct}%</dd></div>
+        <div><dt>Purchase cost</dt><dd>{signal.return_denominator_quote} USDT</dd></div>
+        <div><dt>Requested</dt><dd>{signal.requested_quote} USDT</dd></div>
+        <div><dt>Fees</dt><dd>{signal.buy.fee.amount} + {signal.sell.fee.amount} USDT</dd></div>
+        <div><dt>Book age</dt><dd>{formatAge(now, signal.buy.source_time_ms)} / {formatAge(now, signal.sell.source_time_ms)}</dd></div>
+      </dl>
+      <footer>Expires in {expires}s · revision {signal.revision}</footer>
+    </article>
+  );
+}
+
 function Workspace() {
+  const [signals, setSignals] = useState<Record<string, Signal>>({});
+  const [now, setNow] = useState(0);
+  const signalList = useMemo(() => Object.values(signals), [signals]);
+
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      const response = await fetch("/v1/clock");
+      const value = (await response.json()) as { now_ms: number };
+      if (alive) setNow(value.now_ms);
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 250);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    const ws = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/v1/stream`);
+    ws.onmessage = (event) => {
+      const frame = JSON.parse(event.data) as Snapshot | Change;
+      if (frame.type === "stream.snapshot.v1") {
+        setSignals(Object.fromEntries(frame.signals.map((signal) => [signal.episode_id, signal])));
+      } else if (frame.change.type === "signal.upsert.v1" && frame.change.signal) {
+        setSignals((current) => ({ ...current, [frame.change.signal!.episode_id]: frame.change.signal! }));
+      } else if (frame.change.type === "signal.withdraw.v1" && frame.change.episode_id) {
+        setSignals((current) => {
+          const next = { ...current };
+          delete next[frame.change.episode_id!];
+          return next;
+        });
+      }
+    };
+    return () => ws.close();
+  }, []);
+
   return (
     <main>
-      <header>ArbAnalytics</header>
-      <section aria-labelledby="market-heading">
-        <p className="context">Synthetic workspace</p>
-        <h1 id="market-heading">Spot markets</h1>
-        <p className="description">Signal delivery is awaiting the first synthetic feed.</p>
-        <dl>
-          <div><dt>Instrument</dt><dd>BTC / USDT</dd></div>
-          <div><dt>Simulated venues</dt><dd>sim-a · sim-b</dd></div>
-        </dl>
+      <header><span>ArbAnalytics</span><span className="live">Synthetic workspace</span></header>
+      <section>
+        <p className="eyebrow">Stage 5 vertical slice</p>
+        <h1>Live arbitrage signals</h1>
+        <p className="description">Two-venue spot opportunities, recalculated from a deterministic synthetic replay.</p>
+        {signalList.length === 0 ? (
+          <div className="empty" data-testid="empty-state">Waiting for an active opportunity.</div>
+        ) : (
+          <div className="signals">{signalList.map((signal) => <SignalCard key={signal.episode_id} signal={signal} now={now} />)}</div>
+        )}
       </section>
     </main>
   );

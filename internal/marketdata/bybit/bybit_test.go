@@ -1,0 +1,314 @@
+package bybit
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/mioxin/arb-info/internal/book"
+)
+
+func testConfig() Config {
+	return Config{
+		Mode:           "synthetic",
+		Venue:          "bybit",
+		Symbol:         "BTCUSDT",
+		Instrument:     "BTC/USDT",
+		BaseAssetID:    "synthetic:BTC",
+		QuoteAssetID:   "synthetic:USDT",
+		CatalogVersion: 1,
+		Epoch:          "bybit-book-1",
+		MaxAgeMS:       500,
+	}
+}
+
+func snapFrame(bids, asks [][]string, cts int64) Frame {
+	return Frame{
+		Topic: "orderbook.50.BTCUSDT",
+		Type:  KindSnapshot,
+		TS:    cts + 1,
+		Data:  FrameData{Symbol: "BTCUSDT", U: 1, Seq: 1, CTS: cts, B: bids, A: asks},
+	}
+}
+
+func deltaFrame(bids, asks [][]string, cts int64) Frame {
+	return Frame{
+		Topic: "orderbook.50.BTCUSDT",
+		Type:  KindDelta,
+		TS:    cts + 1,
+		Data:  FrameData{Symbol: "BTCUSDT", U: 2, Seq: 2, CTS: cts, B: bids, A: asks},
+	}
+}
+
+func TestSnapshotReplacesAndIsReady(t *testing.T) {
+	b := New(testConfig())
+	err := b.ApplySnapshot(snapFrame(
+		[][]string{{"102", "2"}, {"101", "1"}},
+		[][]string{{"100", "1"}, {"103", "3"}},
+		1000,
+	), 1010)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	st := b.State()
+	if st.Quality != book.QualityReady {
+		t.Fatalf("quality %q want ready (reason %q)", st.Quality, st.Reason)
+	}
+	if len(st.Bids) != 2 || st.Bids[0].Price != "102" || st.Bids[1].Price != "101" {
+		t.Fatalf("bids must descend: %+v", st.Bids)
+	}
+	if len(st.Asks) != 2 || st.Asks[0].Price != "100" || st.Asks[1].Price != "103" {
+		t.Fatalf("asks must ascend: %+v", st.Asks)
+	}
+	if st.BookVersion != 1 {
+		t.Fatalf("book_version %d want 1", st.BookVersion)
+	}
+	if st.SourceSequence["u"] != "1" || st.SourceSequence["seq"] != "1" {
+		t.Fatalf("source_sequence %v", st.SourceSequence)
+	}
+	if st.SourceTimeMS == nil || *st.SourceTimeMS != 1000 {
+		t.Fatalf("source_time_ms %v want 1000", st.SourceTimeMS)
+	}
+	if ok, reason := b.Readiness(1000 + 500); !ok {
+		t.Fatalf("fresh through lastEvent+maxAge inclusive, got %q", reason)
+	}
+	if ok, _ := b.Readiness(1000 + 501); ok {
+		t.Fatal("must be stale one millisecond past the boundary")
+	}
+}
+
+func TestSecondSnapshotReplacesBothSides(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	if err := b.ApplySnapshot(snapFrame([][]string{{"99", "5"}}, [][]string{{"105", "5"}}, 1100), 1110); err != nil {
+		t.Fatalf("second snapshot: %v", err)
+	}
+	st := b.State()
+	if st.Bids[0].Price != "99" || st.Asks[0].Price != "105" {
+		t.Fatalf("second snapshot must replace both sides: %+v %+v", st.Bids, st.Asks)
+	}
+	if st.BookVersion != 2 {
+		t.Fatalf("book_version %d want 2", st.BookVersion)
+	}
+}
+
+func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame(
+		[][]string{{"102", "2"}, {"101", "1"}},
+		[][]string{{"100", "1"}},
+		1000,
+	), 1010); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	err := b.ApplyDelta(deltaFrame(
+		[][]string{{"102", "9"}, {"101", "0"}, {"104", "4"}},
+		[][]string{{"100", "0"}, {"98", "7"}},
+		1050,
+	), 1060)
+	if err != nil {
+		t.Fatalf("delta: %v", err)
+	}
+	st := b.State()
+	bidPrices := map[string]bool{}
+	for _, l := range st.Bids {
+		bidPrices[l.Price] = true
+	}
+	if !bidPrices["102"] || bidPrices["101"] || !bidPrices["104"] {
+		t.Fatalf("bids after delta: %+v", st.Bids)
+	}
+	if b.State().Bids[0].Price != "104" || len(st.Bids) != 2 {
+		t.Fatalf("bids must be 104 then 102: %+v", st.Bids)
+	}
+	if len(st.Asks) != 1 || st.Asks[0].Price != "98" || st.Asks[0].Quantity != "7" {
+		t.Fatalf("asks after delta: %+v", st.Asks)
+	}
+	if st.SourceSequence["u"] != "2" || st.SourceSequence["seq"] != "2" {
+		t.Fatalf("sequence after delta: %v", st.SourceSequence)
+	}
+	if st.BookVersion != 2 {
+		t.Fatalf("book_version %d want 2", st.BookVersion)
+	}
+}
+
+func TestInterruptInvalidatesUntilSnapshot(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if err := b.Interrupt("disconnect", 1200); err != nil {
+		t.Fatalf("interrupt: %v", err)
+	}
+	st := b.State()
+	if st.Quality != book.QualityInvalid || st.Reason != "disconnect" {
+		t.Fatalf("quality %q reason %q", st.Quality, st.Reason)
+	}
+	if len(st.Bids) != 0 || len(st.Asks) != 0 {
+		t.Fatalf("invalid state must carry empty sides: %+v %+v", st.Bids, st.Asks)
+	}
+	// Deltas in the invalid window are dropped by contract.
+	if err := b.ApplyDelta(deltaFrame([][]string{{"101", "5"}}, [][]string{{"100", "5"}}, 1250), 1260); err != nil {
+		t.Fatalf("delta during invalid: %v", err)
+	}
+	if b.State().Quality != book.QualityInvalid {
+		t.Fatal("delta during invalid must not recover the book")
+	}
+	// A new snapshot replaces the base and recovers.
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "5"}}, [][]string{{"100", "5"}}, 1300), 1310); err != nil {
+		t.Fatalf("recovery snapshot: %v", err)
+	}
+	st = b.State()
+	if st.Quality != book.QualityReady || st.Bids[0].Quantity != "5" {
+		t.Fatalf("recovered state: %+v", st.Bids)
+	}
+}
+
+func TestDeltaBeforeAnySnapshotIsDropped(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplyDelta(deltaFrame([][]string{{"101", "5"}}, [][]string{{"100", "5"}}, 1000), 1010); err != nil {
+		t.Fatalf("delta: %v", err)
+	}
+	st := b.State()
+	if st.Quality != book.QualityInvalid || st.Reason != book.ReasonSyncing {
+		t.Fatalf("pre-snapshot delta must leave the book syncing: %q %q", st.Quality, st.Reason)
+	}
+	if st.BookVersion != 0 {
+		t.Fatalf("dropped delta must not bump book_version, got %d", st.BookVersion)
+	}
+}
+
+func TestNewEpochRetiresOldState(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if err := b.NewEpoch("bybit-book-2", 1100); err != nil {
+		t.Fatalf("new epoch: %v", err)
+	}
+	st := b.State()
+	if st.Epoch != "bybit-book-2" || st.Quality != book.QualityInvalid || len(st.Bids) != 0 {
+		t.Fatalf("epoch switch must invalidate: %+v", st)
+	}
+	if err := b.NewEpoch("bybit-book-2", 1200); err == nil {
+		t.Fatal("re-entering the same epoch must fail")
+	}
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1300), 1310); err != nil {
+		t.Fatalf("snapshot in new epoch: %v", err)
+	}
+	if b.State().Quality != book.QualityReady {
+		t.Fatal("snapshot in the new epoch must recover")
+	}
+}
+
+func TestFrameValidationRejectsMalformedInput(t *testing.T) {
+	cfg := testConfig()
+	cases := []struct {
+		name string
+		run  func(*Book) error
+		want string
+	}{
+		{"wrong topic", func(b *Book) error {
+			f := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
+			f.Topic = "orderbook.50.ETHUSDT"
+			return b.ApplySnapshot(f, 1010)
+		}, "does not match symbol"},
+		{"future event time", func(b *Book) error {
+			return b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 3000), 1010)
+		}, "in the future"},
+		{"missing cts", func(b *Book) error {
+			f := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
+			f.Data.CTS = 0
+			return b.ApplySnapshot(f, 1010)
+		}, "cts is missing"},
+		{"zero snapshot quantity", func(b *Book) error {
+			return b.ApplySnapshot(snapFrame([][]string{{"101", "0"}}, [][]string{{"100", "1"}}, 1000), 1010)
+		}, "must be positive"},
+		{"malformed decimal", func(b *Book) error {
+			return b.ApplySnapshot(snapFrame([][]string{{"10e1", "1"}}, [][]string{{"100", "1"}}, 1000), 1010)
+		}, "malformed"},
+		{"bad pair arity", func(b *Book) error {
+			f := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
+			f.Data.B = [][]string{{"101"}}
+			return b.ApplySnapshot(f, 1010)
+		}, "malformed"},
+		{"one-sided snapshot", func(b *Book) error {
+			f := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
+			f.Data.A = nil
+			return b.ApplySnapshot(f, 1010)
+		}, "both sides"},
+		{"counter range", func(b *Book) error {
+			return b.Interrupt("x", -1)
+		}, "counter range"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := New(cfg)
+			err := c.run(b)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want it to contain %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestLoadEventsReplaysWireLines(t *testing.T) {
+	const fullNDJSON = `{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1001,"data":{"s":"BTCUSDT","u":1,"seq":1,"cts":1000,"b":[["101","1"]],"a":[["100","1"]]},"receivedAtMs":1010}
+{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1051,"data":{"s":"BTCUSDT","u":2,"seq":2,"cts":1050,"b":[["101","9"]],"a":[["100","0"]]},"receivedAtMs":1060}
+{"kind":"interrupt","reason":"disconnect","receivedAtMs":1200}
+`
+	const epochNDJSON = `{"kind":"epoch","epoch":"bybit-book-2","receivedAtMs":1250}
+`
+	ev, err := readEvents(strings.NewReader(fullNDJSON + epochNDJSON))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(ev) != 4 {
+		t.Fatalf("events %d want 4", len(ev))
+	}
+	b := New(testConfig())
+	for _, e := range ev {
+		if err := b.Apply(e); err != nil {
+			t.Fatalf("apply %s: %v", e.Kind, err)
+		}
+	}
+	st := b.State()
+	if st.Quality != book.QualityInvalid || st.Reason != book.ReasonSyncing {
+		t.Fatalf("after epoch switch: %q %q", st.Quality, st.Reason)
+	}
+	// Without the epoch line the interrupt reason stays visible.
+	ev2, err := readEvents(strings.NewReader(fullNDJSON))
+	if err != nil {
+		t.Fatalf("load 2: %v", err)
+	}
+	b2 := New(testConfig())
+	for _, e := range ev2 {
+		if err := b2.Apply(e); err != nil {
+			t.Fatalf("apply 2 %s: %v", e.Kind, err)
+		}
+	}
+	st2 := b2.State()
+	if st2.Quality != book.QualityInvalid || st2.Reason != "disconnect" {
+		t.Fatalf("interrupt must hold: %q %q", st2.Quality, st2.Reason)
+	}
+}
+
+func TestLoadEventsRejectsBadShapes(t *testing.T) {
+	cases := []struct {
+		name, ndjson, want string
+	}{
+		{"missing received", `{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1,"data":{"s":"BTCUSDT","u":1,"seq":1,"cts":1,"b":[["1","1"]],"a":[["1","1"]]}}`, "receivedAtMs is required"},
+		{"unknown kind", `{"kind":"pause","receivedAtMs":1}`, "unknown kind"},
+		{"epoch without id", `{"kind":"epoch","receivedAtMs":1}`, "epoch id is required"},
+		{"unknown frame type", `{"topic":"orderbook.50.BTCUSDT","type":"patch","ts":1,"data":{"s":"BTCUSDT","u":1,"seq":1,"cts":1,"b":[["1","1"]],"a":[["1","1"]]},"receivedAtMs":2}`, "unknown frame type"},
+		{"frame without data", `{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1,"receivedAtMs":2}`, "frame requires"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := readEvents(strings.NewReader(c.ndjson))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want it to contain %q", err, c.want)
+			}
+		})
+	}
+}
