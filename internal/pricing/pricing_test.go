@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -743,7 +744,8 @@ func TestValidationErrors(t *testing.T) {
 func TestJsonNumberEqualityIsExact(t *testing.T) {
 	// Fixture numbers compare as exact rationals: 7 equals 7.0 and 3e0,
 	// while integers a float64 would collapse stay unequal.
-	// Directly exercise the case comparison through the same rule.
+	// Exercise the case comparison rule itself, not the stdlib it uses:
+	// a lexical-revert mutation of jsonEqual must turn this red.
 	for _, c := range []struct {
 		a, b string
 		want bool
@@ -754,13 +756,30 @@ func TestJsonNumberEqualityIsExact(t *testing.T) {
 		{"9007199254740992", "9007199254740993", false},
 		{"1", "2", false},
 	} {
-		ra, okA := new(big.Rat).SetString(c.a)
-		rb, okB := new(big.Rat).SetString(c.b)
-		if !okA || !okB {
-			t.Fatalf("parse %s/%s", c.a, c.b)
+		got := jsonEqual(json.Number(c.a), json.Number(c.b))
+		if got != c.want {
+			t.Errorf("jsonEqual(%s, %s): got %v want %v", c.a, c.b, got, c.want)
 		}
-		if got := ra.Cmp(rb) == 0; got != c.want {
-			t.Errorf("%s vs %s: got %v want %v", c.a, c.b, got, c.want)
-		}
+	}
+}
+
+func TestRatEngineStringRejectsNonTerminating(t *testing.T) {
+	// The engine never silently truncates: a value needing more than 60
+	// fractional digits is an error.
+	third := new(big.Rat).SetFrac(big.NewInt(1), big.NewInt(3))
+	if _, err := ratEngineString(third); err == nil {
+		t.Fatal("1/3 rendered without an error")
+	}
+	tiny := new(big.Rat).SetFrac(big.NewInt(1), new(big.Int).Exp(big.NewInt(2), big.NewInt(61), nil))
+	if _, err := ratEngineString(tiny); err == nil {
+		t.Fatal("1/2^61 rendered without an error")
+	}
+	half := new(big.Rat).SetFrac(big.NewInt(1), new(big.Int).Exp(big.NewInt(2), big.NewInt(60), nil))
+	s, err := ratEngineString(half)
+	if err != nil {
+		t.Fatalf("1/2^60 should terminate: %v", err)
+	}
+	if s == "" {
+		t.Fatal("1/2^60 rendered empty")
 	}
 }

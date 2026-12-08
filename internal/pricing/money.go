@@ -46,8 +46,6 @@ var exactCtx = func() *apd.Context {
 	return c
 }()
 
-var floorCtx = roundContext(apd.RoundFloor)
-var ceilCtx = roundContext(apd.RoundCeiling)
 var halfEvenCtx = roundContext(apd.RoundHalfEven)
 
 // parseWire validates the v1 wire decimal form (no sign, no exponent) and
@@ -137,26 +135,6 @@ func mul(a, b *apd.Decimal) (*apd.Decimal, error) {
 
 func cmp(a, b *apd.Decimal) int { return a.Cmp(b) }
 
-// floorToStep returns the largest exact multiple of step that does not
-// exceed q. step must be positive; q must be non-negative.
-func floorToStep(q, step *apd.Decimal) (*apd.Decimal, error) {
-	if q.Sign() <= 0 {
-		return apd.New(0, 0), nil
-	}
-	n := new(apd.Decimal)
-	if _, err := floorCtx.Quo(n, q, step); err != nil {
-		return nil, fmt.Errorf("pricing: step floor: %w", err)
-	}
-	if n.Sign() <= 0 {
-		return apd.New(0, 0), nil
-	}
-	r := new(apd.Decimal)
-	if _, err := exactCtx.Mul(r, n, step); err != nil {
-		return nil, fmt.Errorf("pricing: step floor: %w", err)
-	}
-	return r, nil
-}
-
 // lcmStep returns the least quantity that is an exact multiple of both
 // decimal steps, as a canonical decimal string. It is the combined quantity
 // granularity a two-leg route must respect.
@@ -230,25 +208,6 @@ func canonicalString(s string) string {
 // text returns the canonical decimal string of an exact value.
 func text(d *apd.Decimal) string {
 	return canonicalString(d.Text('f'))
-}
-
-// ceil8 rounds d up at 8 fractional decimals; used only for third-asset fee
-// amounts so the charged amount never understates the due fee.
-func ceil8(d *apd.Decimal) (*apd.Decimal, error) {
-	r := new(apd.Decimal)
-	if _, err := ceilCtx.Quantize(r, d, displayScale); err != nil {
-		return nil, fmt.Errorf("pricing: fee ceiling: %w", err)
-	}
-	return r, nil
-}
-
-// halfEven8 rounds d to 8 fractional decimals, half-even.
-func halfEven8(d *apd.Decimal) (*apd.Decimal, error) {
-	r := new(apd.Decimal)
-	if _, err := halfEvenCtx.Quantize(r, d, displayScale); err != nil {
-		return nil, fmt.Errorf("pricing: half-even 8: %w", err)
-	}
-	return r, nil
 }
 
 // pct computes net/denominator*100 rounded half-even at 8 fractional
