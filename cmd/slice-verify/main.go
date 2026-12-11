@@ -394,6 +394,16 @@ func validateSignalPayload(raw json.RawMessage) {
 			}
 		}
 	}
+	var assumptions []json.RawMessage
+	if err := json.Unmarshal(object["assumptions"], &assumptions); err != nil {
+		fatalf("signal payload assumptions must be an array: %v", err)
+	}
+	for i, assumption := range assumptions {
+		var text string
+		if err := json.Unmarshal(assumption, &text); err != nil || text == "" {
+			fatalf("signal payload assumption %d must be a nonempty string", i)
+		}
+	}
 	var prefunded map[string]json.RawMessage
 	if err := json.Unmarshal(object["prefunded"], &prefunded); err != nil {
 		fatalf("signal payload prefunded is not an object: %v", err)

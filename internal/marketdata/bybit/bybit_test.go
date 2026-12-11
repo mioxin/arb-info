@@ -518,6 +518,20 @@ func TestRejectedDeltaWithInvalidTimestampInvalidatesReadyBook(t *testing.T) {
 	if ready, reason := b.Readiness(1010); ready || reason != book.ReasonInvalidBook {
 		t.Fatalf("invalid timestamp must invalidate ready book: ready=%v reason=%q", ready, reason)
 	}
+	replay := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
+	if err := b.ApplySnapshot(replay, 1020); err != nil {
+		t.Fatalf("replayed snapshot: %v", err)
+	}
+	if ready, reason := b.Readiness(1020); ready || reason == "" {
+		t.Fatalf("replayed snapshot must not recover: ready=%v reason=%q", ready, reason)
+	}
+	fresh := snapFrame([][]string{{"102", "2"}}, [][]string{{"99", "2"}}, 1010)
+	if err := b.ApplySnapshot(fresh, 1030); err != nil {
+		t.Fatalf("fresh snapshot: %v", err)
+	}
+	if ready, reason := b.Readiness(1030); !ready || reason != "" {
+		t.Fatalf("fresh snapshot must recover: ready=%v reason=%q", ready, reason)
+	}
 }
 
 func TestNewEpochRetiresOldState(t *testing.T) {

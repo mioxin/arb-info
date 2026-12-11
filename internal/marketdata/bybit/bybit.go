@@ -189,20 +189,24 @@ func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
 }
 
 func (b *Book) invalidate(cause string, receivedAtMS int64) {
+	cutoff := receivedAtMS
+	if cutoff < b.lastEventMS {
+		cutoff = b.lastEventMS
+	}
 	if receivedAtMS < 0 || receivedAtMS > maxCounter {
+		cutoff = b.lastEventMS
+	}
+	if b.invalidatedAtMS > cutoff {
+		if receivedAtMS >= 0 && receivedAtMS <= maxCounter && receivedAtMS > b.lastReceivedMS {
+			b.lastReceivedMS = receivedAtMS
+		}
 		b.invalidCause = book.ReasonInvalidBook
 		b.bookVersion++
 		return
 	}
-	if b.invalidatedAtMS > receivedAtMS {
-		if receivedAtMS > b.lastReceivedMS {
-			b.lastReceivedMS = receivedAtMS
-		}
-		return
-	}
 	b.invalidCause = cause
 	b.lastReceivedMS = receivedAtMS
-	b.invalidatedAtMS = receivedAtMS
+	b.invalidatedAtMS = cutoff
 	b.bookVersion++
 }
 
