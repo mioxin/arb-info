@@ -80,7 +80,6 @@ func main() {
 		fatal("dial websocket", err)
 	}
 	defer conn.CloseNow()
-	markVerifierReady(addr)
 
 	frames := make(chan frame, 64)
 	errs := make(chan error, 1)
@@ -97,6 +96,7 @@ func main() {
 	if first.Type != "stream.snapshot.v1" || first.Cursor != expected.OpeningCursor {
 		fatalf("unexpected opening snapshot: %+v", first)
 	}
+	markVerifierReady(addr)
 
 	var final state
 	ticker := time.NewTicker(10 * time.Millisecond)

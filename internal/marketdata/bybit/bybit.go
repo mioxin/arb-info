@@ -151,7 +151,6 @@ func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
 	}
 	b.invalidCause = cause
 	b.lastReceivedMS = receivedAtMS
-	b.snapshotHistory = nil
 	b.bookVersion++
 	return nil
 }
