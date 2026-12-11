@@ -181,25 +181,26 @@ type LegResult struct {
 // reports a positive net profit under the stated assumptions; Eligible
 // reports whether the route may enter rankings and alerts at all.
 type Result struct {
-	Strategy                string    `json:"strategy"`
-	PresetVersion           string    `json:"preset_version"`
-	Scenario                string    `json:"scenario"`
-	RequestedQuote          string    `json:"requested_quote"`
-	FilledBase              string    `json:"filled_base"`
-	Fill                    string    `json:"fill"`
-	Buy                     LegResult `json:"buy"`
-	Sell                    LegResult `json:"sell"`
-	ExecutionBufferQuote    string    `json:"execution_buffer_quote"`
-	RebalancingQuote        string    `json:"rebalancing_quote"`
-	TransferFeeQuote        string    `json:"transfer_fee_quote"`
-	NetProfitQuote          string    `json:"net_profit_quote"`
-	ReturnDenominatorQuote  string    `json:"return_denominator_quote"`
-	ReturnOnPurchaseCostPct string    `json:"return_on_purchase_cost_pct"`
-	Positive                bool      `json:"positive"`
-	Eligible                bool      `json:"eligible"`
-	Indicative              bool      `json:"indicative"`
-	Assumptions             []string  `json:"assumptions"`
-	Exclusions              []string  `json:"exclusions"`
+	Strategy                  string    `json:"strategy"`
+	PresetVersion             string    `json:"preset_version"`
+	Scenario                  string    `json:"scenario"`
+	RequestedQuote            string    `json:"requested_quote"`
+	FilledBase                string    `json:"filled_base"`
+	RequiredPrefundedSellBase string    `json:"-"`
+	Fill                      string    `json:"fill"`
+	Buy                       LegResult `json:"buy"`
+	Sell                      LegResult `json:"sell"`
+	ExecutionBufferQuote      string    `json:"execution_buffer_quote"`
+	RebalancingQuote          string    `json:"rebalancing_quote"`
+	TransferFeeQuote          string    `json:"transfer_fee_quote"`
+	NetProfitQuote            string    `json:"net_profit_quote"`
+	ReturnDenominatorQuote    string    `json:"return_denominator_quote"`
+	ReturnOnPurchaseCostPct   string    `json:"return_on_purchase_cost_pct"`
+	Positive                  bool      `json:"positive"`
+	Eligible                  bool      `json:"eligible"`
+	Indicative                bool      `json:"indicative"`
+	Assumptions               []string  `json:"assumptions"`
+	Exclusions                []string  `json:"exclusions"`
 }
 
 // Execute prices one request. Malformed input (non-decimal fields, unsorted

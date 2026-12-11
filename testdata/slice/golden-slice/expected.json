@@ -4,7 +4,7 @@
     {
       "cursor": 1,
       "type": "signal.upsert.v1",
-      "episode_id": "binance-buy-bybit-sell-1020",
+      "episode_id": "binance-buy-bybit-sell-1020-1",
       "revision": 1,
       "net_profit_quote": "1.798",
       "return_denominator_quote": "100.1",
@@ -13,14 +13,43 @@
     },
     {
       "cursor": 2,
+      "type": "signal.upsert.v1",
+      "episode_id": "binance-buy-bybit-sell-1020-1",
+      "revision": 2,
+      "net_profit_quote": "1.2985",
+      "return_denominator_quote": "100.1",
+      "return_on_purchase_cost_pct": "1.2972028",
+      "expires_at_ms": 1501
+    },
+    {
+      "cursor": 3,
       "type": "signal.withdraw.v1",
-      "episode_id": "binance-buy-bybit-sell-1020",
+      "episode_id": "binance-buy-bybit-sell-1020-1",
+      "revision": 3,
+      "reason": "no_opportunity",
+      "withdrawn_at_ms": 1040,
+      "expires_at_ms": 1501
+    },
+    {
+      "cursor": 4,
+      "type": "signal.upsert.v1",
+      "episode_id": "binance-buy-bybit-sell-1100-2",
+      "revision": 1,
+      "net_profit_quote": "1.798",
+      "return_denominator_quote": "100.1",
+      "return_on_purchase_cost_pct": "1.7962038",
+      "expires_at_ms": 1501
+    },
+    {
+      "cursor": 5,
+      "type": "signal.withdraw.v1",
+      "episode_id": "binance-buy-bybit-sell-1100-2",
       "revision": 2,
       "reason": "stale_book",
-      "withdrawn_at_ms": 1520,
+      "withdrawn_at_ms": 1525,
       "expires_at_ms": 1501
     }
   ],
-  "final_cursor": 2,
+  "final_cursor": 5,
   "active_signals": 0
 }

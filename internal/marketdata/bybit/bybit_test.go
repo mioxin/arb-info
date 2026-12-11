@@ -26,7 +26,8 @@ func snapFrame(bids, asks [][]string, cts int64) Frame {
 		Topic: "orderbook.50.BTCUSDT",
 		Type:  KindSnapshot,
 		TS:    cts + 1,
-		Data:  FrameData{Symbol: "BTCUSDT", U: 1, Seq: 1, CTS: cts, B: bids, A: asks},
+		CTS:   cts,
+		Data:  FrameData{Symbol: "BTCUSDT", U: 1, Seq: 1, B: bids, A: asks},
 	}
 }
 
@@ -35,7 +36,8 @@ func deltaFrame(bids, asks [][]string, cts int64) Frame {
 		Topic: "orderbook.50.BTCUSDT",
 		Type:  KindDelta,
 		TS:    cts + 1,
-		Data:  FrameData{Symbol: "BTCUSDT", U: 2, Seq: 2, CTS: cts, B: bids, A: asks},
+		CTS:   cts,
+		Data:  FrameData{Symbol: "BTCUSDT", U: 2, Seq: 2, B: bids, A: asks},
 	}
 }
 
@@ -218,9 +220,14 @@ func TestFrameValidationRejectsMalformedInput(t *testing.T) {
 		}, "in the future"},
 		{"missing cts", func(b *Book) error {
 			f := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
-			f.Data.CTS = 0
+			f.CTS = 0
 			return b.ApplySnapshot(f, 1010)
 		}, "cts is missing"},
+		{"missing native sequence", func(b *Book) error {
+			f := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
+			f.Data.U = 0
+			return b.ApplySnapshot(f, 1010)
+		}, "native sequence is missing"},
 		{"zero snapshot quantity", func(b *Book) error {
 			return b.ApplySnapshot(snapFrame([][]string{{"101", "0"}}, [][]string{{"100", "1"}}, 1000), 1010)
 		}, "must be positive"},
@@ -253,8 +260,8 @@ func TestFrameValidationRejectsMalformedInput(t *testing.T) {
 }
 
 func TestLoadEventsReplaysWireLines(t *testing.T) {
-	const fullNDJSON = `{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1001,"data":{"s":"BTCUSDT","u":1,"seq":1,"cts":1000,"b":[["101","1"]],"a":[["100","1"]]},"receivedAtMs":1010}
-{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1051,"data":{"s":"BTCUSDT","u":2,"seq":2,"cts":1050,"b":[["101","9"]],"a":[["100","0"]]},"receivedAtMs":1060}
+	const fullNDJSON = `{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1001,"cts":1000,"data":{"s":"BTCUSDT","u":1,"seq":1,"b":[["101","1"]],"a":[["100","1"]]},"receivedAtMs":1010}
+{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1051,"cts":1050,"data":{"s":"BTCUSDT","u":2,"seq":2,"b":[["101","9"]],"a":[["100","0"]]},"receivedAtMs":1060}
 {"kind":"interrupt","reason":"disconnect","receivedAtMs":1200}
 `
 	const epochNDJSON = `{"kind":"epoch","epoch":"bybit-book-2","receivedAtMs":1250}
@@ -297,10 +304,10 @@ func TestLoadEventsRejectsBadShapes(t *testing.T) {
 	cases := []struct {
 		name, ndjson, want string
 	}{
-		{"missing received", `{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1,"data":{"s":"BTCUSDT","u":1,"seq":1,"cts":1,"b":[["1","1"]],"a":[["1","1"]]}}`, "receivedAtMs is required"},
+		{"missing received", `{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1,"cts":1,"data":{"s":"BTCUSDT","u":1,"seq":1,"b":[["1","1"]],"a":[["1","1"]]}}`, "receivedAtMs is required"},
 		{"unknown kind", `{"kind":"pause","receivedAtMs":1}`, "unknown kind"},
 		{"epoch without id", `{"kind":"epoch","receivedAtMs":1}`, "epoch id is required"},
-		{"unknown frame type", `{"topic":"orderbook.50.BTCUSDT","type":"patch","ts":1,"data":{"s":"BTCUSDT","u":1,"seq":1,"cts":1,"b":[["1","1"]],"a":[["1","1"]]},"receivedAtMs":2}`, "unknown frame type"},
+		{"unknown frame type", `{"topic":"orderbook.50.BTCUSDT","type":"patch","ts":1,"cts":1,"data":{"s":"BTCUSDT","u":1,"seq":1,"b":[["1","1"]],"a":[["1","1"]]},"receivedAtMs":2}`, "unknown frame type"},
 		{"frame without data", `{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1,"receivedAtMs":2}`, "frame requires"},
 	}
 	for _, c := range cases {

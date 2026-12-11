@@ -30,7 +30,7 @@ h2 span { color: var(--muted); }
 .metrics { margin: 0; border-top: 1px solid var(--line); }
 .metrics div { display: flex; justify-content: space-between; gap: 1rem; padding: .65rem 0; border-bottom: 1px solid var(--line); font-size: .88rem; }
 .metrics dt { color: var(--muted); }
-.metrics dd { margin: 0; font-weight: 700; text-align: right; }
+.metrics dd { margin: 0; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
 .positive { color: var(--positive); }
 .signal-card footer { margin-top: 1rem; color: var(--muted); font-size: .78rem; }
 .empty { padding: 1.25rem; border: 1px dashed var(--line); border-radius: 1rem; color: var(--muted); }

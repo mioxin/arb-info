@@ -119,10 +119,11 @@ type episode struct {
 // Engine holds the latest book state per venue and the active episode per
 // direction.
 type Engine struct {
-	cfg      Config
-	books    map[string]book.State
-	episodes map[direction]*episode
-	dirs     []direction
+	cfg            Config
+	books          map[string]book.State
+	episodes       map[direction]*episode
+	dirs           []direction
+	episodeCounter int64
 }
 
 // New validates the configuration and returns an Engine with no books.
@@ -334,10 +335,14 @@ func (e *Engine) upsert(d direction, res pricing.Result, nowMS int64) (Upsert, e
 		if nowMS > maxCounter {
 			return Upsert{}, fmt.Errorf("engine: clock %d outside counter range", nowMS)
 		}
+		if e.episodeCounter >= maxCounter {
+			return Upsert{}, fmt.Errorf("engine: episode counter exhausted")
+		}
 		ep = &episode{
-			id:        fmt.Sprintf("%s-%d", d.key(), nowMS),
+			id:        fmt.Sprintf("%s-%d-%d", d.key(), nowMS, e.episodeCounter+1),
 			firstSeen: nowMS,
 		}
+		e.episodeCounter++
 		e.episodes[d] = ep
 	}
 	if ep.revision >= maxCounter {
@@ -370,7 +375,7 @@ func (e *Engine) upsert(d direction, res pricing.Result, nowMS int64) (Upsert, e
 			Sell:               signalLeg(res.Sell, sellSt, sellSt.Bids),
 			Prefunded: Prefunded{
 				BuyQuote: Money{AssetID: res.Buy.QuoteAssetID, Amount: res.ReturnDenominatorQuote},
-				SellBase: Money{AssetID: res.Sell.BaseAssetID, Amount: res.FilledBase},
+				SellBase: Money{AssetID: res.Sell.BaseAssetID, Amount: res.RequiredPrefundedSellBase},
 			},
 			ExecutionBufferQuote:    res.ExecutionBufferQuote,
 			RebalancingQuote:        res.RebalancingQuote,

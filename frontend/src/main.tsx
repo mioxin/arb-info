@@ -47,7 +47,7 @@ function SignalCard({ signal, now }: { signal: Signal; now: number }) {
         <div><dt>Return</dt><dd className="positive">{signal.return_on_purchase_cost_pct}%</dd></div>
         <div><dt>Purchase cost</dt><dd>{signal.return_denominator_quote} USDT</dd></div>
         <div><dt>Requested</dt><dd>{signal.requested_quote} USDT</dd></div>
-        <div><dt>Fees</dt><dd>{signal.buy.fee.amount} + {signal.sell.fee.amount} USDT</dd></div>
+        <div><dt>Fees</dt><dd>{signal.buy.fee.amount} {signal.buy.fee.asset_id} + {signal.sell.fee.amount} {signal.sell.fee.asset_id}</dd></div>
         <div><dt>Book age</dt><dd>{formatAge(now, signal.buy.source_time_ms)} / {formatAge(now, signal.sell.source_time_ms)}</dd></div>
       </dl>
       <footer>Expires in {expires}s · revision {signal.revision}</footer>
@@ -65,7 +65,12 @@ function Workspace() {
     const tick = async () => {
       const response = await fetch("/v1/clock");
       const value = (await response.json()) as { now_ms: number };
-      if (alive) setNow(value.now_ms);
+      if (alive) {
+        setNow(value.now_ms);
+        setSignals((current) => Object.fromEntries(
+          Object.entries(current).filter(([, signal]) => signal.expires_at_ms >= value.now_ms)
+        ));
+      }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 250);

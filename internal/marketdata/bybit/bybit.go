@@ -160,7 +160,7 @@ func (b *Book) NewEpoch(epoch string, receivedAtMS int64) error {
 func (b *Book) applySeq(f Frame, receivedAtMS int64) {
 	b.lastU = f.Data.U
 	b.lastSeq = f.Data.Seq
-	b.lastEventMS = f.Data.CTS
+	b.lastEventMS = f.CTS
 	b.lastReceivedMS = receivedAtMS
 }
 
@@ -186,17 +186,20 @@ func (b *Book) validateFrame(f Frame, receivedAtMS int64, snapshot bool) error {
 	if err := validateCounter(f.TS, "ts"); err != nil {
 		return err
 	}
-	if err := validateCounter(f.Data.CTS, "cts"); err != nil {
+	if err := validateCounter(f.CTS, "cts"); err != nil {
 		return err
 	}
-	if f.Data.CTS > receivedAtMS {
-		return fmt.Errorf("bybit: event time %d is in the future of capture time %d", f.Data.CTS, receivedAtMS)
+	if f.CTS > receivedAtMS {
+		return fmt.Errorf("bybit: event time %d is in the future of capture time %d", f.CTS, receivedAtMS)
 	}
-	if f.Data.CTS == 0 {
+	if f.CTS == 0 {
 		return fmt.Errorf("bybit: frame cts is missing")
 	}
-	if !snapshot && f.Data.CTS == 0 {
+	if !snapshot && f.CTS == 0 {
 		return fmt.Errorf("bybit: delta cts is missing")
+	}
+	if f.Data.U == 0 || f.Data.Seq == 0 {
+		return fmt.Errorf("bybit: frame native sequence is missing")
 	}
 	for _, l := range f.Data.B {
 		if err := validateLevelPair(l, "bids", snapshot); err != nil {

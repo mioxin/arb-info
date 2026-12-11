@@ -17,6 +17,8 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     await expect(desktopCard).toContainText("bybit");
     await expect(desktopCard).toContainText("1.798 USDT");
     await expect(desktopCard).toContainText("1.7962038%");
+    await expect(desktopCard).toContainText("synthetic:BTC");
+    await expect(desktopCard).toContainText("synthetic:USDT");
     await expect(mobileCard).toContainText("1.798 USDT");
     await mobile.screenshot({
       path: testInfo.outputPath("signal-mobile.png"),

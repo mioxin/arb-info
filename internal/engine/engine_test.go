@@ -97,7 +97,7 @@ func TestEpisodeLifecycleAppearRecomputeWithdrawNewEpisode(t *testing.T) {
 		t.Fatalf("want upsert, got %T", muts[0])
 	}
 	s := up.Signal
-	if s.EpisodeID != "binance-buy-bybit-sell-1020" || s.Revision != 1 {
+	if s.EpisodeID != "binance-buy-bybit-sell-1020-1" || s.Revision != 1 {
 		t.Fatalf("episode %q revision %d", s.EpisodeID, s.Revision)
 	}
 	if s.NetProfitQuote != "1.798" {
@@ -141,7 +141,7 @@ func TestEpisodeLifecycleAppearRecomputeWithdrawNewEpisode(t *testing.T) {
 	if !ok {
 		t.Fatalf("want withdrawal, got %T", muts[0])
 	}
-	if wd.EpisodeID != "binance-buy-bybit-sell-1020" || wd.Revision != 2 || wd.Reason != ReasonNoOpportunity {
+	if wd.EpisodeID != "binance-buy-bybit-sell-1020-1" || wd.Revision != 2 || wd.Reason != ReasonNoOpportunity {
 		t.Fatalf("withdrawal %+v", wd)
 	}
 	if wd.WithdrawnAtMS != 1030 || wd.ExpiresAtMS != 1500 {
@@ -161,7 +161,7 @@ func TestEpisodeLifecycleAppearRecomputeWithdrawNewEpisode(t *testing.T) {
 	if !ok {
 		t.Fatalf("want upsert, got %T", muts[0])
 	}
-	if up2.Signal.EpisodeID != "binance-buy-bybit-sell-1100" || up2.Signal.Revision != 1 {
+	if up2.Signal.EpisodeID != "binance-buy-bybit-sell-1100-2" || up2.Signal.Revision != 1 {
 		t.Fatalf("new episode %q revision %d", up2.Signal.EpisodeID, up2.Signal.Revision)
 	}
 	if up2.Signal.FirstSeenMS != 1100 || up2.Signal.ExpiresAtMS != 1500 {
@@ -184,7 +184,7 @@ func TestEpisodeLifecycleAppearRecomputeWithdrawNewEpisode(t *testing.T) {
 	if wd2.Reason != ReasonStaleBook || wd2.WithdrawnAtMS != 1501 || wd2.ExpiresAtMS != 1500 || wd2.Revision != 2 {
 		t.Fatalf("stale withdrawal %+v", wd2)
 	}
-	if wd2.EpisodeID != "binance-buy-bybit-sell-1100" {
+	if wd2.EpisodeID != "binance-buy-bybit-sell-1100-2" {
 		t.Fatalf("stale withdrawal episode %q", wd2.EpisodeID)
 	}
 }

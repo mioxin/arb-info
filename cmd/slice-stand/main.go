@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -115,9 +116,13 @@ func main() {
 	})
 	mux.Handle("/", staticHandler(*staticDir))
 
-	server := &http.Server{Addr: *addr, Handler: mux}
+	listener, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatalf("stand: listen %s: %v", *addr, err)
+	}
+	server := &http.Server{Handler: mux}
 	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Printf("stand: %v", err)
 		}
 	}()
@@ -167,8 +172,20 @@ func replay(state *runtimeState, store *api.Store, eng *engine.Engine, cfg confi
 	binanceBook := book.New(cfg.Binance)
 	bybitBook := bybit.New(cfg.Bybit)
 	for _, ev := range events {
-		if pace > 0 && last != 0 {
-			time.Sleep(time.Duration(float64(ev.At-last)*pace) * time.Millisecond)
+		if last != 0 && ev.At > last {
+			cursor := last
+			for cursor+sweepMS < ev.At {
+				next := cursor + sweepMS
+				if pace > 0 {
+					time.Sleep(time.Duration(float64(next-cursor)*pace) * time.Millisecond)
+				}
+				state.setClock(next)
+				applyMutations(state, store, eng.Sweep(next))
+				cursor = next
+			}
+			if pace > 0 && ev.At > cursor {
+				time.Sleep(time.Duration(float64(ev.At-cursor)*pace) * time.Millisecond)
+			}
 		}
 		state.setClock(ev.At)
 		last = ev.At

@@ -601,6 +601,22 @@ func execute(req Request) (Result, error) {
 	// cover the full debit: the delivered quantity plus the sell-side
 	// fee when that fee settles in base.
 	baseFeeOnRoute := r.BuyFee.Settlement == SettlementBase || r.SellFee.Settlement == SettlementBase
+	requiredPrefunded := new(apd.Decimal).Set(q)
+	if r.SellFee.Settlement == SettlementBase && r.SellFee.RateFraction != "" {
+		sellRate, err := parseWire(r.SellFee.RateFraction, "sell fee rate")
+		if err != nil {
+			return res, err
+		}
+		sellBaseFee, err := mul(sellRate, q)
+		if err != nil {
+			return res, err
+		}
+		requiredPrefunded, err = add(requiredPrefunded, sellBaseFee)
+		if err != nil {
+			return res, err
+		}
+	}
+	res.RequiredPrefundedSellBase = text(requiredPrefunded)
 	if req.PrefundedSellBase == "" {
 		if baseFeeOnRoute {
 			exclusions = append(exclusions, ExclPrefundedBaseRequired)
@@ -610,22 +626,7 @@ func execute(req Request) (Result, error) {
 		if err != nil {
 			return res, err
 		}
-		required := new(apd.Decimal).Set(q)
-		if r.SellFee.Settlement == SettlementBase && r.SellFee.RateFraction != "" {
-			sellRate, err := parseWire(r.SellFee.RateFraction, "sell fee rate")
-			if err != nil {
-				return res, err
-			}
-			sellBaseFee, err := mul(sellRate, q)
-			if err != nil {
-				return res, err
-			}
-			required, err = add(required, sellBaseFee)
-			if err != nil {
-				return res, err
-			}
-		}
-		if cmp(required, bal) > 0 {
+		if cmp(requiredPrefunded, bal) > 0 {
 			exclusions = append(exclusions, ExclInsufficientPrefundedBase)
 		}
 	}

@@ -31,7 +31,8 @@ fi
 echo "PASS browser dependencies"
 
 echo "== start synthetic stand =="
-go run ./cmd/slice-stand \
+go build -o "$out/slice-stand" ./cmd/slice-stand
+"$out/slice-stand" \
   --case testdata/slice/golden-slice \
   --static frontend/dist \
   --addr "127.0.0.1:$port" \

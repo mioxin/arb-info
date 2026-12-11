@@ -37,16 +37,16 @@ type Frame struct {
 	Topic string    `json:"topic"`
 	Type  string    `json:"type"`
 	TS    int64     `json:"ts"`
+	CTS   int64     `json:"cts"`
 	Data  FrameData `json:"data"`
 }
 
-// FrameData carries the instrument symbol, sequence counters, creation
-// time and both sides as [price, size] string pairs.
+// FrameData carries the instrument symbol, sequence counters and both sides
+// as [price, size] string pairs.
 type FrameData struct {
 	Symbol string     `json:"s"`
 	U      uint64     `json:"u"`
 	Seq    uint64     `json:"seq"`
-	CTS    int64      `json:"cts"`
 	B      [][]string `json:"b"`
 	A      [][]string `json:"a"`
 }
@@ -67,6 +67,7 @@ type eventWire struct {
 	Topic        *string    `json:"topic"`
 	Type         *string    `json:"type"`
 	TS           *int64     `json:"ts"`
+	CTS          *int64     `json:"cts"`
 	Data         *FrameData `json:"data"`
 	ReceivedAtMS *int64     `json:"receivedAtMs"`
 	Reason       *string    `json:"reason"`
@@ -129,7 +130,7 @@ func resolve(w eventWire, n int) (Event, error) {
 		}
 		return Event{}, fmt.Errorf("bybit: event %d: unknown kind %q", n, *w.Kind)
 	}
-	if w.Topic == nil || w.Type == nil || w.TS == nil || w.Data == nil {
+	if w.Topic == nil || w.Type == nil || w.TS == nil || w.CTS == nil || w.Data == nil {
 		return Event{}, fmt.Errorf("bybit: event %d: frame requires topic, type, ts and data", n)
 	}
 	switch *w.Type {
@@ -139,7 +140,7 @@ func resolve(w eventWire, n int) (Event, error) {
 	}
 	return Event{
 		Kind:         *w.Type,
-		Frame:        Frame{Topic: *w.Topic, Type: *w.Type, TS: *w.TS, Data: *w.Data},
+		Frame:        Frame{Topic: *w.Topic, Type: *w.Type, TS: *w.TS, CTS: *w.CTS, Data: *w.Data},
 		ReceivedAtMS: *w.ReceivedAtMS,
 	}, nil
 }
@@ -155,6 +156,9 @@ func (b *Book) Apply(ev Event) error {
 		return b.Interrupt(ev.Reason, ev.ReceivedAtMS)
 	case KindEpoch:
 		return b.NewEpoch(ev.Epoch, ev.ReceivedAtMS)
+	}
+	if ev.Epoch != "" && ev.Epoch != b.cfg.Epoch {
+		return fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.cfg.Epoch)
 	}
 	return fmt.Errorf("bybit: unknown event kind %q", ev.Kind)
 }
