@@ -272,6 +272,26 @@ func TestPreRestartDeltaCannotRollBackRestartedBook(t *testing.T) {
 	}
 }
 
+func TestSnapshotSourceTimeCannotRollBackWithNewerSequence(t *testing.T) {
+	b := New(testConfig())
+	first := snapFrame([][]string{{"99", "1"}}, [][]string{{"100", "1"}}, 1100)
+	first.Data.U, first.Data.Seq = 1, 4
+	if err := b.ApplySnapshot(first, 1110); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	older := first
+	older.CTS, older.TS = 1060, 1061
+	older.Data.U, older.Data.Seq = 2, 5
+	older.Data.B = [][]string{{"101", "1"}}
+	if err := b.ApplySnapshot(older, 1120); err != nil {
+		t.Fatalf("older snapshot: %v", err)
+	}
+	st := b.State()
+	if st.Bids[0].Price != "99" || st.BookVersion != 1 || *st.SourceTimeMS != 1100 {
+		t.Fatalf("source-time rollback was accepted: %+v", st)
+	}
+}
+
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame(
