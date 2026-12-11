@@ -130,6 +130,31 @@ func TestDelayedDuplicateSnapshotDoesNotRollBackReplacement(t *testing.T) {
 	}
 }
 
+func TestCaptureLossRejectsOldSnapshotUntilFreshSourceTime(t *testing.T) {
+	b := New(testConfig())
+	old := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1020)
+	if err := b.ApplySnapshot(old, 1030); err != nil {
+		t.Fatalf("old snapshot: %v", err)
+	}
+	if err := b.Interrupt("capture_loss", 1050); err != nil {
+		t.Fatalf("interrupt: %v", err)
+	}
+	if err := b.ApplySnapshot(old, 1060); err != nil {
+		t.Fatalf("replayed old snapshot: %v", err)
+	}
+	if b.State().Quality != book.QualityInvalid {
+		t.Fatal("old snapshot after capture loss must not recover the book")
+	}
+	fresh := old
+	fresh.CTS, fresh.TS = 1100, 1101
+	if err := b.ApplySnapshot(fresh, 1110); err != nil {
+		t.Fatalf("fresh snapshot: %v", err)
+	}
+	if b.State().Quality != book.QualityReady {
+		t.Fatal("fresh snapshot must recover the book")
+	}
+}
+
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame(

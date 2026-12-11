@@ -54,6 +54,7 @@ type Book struct {
 	lastSnapshot    Frame
 	hasSnapshot     bool
 	snapshotHistory []Frame
+	invalidatedAtMS int64
 	requireEpoch    bool
 	retiredEpochs   map[string]struct{}
 	bids            map[string]book.Level
@@ -105,10 +106,14 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 			}
 		}
 	}
+	if b.invalidCause != "" && f.CTS <= b.invalidatedAtMS {
+		return nil
+	}
 	b.bids, b.asks = bids, asks
 	b.applySeq(f, receivedAtMS)
 	b.snapshotted = true
 	b.invalidCause = ""
+	b.invalidatedAtMS = 0
 	b.lastSnapshot = f
 	b.hasSnapshot = true
 	b.snapshotHistory = append(b.snapshotHistory, f)
@@ -151,6 +156,7 @@ func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
 	}
 	b.invalidCause = cause
 	b.lastReceivedMS = receivedAtMS
+	b.invalidatedAtMS = receivedAtMS
 	b.bookVersion++
 	return nil
 }
