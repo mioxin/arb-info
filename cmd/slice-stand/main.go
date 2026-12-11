@@ -35,12 +35,14 @@ type replayEvent struct {
 }
 
 type runtimeState struct {
-	mu        sync.RWMutex
-	phase     string
-	clock     int64
-	cursor    int64
-	startCh   chan struct{}
-	startOnce sync.Once
+	mu           sync.RWMutex
+	phase        string
+	clock        int64
+	cursor       int64
+	startCh      chan struct{}
+	startOnce    sync.Once
+	verifierCh   chan struct{}
+	verifierOnce sync.Once
 }
 
 func (s *runtimeState) snapshot() map[string]any {
@@ -95,7 +97,11 @@ func main() {
 		log.Fatal("sweep-ms and horizon-ms must be positive; pace must be non-negative")
 	}
 
-	state := &runtimeState{phase: "waiting", startCh: make(chan struct{})}
+	state := &runtimeState{
+		phase:      "waiting",
+		startCh:    make(chan struct{}),
+		verifierCh: make(chan struct{}),
+	}
 	store := api.NewStore("slice-view-1")
 	cfg.Engine.Clock = func() int64 {
 		state.mu.RLock()
@@ -121,6 +127,10 @@ func main() {
 	mux.HandleFunc("POST /v1/start", func(w http.ResponseWriter, r *http.Request) {
 		state.startOnce.Do(func() { close(state.startCh) })
 		writeJSON(w, map[string]bool{"started": true})
+	})
+	mux.HandleFunc("POST /v1/verifier-ready", func(w http.ResponseWriter, r *http.Request) {
+		state.verifierOnce.Do(func() { close(state.verifierCh) })
+		writeJSON(w, map[string]bool{"ready": true})
 	})
 	mux.Handle("/", staticHandler(*staticDir, *pace))
 
@@ -176,6 +186,7 @@ func mergeEvents(binanceEvents []book.Event, bybitEvents []bybit.Event) []replay
 func replay(state *runtimeState, store *api.Store, eng *engine.Engine, cfg config, events []replayEvent, delay time.Duration, sweepMS, horizonMS int64, pace float64, waitStart bool) {
 	if waitStart {
 		<-state.startCh
+		<-state.verifierCh
 	}
 	time.Sleep(delay)
 	state.setPhase("running")

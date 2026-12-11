@@ -43,20 +43,21 @@ type Config struct {
 // are dropped: Bybit deltas are absolute, so a valid base requires a fresh
 // snapshot, and the catalog forbids assuming cross-sequence contiguity.
 type Book struct {
-	cfg            Config
-	snapshotted    bool
-	invalidCause   string
-	lastU          uint64
-	lastSeq        uint64
-	bookVersion    int64
-	lastEventMS    int64
-	lastReceivedMS int64
-	lastSnapshot   Frame
-	hasSnapshot    bool
-	requireEpoch   bool
-	retiredEpochs  map[string]struct{}
-	bids           map[string]book.Level
-	asks           map[string]book.Level
+	cfg             Config
+	snapshotted     bool
+	invalidCause    string
+	lastU           uint64
+	lastSeq         uint64
+	bookVersion     int64
+	lastEventMS     int64
+	lastReceivedMS  int64
+	lastSnapshot    Frame
+	hasSnapshot     bool
+	snapshotHistory []Frame
+	requireEpoch    bool
+	retiredEpochs   map[string]struct{}
+	bids            map[string]book.Level
+	asks            map[string]book.Level
 }
 
 // New returns a Book in the syncing state, awaiting its first snapshot.
@@ -97,8 +98,12 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 	if err := validateSideMap(asks, "asks", true); err != nil {
 		return err
 	}
-	if b.snapshotted && b.invalidCause == "" && b.hasSnapshot && reflect.DeepEqual(b.lastSnapshot, f) {
-		return nil
+	if b.snapshotted && b.invalidCause == "" {
+		for _, prior := range b.snapshotHistory {
+			if reflect.DeepEqual(prior, f) {
+				return nil
+			}
+		}
 	}
 	b.bids, b.asks = bids, asks
 	b.applySeq(f, receivedAtMS)
@@ -106,6 +111,7 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 	b.invalidCause = ""
 	b.lastSnapshot = f
 	b.hasSnapshot = true
+	b.snapshotHistory = append(b.snapshotHistory, f)
 	b.bookVersion++
 	return nil
 }
@@ -145,6 +151,7 @@ func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
 	}
 	b.invalidCause = cause
 	b.lastReceivedMS = receivedAtMS
+	b.snapshotHistory = nil
 	b.bookVersion++
 	return nil
 }
@@ -172,6 +179,7 @@ func (b *Book) NewEpoch(epoch string, receivedAtMS int64) error {
 	b.lastReceivedMS = receivedAtMS
 	b.lastU, b.lastSeq, b.lastEventMS = 0, 0, 0
 	b.hasSnapshot = false
+	b.snapshotHistory = nil
 	b.bids, b.asks = map[string]book.Level{}, map[string]book.Level{}
 	b.bookVersion++
 	return nil

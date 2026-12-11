@@ -80,6 +80,7 @@ func main() {
 		fatal("dial websocket", err)
 	}
 	defer conn.CloseNow()
+	markVerifierReady(addr)
 
 	frames := make(chan frame, 64)
 	errs := make(chan error, 1)
@@ -117,6 +118,12 @@ func main() {
 				fatal("decode state", err)
 			}
 			snapshot := getSignals(addr)
+			if snapshot.Cursor < lastRESTCursor {
+				fatalf("REST cursor moved backward from %d to %d", lastRESTCursor, snapshot.Cursor)
+			}
+			if snapshot.Cursor < lastRESTCursor {
+				fatalf("REST cursor moved backward from %d to %d", lastRESTCursor, snapshot.Cursor)
+			}
 			if snapshot.Cursor != lastRESTCursor {
 				assertRESTSnapshot(snapshot, expected)
 				restByCursor[snapshot.Cursor] = snapshot
@@ -138,7 +145,7 @@ func main() {
 			fatal("read final stream changes", ctx.Err())
 		}
 	}
-	quiet := time.NewTimer(250 * time.Millisecond)
+	quiet := time.NewTimer(2 * time.Second)
 	defer quiet.Stop()
 	for {
 		select {
@@ -184,6 +191,17 @@ drained:
 	}
 	fmt.Printf("slice verify: snapshot=%d changes=%d rest_observations=%d final_cursor=%d active_signals=%d\n",
 		expected.OpeningCursor, len(changes), len(restByCursor), finalSnapshot.Cursor, len(finalSnapshot.Signals))
+}
+
+func markVerifierReady(addr string) {
+	response, err := http.Post(addr+"/v1/verifier-ready", "application/json", nil)
+	if err != nil {
+		fatal("mark verifier ready", err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		fatalf("mark verifier ready: status %d", response.StatusCode)
+	}
 }
 
 func getSignals(addr string) restSnapshot {

@@ -111,6 +111,25 @@ func TestDuplicateSnapshotDoesNotAdvanceBookVersion(t *testing.T) {
 	}
 }
 
+func TestDelayedDuplicateSnapshotDoesNotRollBackReplacement(t *testing.T) {
+	b := New(testConfig())
+	first := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
+	replacement := snapFrame([][]string{{"102", "1"}}, [][]string{{"99", "1"}}, 1100)
+	if err := b.ApplySnapshot(first, 1010); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	if err := b.ApplySnapshot(replacement, 1110); err != nil {
+		t.Fatalf("replacement snapshot: %v", err)
+	}
+	if err := b.ApplySnapshot(first, 1120); err != nil {
+		t.Fatalf("delayed duplicate snapshot: %v", err)
+	}
+	st := b.State()
+	if st.BookVersion != 2 || st.Bids[0].Price != "102" || *st.SourceTimeMS != 1100 {
+		t.Fatalf("delayed duplicate rolled back state: %+v", st)
+	}
+}
+
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame(
