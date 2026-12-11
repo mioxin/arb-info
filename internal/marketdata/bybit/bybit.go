@@ -99,6 +99,9 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 	if err := validateSideMap(asks, "asks", true); err != nil {
 		return err
 	}
+	if b.snapshotted && b.invalidCause == "" && f.CTS <= b.lastEventMS {
+		return nil
+	}
 	if b.snapshotted && b.invalidCause == "" {
 		for _, prior := range b.snapshotHistory {
 			if reflect.DeepEqual(prior, f) {
@@ -107,6 +110,7 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 		}
 	}
 	if b.invalidCause != "" && f.CTS <= b.invalidatedAtMS {
+		b.snapshotHistory = append(b.snapshotHistory, f)
 		return nil
 	}
 	b.bids, b.asks = bids, asks
@@ -181,6 +185,7 @@ func (b *Book) NewEpoch(epoch string, receivedAtMS int64) error {
 	b.requireEpoch = true
 	b.snapshotted = false
 	b.invalidCause = book.ReasonSyncing
+	b.invalidatedAtMS = 0
 	b.lastReceivedMS = receivedAtMS
 	b.lastU, b.lastSeq, b.lastEventMS = 0, 0, 0
 	b.hasSnapshot = false

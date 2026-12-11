@@ -153,6 +153,33 @@ func TestCaptureLossRejectsOldSnapshotUntilFreshSourceTime(t *testing.T) {
 	if b.State().Quality != book.QualityReady {
 		t.Fatal("fresh snapshot must recover the book")
 	}
+	if err := b.ApplySnapshot(old, 1120); err != nil {
+		t.Fatalf("late replayed snapshot: %v", err)
+	}
+	st := b.State()
+	if st.BookVersion != 3 || st.SourceTimeMS == nil || *st.SourceTimeMS != 1100 {
+		t.Fatalf("late replayed snapshot must not roll back recovered state: cts=%d last=%d state=%+v history=%+v", old.CTS, b.lastEventMS, st, b.snapshotHistory)
+	}
+}
+
+func TestNewEpochClearsPriorInvalidationThreshold(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
+		t.Fatalf("initial snapshot: %v", err)
+	}
+	if err := b.Interrupt("capture_loss", 1050); err != nil {
+		t.Fatalf("interrupt: %v", err)
+	}
+	if err := b.NewEpoch("bybit-book-2", 1055); err != nil {
+		t.Fatalf("epoch: %v", err)
+	}
+	fresh := snapFrame([][]string{{"101", "2"}}, [][]string{{"100", "2"}}, 1045)
+	if err := b.ApplySnapshot(fresh, 1060); err != nil {
+		t.Fatalf("new epoch snapshot: %v", err)
+	}
+	if b.State().Quality != book.QualityReady {
+		t.Fatal("new epoch snapshot must not inherit old invalidation threshold")
+	}
 }
 
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
