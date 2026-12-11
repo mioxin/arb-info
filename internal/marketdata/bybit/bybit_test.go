@@ -200,6 +200,26 @@ func TestSnapshotWithNewSequenceAtSameSourceTimeIsAccepted(t *testing.T) {
 	}
 }
 
+func TestSnapshotWithSequenceRollbackIsIgnored(t *testing.T) {
+	b := New(testConfig())
+	first := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1030)
+	first.Data.U, first.Data.Seq = 2, 2
+	if err := b.ApplySnapshot(first, 1040); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	rollback := first
+	rollback.CTS, rollback.TS = 1040, 1041
+	rollback.Data.U, rollback.Data.Seq = 3, 1
+	rollback.Data.B = [][]string{{"99", "1"}}
+	if err := b.ApplySnapshot(rollback, 1045); err != nil {
+		t.Fatalf("rollback snapshot: %v", err)
+	}
+	st := b.State()
+	if st.Bids[0].Price != "101" || st.BookVersion != 1 {
+		t.Fatalf("sequence rollback was accepted: %+v", st)
+	}
+}
+
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame(

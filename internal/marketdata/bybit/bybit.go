@@ -101,7 +101,9 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 	}
 	if b.snapshotted && b.invalidCause == "" &&
 		(f.CTS < b.lastEventMS ||
-			(f.CTS == b.lastEventMS && f.Data.U <= b.lastU && f.Data.Seq <= b.lastSeq)) {
+			f.Data.U < b.lastU ||
+			f.Data.Seq < b.lastSeq ||
+			(f.CTS == b.lastEventMS && f.Data.U == b.lastU && f.Data.Seq == b.lastSeq)) {
 		return nil
 	}
 	if b.snapshotted && b.invalidCause == "" {
