@@ -99,6 +99,10 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 	if err := validateSideMap(asks, "asks", true); err != nil {
 		return err
 	}
+	if b.invalidatedAtMS > 0 && f.CTS < b.invalidatedAtMS {
+		b.snapshotHistory = append(b.snapshotHistory, f)
+		return nil
+	}
 	if b.snapshotted && b.invalidCause == "" &&
 		(f.Data.Seq < b.lastSeq ||
 			(f.Data.Seq == b.lastSeq &&
@@ -122,7 +126,6 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 	b.applySeq(f, receivedAtMS)
 	b.snapshotted = true
 	b.invalidCause = ""
-	b.invalidatedAtMS = 0
 	b.lastSnapshot = f
 	b.hasSnapshot = true
 	b.snapshotHistory = append(b.snapshotHistory, f)

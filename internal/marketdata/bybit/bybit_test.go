@@ -153,6 +153,15 @@ func TestCaptureLossRejectsOldSnapshotUntilFreshSourceTime(t *testing.T) {
 	if b.State().Quality != book.QualityReady {
 		t.Fatal("fresh snapshot must recover the book")
 	}
+	late := fresh
+	late.CTS, late.TS = 1045, 1046
+	late.Data.U, late.Data.Seq = 5, 5
+	if err := b.ApplySnapshot(late, 1115); err != nil {
+		t.Fatalf("late pre-interrupt snapshot: %v", err)
+	}
+	if b.State().SourceTimeMS == nil || *b.State().SourceTimeMS != 1100 {
+		t.Fatal("late pre-interrupt snapshot must not replace recovered source time")
+	}
 	if err := b.ApplySnapshot(old, 1120); err != nil {
 		t.Fatalf("late replayed snapshot: %v", err)
 	}
