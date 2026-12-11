@@ -347,6 +347,18 @@ func validateSignalPayload(raw json.RawMessage) {
 		if err := json.Unmarshal(leg["levels"], &levels); err != nil || len(levels) == 0 {
 			fatalf("signal payload %s leg must contain levels", field)
 		}
+		for i, levelRaw := range levels {
+			var level map[string]json.RawMessage
+			if err := json.Unmarshal(levelRaw, &level); err != nil {
+				fatalf("signal payload %s level %d is not an object: %v", field, i, err)
+			}
+			for _, required := range []string{"price", "quantity"} {
+				value, ok := level[required]
+				if !ok || string(value) == "null" {
+					fatalf("signal payload %s level %d is missing required field %q", field, i, required)
+				}
+			}
+		}
 		var fee map[string]json.RawMessage
 		if err := json.Unmarshal(leg["fee"], &fee); err != nil {
 			fatalf("signal payload %s fee is not an object: %v", field, err)
@@ -366,6 +378,16 @@ func validateSignalPayload(raw json.RawMessage) {
 		value, ok := prefunded[required]
 		if !ok || string(value) == "null" {
 			fatalf("signal payload prefunded is missing required field %q", required)
+		}
+		var money map[string]json.RawMessage
+		if err := json.Unmarshal(value, &money); err != nil {
+			fatalf("signal payload prefunded %s is not an object: %v", required, err)
+		}
+		for _, moneyField := range []string{"asset_id", "amount"} {
+			fieldValue, fieldOK := money[moneyField]
+			if !fieldOK || string(fieldValue) == "null" {
+				fatalf("signal payload prefunded %s is missing required field %q", required, moneyField)
+			}
 		}
 	}
 }
