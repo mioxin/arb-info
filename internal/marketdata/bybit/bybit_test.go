@@ -506,6 +506,20 @@ func TestMalformedDelayedDeltaCannotMoveRecoveryCutoffBackward(t *testing.T) {
 	}
 }
 
+func TestRejectedDeltaWithInvalidTimestampInvalidatesReadyBook(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	delta := deltaFrame([][]string{{"102", "2"}}, nil, 1050)
+	if err := b.ApplyDelta(delta, -1); err == nil {
+		t.Fatal("delta with invalid capture timestamp must be rejected")
+	}
+	if ready, reason := b.Readiness(1010); ready || reason != book.ReasonInvalidBook {
+		t.Fatalf("invalid timestamp must invalidate ready book: ready=%v reason=%q", ready, reason)
+	}
+}
+
 func TestNewEpochRetiresOldState(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {

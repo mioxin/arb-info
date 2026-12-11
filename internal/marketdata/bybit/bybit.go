@@ -189,6 +189,11 @@ func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
 }
 
 func (b *Book) invalidate(cause string, receivedAtMS int64) {
+	if receivedAtMS < 0 || receivedAtMS > maxCounter {
+		b.invalidCause = book.ReasonInvalidBook
+		b.bookVersion++
+		return
+	}
 	if b.invalidatedAtMS > receivedAtMS {
 		if receivedAtMS > b.lastReceivedMS {
 			b.lastReceivedMS = receivedAtMS

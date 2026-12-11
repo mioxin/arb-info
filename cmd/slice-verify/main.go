@@ -343,6 +343,22 @@ func validateSignalPayload(raw json.RawMessage) {
 				fatalf("signal payload %s leg is missing required field %q", field, required)
 			}
 		}
+		for _, required := range []string{
+			"venue", "instrument", "base_asset_id", "quote_asset_id", "book_epoch",
+			"quality", "price_tick", "quantity_step", "min_quantity", "min_notional",
+			"filled_base", "gross_quote",
+		} {
+			var text string
+			if err := json.Unmarshal(leg[required], &text); err != nil || text == "" {
+				fatalf("signal payload %s leg field %q must be a nonempty string", field, required)
+			}
+		}
+		for _, required := range []string{"book_version", "source_time_ms", "received_at_ms"} {
+			var number int64
+			if err := json.Unmarshal(leg[required], &number); err != nil || number < 0 {
+				fatalf("signal payload %s leg field %q must be a nonnegative integer", field, required)
+			}
+		}
 		var levels []json.RawMessage
 		if err := json.Unmarshal(leg["levels"], &levels); err != nil || len(levels) == 0 {
 			fatalf("signal payload %s leg must contain levels", field)
@@ -371,6 +387,10 @@ func validateSignalPayload(raw json.RawMessage) {
 			value, ok := fee[required]
 			if !ok || string(value) == "null" {
 				fatalf("signal payload %s fee is missing required field %q", field, required)
+			}
+			var text string
+			if err := json.Unmarshal(value, &text); err != nil || text == "" {
+				fatalf("signal payload %s fee field %q must be a nonempty string", field, required)
 			}
 		}
 	}
