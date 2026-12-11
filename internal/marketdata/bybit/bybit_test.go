@@ -220,6 +220,25 @@ func TestSnapshotWithSequenceRollbackIsIgnored(t *testing.T) {
 	}
 }
 
+func TestRestartSnapshotMayResetUWhenSeqAdvances(t *testing.T) {
+	b := New(testConfig())
+	first := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1040)
+	first.Data.U, first.Data.Seq = 3, 3
+	if err := b.ApplySnapshot(first, 1050); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	restart := first
+	restart.CTS, restart.TS = 1100, 1101
+	restart.Data.U, restart.Data.Seq = 1, 4
+	restart.Data.B = [][]string{{"99", "1"}}
+	if err := b.ApplySnapshot(restart, 1110); err != nil {
+		t.Fatalf("restart snapshot: %v", err)
+	}
+	if st := b.State(); st.Bids[0].Price != "99" || st.BookVersion != 2 {
+		t.Fatalf("restart snapshot was rejected: %+v", st)
+	}
+}
+
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame(
