@@ -182,6 +182,24 @@ func TestNewEpochClearsPriorInvalidationThreshold(t *testing.T) {
 	}
 }
 
+func TestSnapshotWithNewSequenceAtSameSourceTimeIsAccepted(t *testing.T) {
+	b := New(testConfig())
+	first := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1030)
+	if err := b.ApplySnapshot(first, 1040); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	next := first
+	next.Data.U, next.Data.Seq = 3, 3
+	next.Data.B = [][]string{{"99", "1"}}
+	if err := b.ApplySnapshot(next, 1045); err != nil {
+		t.Fatalf("same-time newer snapshot: %v", err)
+	}
+	st := b.State()
+	if st.Bids[0].Price != "99" || st.BookVersion != 2 {
+		t.Fatalf("same-time newer snapshot was dropped: %+v", st)
+	}
+}
+
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame(

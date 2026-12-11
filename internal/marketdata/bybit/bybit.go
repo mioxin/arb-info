@@ -99,7 +99,9 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 	if err := validateSideMap(asks, "asks", true); err != nil {
 		return err
 	}
-	if b.snapshotted && b.invalidCause == "" && f.CTS <= b.lastEventMS {
+	if b.snapshotted && b.invalidCause == "" &&
+		(f.CTS < b.lastEventMS ||
+			(f.CTS == b.lastEventMS && f.Data.U <= b.lastU && f.Data.Seq <= b.lastSeq)) {
 		return nil
 	}
 	if b.snapshotted && b.invalidCause == "" {
