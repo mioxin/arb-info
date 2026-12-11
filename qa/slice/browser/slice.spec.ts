@@ -19,9 +19,17 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     const hangingClock = new Promise<void>((resolve) => { releaseClock = resolve; });
     await page.route("**/v1/clock", async (route) => {
       await hangingClock;
-      await route.abort();
+      try {
+        await route.abort();
+      } catch {
+        // The request may already have been handled when the route is replaced.
+      }
     });
     await Promise.all([page.goto("/"), mobile.goto("/")]);
+    await page.evaluate(async () => {
+      const response = await fetch("/v1/start", { method: "POST" });
+      if (!response.ok) throw new Error(`start status ${response.status}`);
+    });
 
     const desktopCard = page.locator('[data-testid^="signal-"]');
     const mobileCard = mobile.locator('[data-testid^="signal-"]');
@@ -60,6 +68,13 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     const newMobileEpisodeCard = mobile.locator('[data-testid="signal-binance-buy-bybit-sell-1100-2"]');
     await expect(newEpisodeCard).toBeVisible({ timeout: 45000 });
     await expect(newMobileEpisodeCard).toBeVisible({ timeout: 45000 });
+    releaseClock();
+    await page.unroute("**/v1/clock");
+    await page.route("**/v1/clock", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ now_ms: 1100 })
+    }));
     await mobile.screenshot({
       path: testInfo.outputPath("signal-mobile.png"),
       fullPage: true
@@ -78,7 +93,6 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     ]);
     await expect(page.getByTestId("empty-state")).toBeVisible();
     await expect(mobile.getByTestId("empty-state")).toBeVisible();
-    releaseClock();
   } finally {
     await mobile.close();
   }

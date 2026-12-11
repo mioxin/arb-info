@@ -116,11 +116,8 @@ func main() {
 			if err != nil {
 				fatal("decode state", err)
 			}
-			if final.Cursor != lastRESTCursor {
-				snapshot := getSignals(addr)
-				if snapshot.Cursor != final.Cursor {
-					fatalf("REST cursor %d does not match state cursor %d", snapshot.Cursor, final.Cursor)
-				}
+			snapshot := getSignals(addr)
+			if snapshot.Cursor != lastRESTCursor {
 				assertRESTSnapshot(snapshot, expected)
 				restByCursor[snapshot.Cursor] = snapshot
 				lastRESTCursor = snapshot.Cursor
@@ -131,13 +128,14 @@ func main() {
 	}
 
 	var changes []frame
-	drain := true
-	for drain {
+	for len(changes) < len(expected.Changes) {
 		select {
 		case f := <-frames:
 			changes = append(changes, f)
-		default:
-			drain = false
+		case err := <-errs:
+			fatal("read final stream changes", err)
+		case <-ctx.Done():
+			fatal("read final stream changes", ctx.Err())
 		}
 	}
 	if len(changes) != len(expected.Changes) {

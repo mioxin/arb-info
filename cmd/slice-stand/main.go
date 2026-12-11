@@ -35,10 +35,12 @@ type replayEvent struct {
 }
 
 type runtimeState struct {
-	mu     sync.RWMutex
-	phase  string
-	clock  int64
-	cursor int64
+	mu        sync.RWMutex
+	phase     string
+	clock     int64
+	cursor    int64
+	startCh   chan struct{}
+	startOnce sync.Once
 }
 
 func (s *runtimeState) snapshot() map[string]any {
@@ -73,6 +75,7 @@ func main() {
 	sweepMS := flag.Int64("sweep-ms", 25, "virtual sweep interval in milliseconds")
 	horizonMS := flag.Int64("horizon-ms", 1200, "virtual tail duration after the last event")
 	pace := flag.Float64("pace", 0, "wall-clock milliseconds per virtual millisecond; zero means no pacing")
+	waitStart := flag.Bool("wait-start", false, "wait for POST /v1/start before replay")
 	flag.Parse()
 
 	cfg, err := loadConfig(filepath.Join(*caseDir, "config.json"))
@@ -92,7 +95,7 @@ func main() {
 		log.Fatal("sweep-ms and horizon-ms must be positive; pace must be non-negative")
 	}
 
-	state := &runtimeState{phase: "waiting"}
+	state := &runtimeState{phase: "waiting", startCh: make(chan struct{})}
 	store := api.NewStore("slice-view-1")
 	cfg.Engine.Clock = func() int64 {
 		state.mu.RLock()
@@ -115,6 +118,10 @@ func main() {
 		state.mu.RUnlock()
 		writeJSON(w, map[string]int64{"now_ms": now})
 	})
+	mux.HandleFunc("POST /v1/start", func(w http.ResponseWriter, r *http.Request) {
+		state.startOnce.Do(func() { close(state.startCh) })
+		writeJSON(w, map[string]bool{"started": true})
+	})
 	mux.Handle("/", staticHandler(*staticDir, *pace))
 
 	listener, err := net.Listen("tcp", *addr)
@@ -128,7 +135,7 @@ func main() {
 		}
 	}()
 	log.Printf("slice-stand listening on http://%s", *addr)
-	go replay(state, store, eng, cfg, events, *delay, *sweepMS, *horizonMS, *pace)
+	go replay(state, store, eng, cfg, events, *delay, *sweepMS, *horizonMS, *pace, *waitStart)
 	select {}
 }
 
@@ -166,10 +173,14 @@ func mergeEvents(binanceEvents []book.Event, bybitEvents []bybit.Event) []replay
 	return out
 }
 
-func replay(state *runtimeState, store *api.Store, eng *engine.Engine, cfg config, events []replayEvent, delay time.Duration, sweepMS, horizonMS int64, pace float64) {
+func replay(state *runtimeState, store *api.Store, eng *engine.Engine, cfg config, events []replayEvent, delay time.Duration, sweepMS, horizonMS int64, pace float64, waitStart bool) {
+	if waitStart {
+		<-state.startCh
+	}
 	time.Sleep(delay)
 	state.setPhase("running")
 	var last int64
+	lastBookVersions := map[string]int64{"binance": -1, "bybit": -1}
 	binanceBook := book.New(cfg.Binance)
 	bybitBook := bybit.New(cfg.Bybit)
 	for _, ev := range events {
@@ -204,6 +215,9 @@ func replay(state *runtimeState, store *api.Store, eng *engine.Engine, cfg confi
 			log.Printf("replay %s at %d: %v", ev.Venue, ev.At, err)
 			continue
 		}
+		if !changedBookVersion(lastBookVersions, ev.Venue, st.BookVersion) {
+			continue
+		}
 		if mutations, err := eng.Apply(st); err != nil {
 			log.Printf("engine at %d: %v", ev.At, err)
 		} else {
@@ -221,6 +235,15 @@ func replay(state *runtimeState, store *api.Store, eng *engine.Engine, cfg confi
 	state.setClock(end)
 	applyMutations(state, store, eng.Sweep(end))
 	state.setPhase("done")
+}
+
+func changedBookVersion(last map[string]int64, venue string, version int64) bool {
+	previous, ok := last[venue]
+	if ok && previous == version {
+		return false
+	}
+	last[venue] = version
+	return true
 }
 
 func applyMutations(state *runtimeState, store *api.Store, mutations []engine.Mutation) {

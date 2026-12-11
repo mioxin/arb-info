@@ -72,8 +72,10 @@ function Workspace() {
   const clockRequest = useRef<AbortController | null>(null);
   const clockGeneration = useRef(0);
   const signalList = useMemo(() => Object.values(signals), [signals]);
+  const effectiveClock = () => clock.current.serverNow +
+    (performance.now() - clock.current.observedAt) / clock.current.wallMSPerVirtualMS;
   const anchorClock = (value: number) => {
-    if (value < clock.current.serverNow) return;
+    if (value <= effectiveClock()) return;
     clock.current = {
       ...clock.current,
       serverNow: value,

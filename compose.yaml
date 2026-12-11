@@ -51,7 +51,11 @@ services:
       - nats-data:/data
     healthcheck:
       <<: *probe
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- 'http://127.0.0.1:8222/healthz?js-enabled-only=true' | grep -q '\"status\":\"ok\"' && wget -qO- 'http://127.0.0.1:8222/jsz' | grep -q '\"config\"'"
+        ]
 
   victoriametrics:
     image: victoriametrics/victoria-metrics:v1.157.0
