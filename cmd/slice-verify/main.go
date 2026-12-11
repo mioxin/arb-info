@@ -85,6 +85,18 @@ type restSignalView struct {
 	Sell *struct {
 		BookEpoch string `json:"book_epoch"`
 	} `json:"sell"`
+	raw json.RawMessage
+}
+
+func (s *restSignalView) UnmarshalJSON(raw []byte) error {
+	type signalAlias restSignalView
+	var decoded signalAlias
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	*s = restSignalView(decoded)
+	s.raw = append(s.raw[:0], raw...)
+	return nil
 }
 
 type expectation struct {
@@ -297,6 +309,67 @@ func assertRESTEnvelope(snapshot restSnapshot, streamEpoch string) {
 	}
 }
 
+func validateSignalPayload(raw json.RawMessage) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		fatal("decode signal payload", err)
+	}
+	for _, field := range []string{
+		"episode_id", "revision", "status", "mode", "strategy", "model_version",
+		"preset_version", "catalog_version", "first_seen_ms", "last_seen_ms",
+		"calculated_at_ms", "expires_at_ms", "max_age_ms", "max_leg_difference_ms",
+		"requested_quote", "fill", "buy", "sell", "prefunded",
+		"execution_buffer_quote", "rebalancing_quote", "net_profit_quote",
+		"return_denominator_quote", "return_on_purchase_cost_pct", "assumptions",
+	} {
+		value, ok := object[field]
+		if !ok || string(value) == "null" {
+			fatalf("signal payload is missing required field %q", field)
+		}
+	}
+	for _, field := range []string{"buy", "sell"} {
+		var leg map[string]json.RawMessage
+		if err := json.Unmarshal(object[field], &leg); err != nil {
+			fatalf("signal payload %s leg is not an object: %v", field, err)
+		}
+		for _, required := range []string{
+			"venue", "instrument", "base_asset_id", "quote_asset_id", "book_epoch",
+			"book_version", "source_time_ms", "received_at_ms", "quality", "price_tick",
+			"quantity_step", "min_quantity", "min_notional", "levels", "filled_base",
+			"gross_quote", "fee",
+		} {
+			value, ok := leg[required]
+			if !ok || string(value) == "null" {
+				fatalf("signal payload %s leg is missing required field %q", field, required)
+			}
+		}
+		var levels []json.RawMessage
+		if err := json.Unmarshal(leg["levels"], &levels); err != nil || len(levels) == 0 {
+			fatalf("signal payload %s leg must contain levels", field)
+		}
+		var fee map[string]json.RawMessage
+		if err := json.Unmarshal(leg["fee"], &fee); err != nil {
+			fatalf("signal payload %s fee is not an object: %v", field, err)
+		}
+		for _, required := range []string{"asset_id", "amount", "rate_fraction", "quote_rate"} {
+			value, ok := fee[required]
+			if !ok || string(value) == "null" {
+				fatalf("signal payload %s fee is missing required field %q", field, required)
+			}
+		}
+	}
+	var prefunded map[string]json.RawMessage
+	if err := json.Unmarshal(object["prefunded"], &prefunded); err != nil {
+		fatalf("signal payload prefunded is not an object: %v", err)
+	}
+	for _, required := range []string{"buy_quote", "sell_base"} {
+		value, ok := prefunded[required]
+		if !ok || string(value) == "null" {
+			fatalf("signal payload prefunded is missing required field %q", required)
+		}
+	}
+}
+
 func assertRESTSnapshot(snapshot restSnapshot, expected expectation) {
 	if snapshot.Cursor == 0 || snapshot.Cursor == 3 || snapshot.Cursor == 5 {
 		if len(snapshot.Signals) != 0 {
@@ -312,6 +385,7 @@ func assertRESTSnapshot(snapshot restSnapshot, expected expectation) {
 	}
 	want := expected.Changes[snapshot.Cursor-1]
 	got := snapshot.Signals[0]
+	validateSignalPayload(got.raw)
 	if got.Buy == nil || got.Sell == nil || got.Buy.BookEpoch == "" || got.Sell.BookEpoch == "" {
 		fatalf("REST cursor %d signal is missing trading legs", snapshot.Cursor)
 	}
@@ -365,27 +439,14 @@ func assertChange(f frame, streamEpoch string, want struct {
 		fatalf("unexpected frame at cursor %d: %+v", want.Cursor, f)
 	}
 	var mutation struct {
-		Type          string `json:"type"`
-		Epoch         string `json:"epoch"`
-		EpisodeID     string `json:"episode_id"`
-		Revision      int64  `json:"revision"`
-		Reason        string `json:"reason"`
-		WithdrawnAtMS int64  `json:"withdrawn_at_ms"`
-		ExpiresAtMS   int64  `json:"expires_at_ms"`
-		Signal        *struct {
-			EpisodeID               string `json:"episode_id"`
-			Revision                int64  `json:"revision"`
-			NetProfitQuote          string `json:"net_profit_quote"`
-			ReturnDenominatorQuote  string `json:"return_denominator_quote"`
-			ReturnOnPurchaseCostPct string `json:"return_on_purchase_cost_pct"`
-			ExpiresAtMS             int64  `json:"expires_at_ms"`
-			Buy                     *struct {
-				BookEpoch string `json:"book_epoch"`
-			} `json:"buy"`
-			Sell *struct {
-				BookEpoch string `json:"book_epoch"`
-			} `json:"sell"`
-		} `json:"signal"`
+		Type          string          `json:"type"`
+		Epoch         string          `json:"epoch"`
+		EpisodeID     string          `json:"episode_id"`
+		Revision      int64           `json:"revision"`
+		Reason        string          `json:"reason"`
+		WithdrawnAtMS int64           `json:"withdrawn_at_ms"`
+		ExpiresAtMS   int64           `json:"expires_at_ms"`
+		Signal        json.RawMessage `json:"signal"`
 	}
 	if err := json.Unmarshal(f.Change, &mutation); err != nil {
 		fatal("decode mutation", err)
@@ -394,11 +455,16 @@ func assertChange(f frame, streamEpoch string, want struct {
 		fatalf("cursor %d mutation %q want %q", want.Cursor, mutation.Type, want.Type)
 	}
 	if mutation.Type == "signal.upsert.v1" {
-		if mutation.Signal == nil || mutation.Signal.Buy == nil || mutation.Signal.Sell == nil ||
-			mutation.Signal.Buy.BookEpoch == "" || mutation.Signal.Sell.BookEpoch == "" ||
-			mutation.Signal.EpisodeID != want.EpisodeID || mutation.Signal.Revision != want.Revision ||
-			mutation.Signal.NetProfitQuote != want.NetProfitQuote || mutation.Signal.ReturnDenominatorQuote != want.ReturnDenominatorQuote ||
-			mutation.Signal.ReturnOnPurchaseCostPct != want.ReturnOnPurchaseCostPct || mutation.Signal.ExpiresAtMS != want.ExpiresAtMS {
+		var signal restSignalView
+		if err := json.Unmarshal(mutation.Signal, &signal); err != nil {
+			fatal("decode upsert signal", err)
+		}
+		validateSignalPayload(signal.raw)
+		if len(mutation.Signal) == 0 || signal.Buy == nil || signal.Sell == nil ||
+			signal.Buy.BookEpoch == "" || signal.Sell.BookEpoch == "" ||
+			signal.EpisodeID != want.EpisodeID || signal.Revision != want.Revision ||
+			signal.NetProfitQuote != want.NetProfitQuote || signal.ReturnDenominatorQuote != want.ReturnDenominatorQuote ||
+			signal.ReturnOnPurchaseCostPct != want.ReturnOnPurchaseCostPct || signal.ExpiresAtMS != want.ExpiresAtMS {
 			fatalf("cursor %d unexpected signal payload: %s", want.Cursor, f.Change)
 		}
 	} else if mutation.Type != "signal.withdraw.v1" || mutation.EpisodeID == "" || mutation.Revision == 0 ||
