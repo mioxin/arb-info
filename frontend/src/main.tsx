@@ -63,17 +63,8 @@ function Workspace() {
 
   useEffect(() => {
     let alive = true;
-    const tick = async () => {
-      let displayNow = clock.current.serverNow + (performance.now() - clock.current.observedAt);
-      try {
-        const response = await fetch("/v1/clock");
-        if (!response.ok) throw new Error(`clock status ${response.status}`);
-        const value = (await response.json()) as { now_ms: number };
-        clock.current = { serverNow: value.now_ms, observedAt: performance.now() };
-        displayNow = value.now_ms;
-      } catch {
-        displayNow = clock.current.serverNow + (performance.now() - clock.current.observedAt);
-      }
+    const prune = () => {
+      const displayNow = clock.current.serverNow + (performance.now() - clock.current.observedAt);
       if (alive) {
         setNow(displayNow);
         setSignals((current) => Object.fromEntries(
@@ -81,11 +72,24 @@ function Workspace() {
         ));
       }
     };
-    void tick();
-    const timer = window.setInterval(() => void tick(), 250);
+    const syncClock = async () => {
+      try {
+        const response = await fetch("/v1/clock");
+        if (!response.ok) throw new Error(`clock status ${response.status}`);
+        const value = (await response.json()) as { now_ms: number };
+        clock.current = { serverNow: value.now_ms, observedAt: performance.now() };
+      } catch {
+        return;
+      }
+    };
+    void syncClock();
+    prune();
+    const localTimer = window.setInterval(prune, 250);
+    const syncTimer = window.setInterval(() => void syncClock(), 1000);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      window.clearInterval(localTimer);
+      window.clearInterval(syncTimer);
     };
   }, []);
 

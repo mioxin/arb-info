@@ -121,6 +121,9 @@ func resolve(w eventWire, n int) (Event, error) {
 			if w.Reason != nil {
 				ev.Reason = *w.Reason
 			}
+			if w.Epoch != nil {
+				ev.Epoch = *w.Epoch
+			}
 			return ev, nil
 		case KindEpoch:
 			if w.Epoch == nil || *w.Epoch == "" {

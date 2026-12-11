@@ -40,7 +40,12 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
       fullPage: true
     });
 
-    await page.route("**/v1/clock", (route) => route.abort());
+    let releaseClock!: () => void;
+    const hangingClock = new Promise<void>((resolve) => { releaseClock = resolve; });
+    await page.route("**/v1/clock", async (route) => {
+      await hangingClock;
+      await route.abort();
+    });
     await mobile.route("**/v1/clock", (route) => route.abort());
     await page.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
     await mobile.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
@@ -50,6 +55,7 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     ]);
     await expect(page.getByTestId("empty-state")).toBeVisible();
     await expect(mobile.getByTestId("empty-state")).toBeVisible();
+    releaseClock();
   } finally {
     await mobile.close();
   }
