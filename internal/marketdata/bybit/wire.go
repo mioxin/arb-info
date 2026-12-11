@@ -165,6 +165,11 @@ func (b *Book) Apply(ev Event) error {
 			return err
 		}
 		if ev.Epoch != "" && ev.Epoch != b.cfg.Epoch {
+			if ev.Kind == KindDelta {
+				if _, retired := b.retiredEpochs[ev.Epoch]; retired {
+					return nil
+				}
+			}
 			err := fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.cfg.Epoch)
 			if ev.Kind == KindDelta {
 				b.invalidate(book.ReasonInvalidBook, ev.ReceivedAtMS)

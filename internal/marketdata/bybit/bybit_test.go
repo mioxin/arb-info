@@ -474,6 +474,30 @@ func TestNewEpochRetiresOldState(t *testing.T) {
 	}
 }
 
+func TestRetiredEpochDeltaDoesNotInvalidateReplacement(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
+		t.Fatalf("initial snapshot: %v", err)
+	}
+	if err := b.NewEpoch("bybit-book-2", 1100); err != nil {
+		t.Fatalf("new epoch: %v", err)
+	}
+	if err := b.ApplySnapshot(snapFrame([][]string{{"102", "2"}}, [][]string{{"99", "2"}}, 1110), 1120); err != nil {
+		t.Fatalf("replacement snapshot: %v", err)
+	}
+	old := deltaFrame([][]string{{"101", "9"}}, nil, 1130)
+	old.Type = KindDelta
+	if err := b.Apply(Event{Kind: KindDelta, Epoch: "bybit-book-1", Frame: old, ReceivedAtMS: 1140}); err != nil {
+		t.Fatalf("retired epoch delta: %v", err)
+	}
+	if ready, reason := b.Readiness(1140); !ready || reason != "" {
+		t.Fatalf("retired epoch delta changed replacement readiness: ready=%v reason=%q", ready, reason)
+	}
+	if got := b.State().Bids[0].Price; got != "102" {
+		t.Fatalf("retired epoch delta changed replacement book: %s", got)
+	}
+}
+
 func TestFrameValidationRejectsMalformedInput(t *testing.T) {
 	cfg := testConfig()
 	cases := []struct {

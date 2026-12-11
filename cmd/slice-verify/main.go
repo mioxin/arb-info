@@ -369,6 +369,12 @@ func assertChange(f frame, streamEpoch string, want struct {
 			ReturnDenominatorQuote  string `json:"return_denominator_quote"`
 			ReturnOnPurchaseCostPct string `json:"return_on_purchase_cost_pct"`
 			ExpiresAtMS             int64  `json:"expires_at_ms"`
+			Buy                     *struct {
+				BookEpoch string `json:"book_epoch"`
+			} `json:"buy"`
+			Sell *struct {
+				BookEpoch string `json:"book_epoch"`
+			} `json:"sell"`
 		} `json:"signal"`
 	}
 	if err := json.Unmarshal(f.Change, &mutation); err != nil {
@@ -378,12 +384,16 @@ func assertChange(f frame, streamEpoch string, want struct {
 		fatalf("cursor %d mutation %q want %q", want.Cursor, mutation.Type, want.Type)
 	}
 	if mutation.Type == "signal.upsert.v1" {
-		if mutation.Signal == nil || mutation.Signal.EpisodeID != want.EpisodeID || mutation.Signal.Revision != want.Revision ||
+		if mutation.Signal == nil || mutation.Signal.Buy == nil || mutation.Signal.Sell == nil ||
+			mutation.Signal.Buy.BookEpoch == "" || mutation.Signal.Sell.BookEpoch == "" ||
+			mutation.Signal.EpisodeID != want.EpisodeID || mutation.Signal.Revision != want.Revision ||
 			mutation.Signal.NetProfitQuote != want.NetProfitQuote || mutation.Signal.ReturnDenominatorQuote != want.ReturnDenominatorQuote ||
 			mutation.Signal.ReturnOnPurchaseCostPct != want.ReturnOnPurchaseCostPct || mutation.Signal.ExpiresAtMS != want.ExpiresAtMS {
 			fatalf("cursor %d unexpected signal payload: %s", want.Cursor, f.Change)
 		}
-	} else if mutation.EpisodeID != want.EpisodeID || mutation.Revision != want.Revision ||
+	} else if mutation.Type != "signal.withdraw.v1" || mutation.EpisodeID == "" || mutation.Revision == 0 ||
+		mutation.Reason == "" || mutation.WithdrawnAtMS == 0 ||
+		mutation.EpisodeID != want.EpisodeID || mutation.Revision != want.Revision ||
 		mutation.Reason != want.Reason || mutation.WithdrawnAtMS != want.WithdrawnAtMS || mutation.ExpiresAtMS != want.ExpiresAtMS {
 		fatalf("cursor %d unexpected withdrawal payload: %s", want.Cursor, f.Change)
 	}

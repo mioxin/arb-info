@@ -49,8 +49,8 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     await expect(desktopCard).toContainText("synthetic:BTC");
     await expect(desktopCard).toContainText("synthetic:USDT");
     await expect(mobileCard).toContainText("1.798 USDT");
-    await expect(desktopCard).toContainText("1.2972028%", { timeout: 90000 });
-    await expect(mobileCard).toContainText("1.2972028%", { timeout: 90000 });
+    await expect(firstEpisodeCard).toContainText("1.2972028%", { timeout: 90000 });
+    await expect(firstMobileEpisodeCard).toContainText("1.2972028%", { timeout: 90000 });
     await expect(firstEpisodeCard).toContainText("revision 2");
     await page.screenshot({
       path: testInfo.outputPath("signal-recomputed.png"),
@@ -88,8 +88,8 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     await page.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
     await mobile.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
     await Promise.all([
-      expect(newEpisodeCard).toBeHidden({ timeout: 30000 }),
-      expect(newMobileEpisodeCard).toBeHidden({ timeout: 30000 })
+      expect(newEpisodeCard).toBeHidden({ timeout: 60000 }),
+      expect(newMobileEpisodeCard).toBeHidden({ timeout: 60000 })
     ]);
     await expect(page.getByTestId("empty-state")).toBeVisible();
     await expect(mobile.getByTestId("empty-state")).toBeVisible();

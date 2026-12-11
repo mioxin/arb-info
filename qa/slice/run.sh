@@ -46,7 +46,7 @@ go build -o "$out/slice-stand" ./cmd/slice-stand
   --addr "127.0.0.1:$port" \
   --delay-start 1s \
   --horizon-ms 100 \
-  --pace 50 \
+  --pace 60 \
   --wait-start \
   > "$stand_log" 2>&1 &
 stand_pid=$!
