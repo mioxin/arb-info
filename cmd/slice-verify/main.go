@@ -19,9 +19,31 @@ type state struct {
 }
 
 type frame struct {
-	Type   string          `json:"type"`
-	Cursor int64           `json:"cursor"`
-	Change json.RawMessage `json:"change"`
+	Type          string            `json:"type"`
+	Epoch         string            `json:"epoch"`
+	Cursor        int64             `json:"cursor"`
+	Signals       []json.RawMessage `json:"signals"`
+	Change        json.RawMessage   `json:"change"`
+	cursorPresent bool
+}
+
+func (f *frame) UnmarshalJSON(raw []byte) error {
+	var wire struct {
+		Type    string            `json:"type"`
+		Epoch   string            `json:"epoch"`
+		Cursor  *int64            `json:"cursor"`
+		Signals []json.RawMessage `json:"signals"`
+		Change  json.RawMessage   `json:"change"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	f.Type, f.Epoch, f.Signals, f.Change = wire.Type, wire.Epoch, wire.Signals, wire.Change
+	f.cursorPresent = wire.Cursor != nil
+	if wire.Cursor != nil {
+		f.Cursor = *wire.Cursor
+	}
+	return nil
 }
 
 type restSnapshot struct {
@@ -93,7 +115,8 @@ func main() {
 	case <-ctx.Done():
 		fatal("read snapshot", ctx.Err())
 	}
-	if first.Type != "stream.snapshot.v1" || first.Cursor != expected.OpeningCursor {
+	if first.Type != "stream.snapshot.v1" || first.Epoch == "" || !first.cursorPresent ||
+		first.Signals == nil || first.Cursor != expected.OpeningCursor {
 		fatalf("unexpected opening snapshot: %+v", first)
 	}
 	markVerifierReady(ctx, addr)
@@ -126,9 +149,6 @@ func main() {
 				fatal("decode state", err)
 			}
 			snapshot := getSignals(ctx, addr)
-			if snapshot.Cursor < lastRESTCursor {
-				fatalf("REST cursor moved backward from %d to %d", lastRESTCursor, snapshot.Cursor)
-			}
 			if snapshot.Cursor < lastRESTCursor {
 				fatalf("REST cursor moved backward from %d to %d", lastRESTCursor, snapshot.Cursor)
 			}
@@ -298,7 +318,7 @@ func assertChange(f frame, want struct {
 	Reason                  string `json:"reason"`
 	WithdrawnAtMS           int64  `json:"withdrawn_at_ms"`
 }) {
-	if f.Type != "stream.change.v1" || f.Cursor != want.Cursor {
+	if f.Type != "stream.change.v1" || f.Epoch == "" || !f.cursorPresent || len(f.Change) == 0 || f.Cursor != want.Cursor {
 		fatalf("unexpected frame at cursor %d: %+v", want.Cursor, f)
 	}
 	var mutation struct {
