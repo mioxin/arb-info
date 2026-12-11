@@ -292,6 +292,27 @@ func TestSnapshotSourceTimeCannotRollBackWithNewerSequence(t *testing.T) {
 	}
 }
 
+func TestCaptureLossRejectsSequenceRollbackDuringRecovery(t *testing.T) {
+	b := New(testConfig())
+	first := snapFrame([][]string{{"99", "1"}}, [][]string{{"100", "1"}}, 1040)
+	first.Data.U, first.Data.Seq = 3, 3
+	if err := b.ApplySnapshot(first, 1050); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	if err := b.Interrupt("capture_loss", 1055); err != nil {
+		t.Fatalf("interrupt: %v", err)
+	}
+	recovery := first
+	recovery.CTS, recovery.TS = 1100, 1101
+	recovery.Data.U, recovery.Data.Seq = 1, 2
+	if err := b.ApplySnapshot(recovery, 1110); err != nil {
+		t.Fatalf("rollback recovery snapshot: %v", err)
+	}
+	if b.State().Quality != book.QualityInvalid {
+		t.Fatal("same-epoch sequence rollback must not recover the book")
+	}
+}
+
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame(

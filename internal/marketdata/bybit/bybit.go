@@ -103,6 +103,10 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 		b.snapshotHistory = append(b.snapshotHistory, f)
 		return nil
 	}
+	if b.snapshotted && f.Data.Seq < b.lastSeq {
+		b.snapshotHistory = append(b.snapshotHistory, f)
+		return nil
+	}
 	if b.snapshotted && b.invalidCause == "" && f.CTS < b.lastEventMS {
 		return nil
 	}
