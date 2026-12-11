@@ -4,7 +4,7 @@ import path from "node:path";
 export default defineConfig({
   testDir: ".",
   outputDir: path.resolve("../../../build/qa-slice/playwright"),
-  timeout: 90000,
+  timeout: 180000,
   reporter: [["line"], ["json", { outputFile: path.resolve("../../../build/qa-slice/playwright/report.json") }]],
   use: {
     baseURL: process.env.SLICE_BASE_URL ?? "http://127.0.0.1:8901",

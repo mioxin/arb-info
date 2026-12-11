@@ -116,6 +116,10 @@ func main() {
 			if err != nil {
 				fatal("get state", err)
 			}
+			if response.StatusCode != http.StatusOK {
+				response.Body.Close()
+				fatalf("get state: status %d", response.StatusCode)
+			}
 			err = json.NewDecoder(response.Body).Decode(&final)
 			response.Body.Close()
 			if err != nil {
@@ -220,6 +224,10 @@ func getSignals(ctx context.Context, addr string) restSnapshot {
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		fatal("get signals", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		fatalf("get signals: status %d", response.StatusCode)
 	}
 	defer response.Body.Close()
 	var snapshot restSnapshot
