@@ -25,8 +25,17 @@ type frame struct {
 }
 
 type restSnapshot struct {
-	Cursor  int64             `json:"cursor"`
-	Signals []json.RawMessage `json:"signals"`
+	Cursor  int64            `json:"cursor"`
+	Signals []restSignalView `json:"signals"`
+}
+
+type restSignalView struct {
+	EpisodeID               string `json:"episode_id"`
+	Revision                int64  `json:"revision"`
+	NetProfitQuote          string `json:"net_profit_quote"`
+	ReturnDenominatorQuote  string `json:"return_denominator_quote"`
+	ReturnOnPurchaseCostPct string `json:"return_on_purchase_cost_pct"`
+	ExpiresAtMS             int64  `json:"expires_at_ms"`
 }
 
 type expectation struct {
@@ -112,6 +121,7 @@ func main() {
 				if snapshot.Cursor != final.Cursor {
 					fatalf("REST cursor %d does not match state cursor %d", snapshot.Cursor, final.Cursor)
 				}
+				assertRESTSnapshot(snapshot, expected)
 				restByCursor[snapshot.Cursor] = snapshot
 				lastRESTCursor = snapshot.Cursor
 			}
@@ -143,6 +153,7 @@ func main() {
 	if finalSnapshot.Cursor != expected.FinalCursor {
 		fatalf("final REST cursor %d want %d", finalSnapshot.Cursor, expected.FinalCursor)
 	}
+	assertRESTSnapshot(finalSnapshot, expected)
 	restByCursor[finalSnapshot.Cursor] = finalSnapshot
 	if len(finalSnapshot.Signals) != expected.ActiveSignals {
 		fatalf("final REST signals=%d want %d", len(finalSnapshot.Signals), expected.ActiveSignals)
@@ -165,6 +176,30 @@ func getSignals(addr string) restSnapshot {
 		fatal("decode signals", err)
 	}
 	return snapshot
+}
+
+func assertRESTSnapshot(snapshot restSnapshot, expected expectation) {
+	if snapshot.Cursor == 0 || snapshot.Cursor == 3 || snapshot.Cursor == 5 {
+		if len(snapshot.Signals) != 0 {
+			fatalf("REST cursor %d has %d active signals, want empty", snapshot.Cursor, len(snapshot.Signals))
+		}
+		return
+	}
+	if snapshot.Cursor != 1 && snapshot.Cursor != 2 && snapshot.Cursor != 4 {
+		fatalf("unexpected REST cursor %d", snapshot.Cursor)
+	}
+	if len(snapshot.Signals) != 1 {
+		fatalf("REST cursor %d has %d signals, want one", snapshot.Cursor, len(snapshot.Signals))
+	}
+	want := expected.Changes[snapshot.Cursor-1]
+	got := snapshot.Signals[0]
+	if got.EpisodeID != want.EpisodeID || got.Revision != want.Revision ||
+		got.NetProfitQuote != want.NetProfitQuote ||
+		got.ReturnDenominatorQuote != want.ReturnDenominatorQuote ||
+		got.ReturnOnPurchaseCostPct != want.ReturnOnPurchaseCostPct ||
+		got.ExpiresAtMS != want.ExpiresAtMS {
+		fatalf("REST cursor %d unexpected signal: %+v", snapshot.Cursor, got)
+	}
 }
 
 func readFrames(ctx context.Context, conn *websocket.Conn, frames chan<- frame, errs chan<- error) {

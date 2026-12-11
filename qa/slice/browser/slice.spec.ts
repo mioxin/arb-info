@@ -25,10 +25,14 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
 
     const desktopCard = page.locator('[data-testid^="signal-"]');
     const mobileCard = mobile.locator('[data-testid^="signal-"]');
+    const firstEpisodeCard = page.locator('[data-testid="signal-binance-buy-bybit-sell-1020-1"]');
+    const firstMobileEpisodeCard = mobile.locator('[data-testid="signal-binance-buy-bybit-sell-1020-1"]');
     await Promise.all([
       expect(desktopCard).toBeVisible({ timeout: 45000 }),
       expect(mobileCard).toBeVisible({ timeout: 45000 })
     ]);
+    await expect(firstEpisodeCard).toBeVisible();
+    await expect(firstMobileEpisodeCard).toBeVisible();
 
     await expect(desktopCard).toContainText("binance");
     await expect(desktopCard).toContainText("bybit");
@@ -39,14 +43,23 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     await expect(mobileCard).toContainText("1.798 USDT");
     await expect(desktopCard).toContainText("1.2972028%", { timeout: 45000 });
     await expect(mobileCard).toContainText("1.2972028%", { timeout: 45000 });
-    const newEpisodeCard = page.locator('[data-testid="signal-binance-buy-bybit-sell-1100-2"]');
-    const newMobileEpisodeCard = mobile.locator('[data-testid="signal-binance-buy-bybit-sell-1100-2"]');
-    await expect(newEpisodeCard).toBeVisible({ timeout: 45000 });
-    await expect(newMobileEpisodeCard).toBeVisible({ timeout: 45000 });
+    await expect(firstEpisodeCard).toContainText("revision 2");
     await page.screenshot({
       path: testInfo.outputPath("signal-recomputed.png"),
       fullPage: true
     });
+    await expect(firstEpisodeCard).toBeHidden({ timeout: 45000 });
+    await expect(firstMobileEpisodeCard).toBeHidden({ timeout: 45000 });
+    await expect(page.getByTestId("empty-state")).toBeVisible();
+    await expect(mobile.getByTestId("empty-state")).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath("signal-withdrawn.png"),
+      fullPage: true
+    });
+    const newEpisodeCard = page.locator('[data-testid="signal-binance-buy-bybit-sell-1100-2"]');
+    const newMobileEpisodeCard = mobile.locator('[data-testid="signal-binance-buy-bybit-sell-1100-2"]');
+    await expect(newEpisodeCard).toBeVisible({ timeout: 45000 });
+    await expect(newMobileEpisodeCard).toBeVisible({ timeout: 45000 });
     await mobile.screenshot({
       path: testInfo.outputPath("signal-mobile.png"),
       fullPage: true
@@ -60,8 +73,8 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     await page.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
     await mobile.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
     await Promise.all([
-      expect(newEpisodeCard).toBeHidden({ timeout: 15000 }),
-      expect(newMobileEpisodeCard).toBeHidden({ timeout: 15000 })
+      expect(newEpisodeCard).toBeHidden({ timeout: 30000 }),
+      expect(newMobileEpisodeCard).toBeHidden({ timeout: 30000 })
     ]);
     await expect(page.getByTestId("empty-state")).toBeVisible();
     await expect(mobile.getByTestId("empty-state")).toBeVisible();

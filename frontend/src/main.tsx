@@ -72,16 +72,17 @@ function Workspace() {
   const clockRequest = useRef<AbortController | null>(null);
   const clockGeneration = useRef(0);
   const signalList = useMemo(() => Object.values(signals), [signals]);
+  const anchorClock = (value: number) => {
+    if (value < clock.current.serverNow) return;
+    clock.current = {
+      ...clock.current,
+      serverNow: value,
+      observedAt: performance.now()
+    };
+  };
 
   useEffect(() => {
     let alive = true;
-    const anchor = (value: number) => {
-      clock.current = {
-        ...clock.current,
-        serverNow: value,
-        observedAt: performance.now()
-      };
-    };
     const prune = () => {
       const displayNow = clock.current.serverNow +
         (performance.now() - clock.current.observedAt) / clock.current.wallMSPerVirtualMS;
@@ -102,7 +103,7 @@ function Workspace() {
         const response = await fetch("/v1/clock", { signal: controller.signal });
         if (!response.ok) throw new Error(`clock status ${response.status}`);
         const value = (await response.json()) as { now_ms: number };
-        if (alive && generation === clockGeneration.current) anchor(value.now_ms);
+        if (alive && generation === clockGeneration.current) anchorClock(value.now_ms);
       } catch {
         // Local monotonic time remains authoritative while the server clock is unavailable.
       } finally {
@@ -126,11 +127,7 @@ function Workspace() {
   useEffect(() => {
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/v1/stream`);
     const anchorFromSignal = (signal: Signal) => {
-      clock.current = {
-        ...clock.current,
-        serverNow: signal.calculated_at_ms,
-        observedAt: performance.now()
-      };
+      anchorClock(signal.calculated_at_ms);
     };
     ws.onmessage = (event) => {
       const frame = JSON.parse(event.data) as Snapshot | Change;
