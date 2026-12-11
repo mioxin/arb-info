@@ -143,6 +143,9 @@ func (b *Book) ApplyDelta(f Frame, receivedAtMS int64) error {
 	if !b.snapshotted || b.invalidCause != "" {
 		return nil
 	}
+	if b.invalidatedAtMS > 0 && f.CTS < b.invalidatedAtMS {
+		return nil
+	}
 	if f.CTS < b.lastEventMS ||
 		f.Data.Seq < b.lastSeq ||
 		(f.Data.Seq == b.lastSeq && f.Data.U <= b.lastU) {
@@ -211,6 +214,9 @@ func (b *Book) applySeq(f Frame, receivedAtMS int64) {
 	b.lastSeq = f.Data.Seq
 	b.lastEventMS = f.CTS
 	b.lastReceivedMS = receivedAtMS
+	if b.invalidatedAtMS > 0 && f.CTS > b.invalidatedAtMS {
+		b.invalidatedAtMS = f.CTS
+	}
 }
 
 // applyLevel sets one absolute-size level, deleting it on zero.
