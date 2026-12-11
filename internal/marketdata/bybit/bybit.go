@@ -178,6 +178,12 @@ func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
 	if cause == "" {
 		cause = book.ReasonSyncing
 	}
+	if b.invalidatedAtMS > receivedAtMS {
+		if receivedAtMS > b.lastReceivedMS {
+			b.lastReceivedMS = receivedAtMS
+		}
+		return nil
+	}
 	b.invalidate(cause, receivedAtMS)
 	return nil
 }

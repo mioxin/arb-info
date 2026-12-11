@@ -451,6 +451,33 @@ func TestRejectedCurrentDeltaInvalidatesUntilSnapshot(t *testing.T) {
 	}
 }
 
+func TestDelayedInterruptCannotMoveRecoveryCutoffBackward(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if err := b.Interrupt("capture_loss", 1100); err != nil {
+		t.Fatalf("first interrupt: %v", err)
+	}
+	if err := b.Interrupt("disconnect", 1050); err != nil {
+		t.Fatalf("delayed interrupt: %v", err)
+	}
+	late := snapFrame([][]string{{"102", "2"}}, [][]string{{"99", "2"}}, 1070)
+	if err := b.ApplySnapshot(late, 1110); err != nil {
+		t.Fatalf("late snapshot: %v", err)
+	}
+	if ready, reason := b.Readiness(1110); ready || reason == "" {
+		t.Fatalf("late snapshot must not clear newest recovery cutoff: ready=%v reason=%q", ready, reason)
+	}
+	fresh := snapFrame([][]string{{"102", "2"}}, [][]string{{"99", "2"}}, 1110)
+	if err := b.ApplySnapshot(fresh, 1120); err != nil {
+		t.Fatalf("fresh snapshot: %v", err)
+	}
+	if ready, reason := b.Readiness(1120); !ready || reason != "" {
+		t.Fatalf("fresh snapshot must recover: ready=%v reason=%q", ready, reason)
+	}
+}
+
 func TestNewEpochRetiresOldState(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
