@@ -47,8 +47,29 @@ func (f *frame) UnmarshalJSON(raw []byte) error {
 }
 
 type restSnapshot struct {
-	Cursor  int64            `json:"cursor"`
-	Signals []restSignalView `json:"signals"`
+	Type          string           `json:"type"`
+	Epoch         string           `json:"epoch"`
+	Cursor        int64            `json:"cursor"`
+	Signals       []restSignalView `json:"signals"`
+	cursorPresent bool
+}
+
+func (s *restSnapshot) UnmarshalJSON(raw []byte) error {
+	var wire struct {
+		Type    string           `json:"type"`
+		Epoch   string           `json:"epoch"`
+		Cursor  *int64           `json:"cursor"`
+		Signals []restSignalView `json:"signals"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	s.Type, s.Epoch, s.Signals = wire.Type, wire.Epoch, wire.Signals
+	s.cursorPresent = wire.Cursor != nil
+	if wire.Cursor != nil {
+		s.Cursor = *wire.Cursor
+	}
+	return nil
 }
 
 type restSignalView struct {
@@ -119,6 +140,10 @@ func main() {
 		first.Signals == nil || first.Cursor != expected.OpeningCursor {
 		fatalf("unexpected opening snapshot: %+v", first)
 	}
+	if len(first.Signals) != 0 {
+		fatalf("opening snapshot has %d active signals", len(first.Signals))
+	}
+	streamEpoch := first.Epoch
 	markVerifierReady(ctx, addr)
 
 	var final state
@@ -149,11 +174,12 @@ func main() {
 				fatal("decode state", err)
 			}
 			snapshot := getSignals(ctx, addr)
+			assertRESTEnvelope(snapshot, streamEpoch)
+			assertRESTSnapshot(snapshot, expected)
 			if snapshot.Cursor < lastRESTCursor {
 				fatalf("REST cursor moved backward from %d to %d", lastRESTCursor, snapshot.Cursor)
 			}
 			if snapshot.Cursor != lastRESTCursor {
-				assertRESTSnapshot(snapshot, expected)
 				restByCursor[snapshot.Cursor] = snapshot
 				lastRESTCursor = snapshot.Cursor
 			}
@@ -200,12 +226,13 @@ drained:
 		fatalf("got %d change frames, want %d", len(changes), len(expected.Changes))
 	}
 	for i, change := range changes {
-		assertChange(change, expected.Changes[i])
+		assertChange(change, streamEpoch, expected.Changes[i])
 	}
 	if final.Cursor != expected.FinalCursor {
 		fatalf("final cursor %d want %d", final.Cursor, expected.FinalCursor)
 	}
 	finalSnapshot := getSignals(ctx, addr)
+	assertRESTEnvelope(finalSnapshot, streamEpoch)
 	if finalSnapshot.Cursor != expected.FinalCursor {
 		fatalf("final REST cursor %d want %d", finalSnapshot.Cursor, expected.FinalCursor)
 	}
@@ -257,6 +284,13 @@ func getSignals(ctx context.Context, addr string) restSnapshot {
 	return snapshot
 }
 
+func assertRESTEnvelope(snapshot restSnapshot, streamEpoch string) {
+	if snapshot.Type != "stream.snapshot.v1" || snapshot.Epoch != streamEpoch ||
+		!snapshot.cursorPresent || snapshot.Signals == nil {
+		fatalf("unexpected REST snapshot envelope: %+v", snapshot)
+	}
+}
+
 func assertRESTSnapshot(snapshot restSnapshot, expected expectation) {
 	if snapshot.Cursor == 0 || snapshot.Cursor == 3 || snapshot.Cursor == 5 {
 		if len(snapshot.Signals) != 0 {
@@ -306,7 +340,7 @@ func readFrames(ctx context.Context, conn *websocket.Conn, frames chan<- frame, 
 	}
 }
 
-func assertChange(f frame, want struct {
+func assertChange(f frame, streamEpoch string, want struct {
 	Cursor                  int64  `json:"cursor"`
 	Type                    string `json:"type"`
 	EpisodeID               string `json:"episode_id"`
@@ -318,7 +352,7 @@ func assertChange(f frame, want struct {
 	Reason                  string `json:"reason"`
 	WithdrawnAtMS           int64  `json:"withdrawn_at_ms"`
 }) {
-	if f.Type != "stream.change.v1" || f.Epoch == "" || !f.cursorPresent || len(f.Change) == 0 || f.Cursor != want.Cursor {
+	if f.Type != "stream.change.v1" || f.Epoch != streamEpoch || !f.cursorPresent || len(f.Change) == 0 || f.Cursor != want.Cursor {
 		fatalf("unexpected frame at cursor %d: %+v", want.Cursor, f)
 	}
 	var mutation struct {

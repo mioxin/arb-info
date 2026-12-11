@@ -423,6 +423,34 @@ func TestDeltaBeforeAnySnapshotIsDropped(t *testing.T) {
 	}
 }
 
+func TestRejectedCurrentDeltaInvalidatesUntilSnapshot(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	rejected := deltaFrame([][]string{{"102"}}, nil, 1050)
+	if err := b.ApplyDelta(rejected, 1060); err == nil {
+		t.Fatal("malformed current delta must be rejected")
+	}
+	if ready, _ := b.Readiness(1060); ready {
+		t.Fatal("rejected current delta must invalidate the book")
+	}
+	valid := deltaFrame([][]string{{"103", "2"}}, nil, 1070)
+	if err := b.ApplyDelta(valid, 1080); err != nil {
+		t.Fatalf("valid delta after rejection: %v", err)
+	}
+	if ready, reason := b.Readiness(1080); ready || reason != book.ReasonInvalidBook {
+		t.Fatalf("valid delta must not recover rejected base: ready=%v reason=%q", ready, reason)
+	}
+	recovery := snapFrame([][]string{{"103", "2"}}, [][]string{{"100", "1"}}, 1090)
+	if err := b.ApplySnapshot(recovery, 1100); err != nil {
+		t.Fatalf("recovery snapshot: %v", err)
+	}
+	if ready, reason := b.Readiness(1100); !ready || reason != "" {
+		t.Fatalf("recovery snapshot must restore readiness: ready=%v reason=%q", ready, reason)
+	}
+}
+
 func TestNewEpochRetiresOldState(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
@@ -458,6 +486,11 @@ func TestFrameValidationRejectsMalformedInput(t *testing.T) {
 			f.Topic = "orderbook.50.ETHUSDT"
 			return b.ApplySnapshot(f, 1010)
 		}, "does not match symbol"},
+		{"wrong payload symbol", func(b *Book) error {
+			f := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
+			f.Data.Symbol = "ETHUSDT"
+			return b.ApplySnapshot(f, 1010)
+		}, "payload symbol"},
 		{"future event time", func(b *Book) error {
 			return b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 3000), 1010)
 		}, "in the future"},

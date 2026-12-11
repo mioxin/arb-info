@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"regexp"
+
+	"github.com/mioxin/arb-info/internal/book"
 )
 
 // wirePattern is the exact decimal form shared by the v1 contracts:
@@ -156,10 +158,18 @@ func resolve(w eventWire, n int) (Event, error) {
 func (b *Book) Apply(ev Event) error {
 	if ev.Kind != KindEpoch {
 		if b.requireEpoch && ev.Epoch == "" {
-			return fmt.Errorf("bybit: event epoch is required after an epoch switch")
+			err := fmt.Errorf("bybit: event epoch is required after an epoch switch")
+			if ev.Kind == KindDelta {
+				b.invalidate(book.ReasonInvalidBook, ev.ReceivedAtMS)
+			}
+			return err
 		}
 		if ev.Epoch != "" && ev.Epoch != b.cfg.Epoch {
-			return fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.cfg.Epoch)
+			err := fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.cfg.Epoch)
+			if ev.Kind == KindDelta {
+				b.invalidate(book.ReasonInvalidBook, ev.ReceivedAtMS)
+			}
+			return err
 		}
 	}
 	switch ev.Kind {

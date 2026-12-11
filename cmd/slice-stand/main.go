@@ -224,7 +224,9 @@ func replay(state *runtimeState, store *api.Store, eng *engine.Engine, cfg confi
 		}
 		if err != nil {
 			log.Printf("replay %s at %d: %v", ev.Venue, ev.At, err)
-			continue
+			if ev.Venue != "bybit" {
+				continue
+			}
 		}
 		if !changedBookVersion(lastBookVersions, ev.Venue, st.BookVersion) {
 			continue

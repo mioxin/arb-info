@@ -144,6 +144,7 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 // recovery requires a new snapshot.
 func (b *Book) ApplyDelta(f Frame, receivedAtMS int64) error {
 	if err := b.validateFrame(f, receivedAtMS, false); err != nil {
+		b.invalidate(book.ReasonInvalidBook, receivedAtMS)
 		return err
 	}
 	if !b.snapshotted || b.invalidCause != "" {
@@ -177,11 +178,15 @@ func (b *Book) Interrupt(cause string, receivedAtMS int64) error {
 	if cause == "" {
 		cause = book.ReasonSyncing
 	}
+	b.invalidate(cause, receivedAtMS)
+	return nil
+}
+
+func (b *Book) invalidate(cause string, receivedAtMS int64) {
 	b.invalidCause = cause
 	b.lastReceivedMS = receivedAtMS
 	b.invalidatedAtMS = receivedAtMS
 	b.bookVersion++
-	return nil
 }
 
 // NewEpoch retires the current epoch: the book stays invalid until a
@@ -240,6 +245,9 @@ func (b *Book) applyLevel(side map[string]book.Level, l []string, name string) {
 func (b *Book) validateFrame(f Frame, receivedAtMS int64, snapshot bool) error {
 	if f.Topic != "orderbook.50."+b.cfg.Symbol {
 		return fmt.Errorf("bybit: frame topic %q does not match symbol %q", f.Topic, b.cfg.Symbol)
+	}
+	if f.Data.Symbol != b.cfg.Symbol {
+		return fmt.Errorf("bybit: payload symbol %q does not match symbol %q", f.Data.Symbol, b.cfg.Symbol)
 	}
 	if err := validateCounter(receivedAtMS, "received_at_ms"); err != nil {
 		return err
