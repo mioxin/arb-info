@@ -473,7 +473,19 @@ func assertChange(f frame, streamEpoch string, want struct {
 	if err := json.Unmarshal(f.Change, &mutation); err != nil {
 		fatal("decode mutation", err)
 	}
-	if mutation.Type != want.Type || mutation.Epoch == "" {
+	var mutationFields map[string]json.RawMessage
+	if err := json.Unmarshal(f.Change, &mutationFields); err != nil {
+		fatal("decode mutation fields", err)
+	}
+	epochRaw, ok := mutationFields["epoch"]
+	if !ok || string(epochRaw) == "null" {
+		fatalf("cursor %d mutation is missing required lowercase epoch", want.Cursor)
+	}
+	var calculationEpoch string
+	if err := json.Unmarshal(epochRaw, &calculationEpoch); err != nil || calculationEpoch == "" {
+		fatalf("cursor %d mutation has invalid calculation epoch", want.Cursor)
+	}
+	if mutation.Type != want.Type {
 		fatalf("cursor %d mutation %q want %q", want.Cursor, mutation.Type, want.Type)
 	}
 	if mutation.Type == "signal.upsert.v1" {
