@@ -96,7 +96,7 @@ func main() {
 	if first.Type != "stream.snapshot.v1" || first.Cursor != expected.OpeningCursor {
 		fatalf("unexpected opening snapshot: %+v", first)
 	}
-	markVerifierReady(addr)
+	markVerifierReady(ctx, addr)
 
 	var final state
 	ticker := time.NewTicker(10 * time.Millisecond)
@@ -108,7 +108,11 @@ func main() {
 		case err := <-errs:
 			fatal("read stream", err)
 		case <-ticker.C:
-			response, err := http.Get(addr + "/v1/state")
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+"/v1/state", nil)
+			if err != nil {
+				fatal("get state", err)
+			}
+			response, err := http.DefaultClient.Do(request)
 			if err != nil {
 				fatal("get state", err)
 			}
@@ -117,7 +121,7 @@ func main() {
 			if err != nil {
 				fatal("decode state", err)
 			}
-			snapshot := getSignals(addr)
+			snapshot := getSignals(ctx, addr)
 			if snapshot.Cursor < lastRESTCursor {
 				fatalf("REST cursor moved backward from %d to %d", lastRESTCursor, snapshot.Cursor)
 			}
@@ -177,7 +181,7 @@ drained:
 	if final.Cursor != expected.FinalCursor {
 		fatalf("final cursor %d want %d", final.Cursor, expected.FinalCursor)
 	}
-	finalSnapshot := getSignals(addr)
+	finalSnapshot := getSignals(ctx, addr)
 	if finalSnapshot.Cursor != expected.FinalCursor {
 		fatalf("final REST cursor %d want %d", finalSnapshot.Cursor, expected.FinalCursor)
 	}
@@ -193,8 +197,12 @@ drained:
 		expected.OpeningCursor, len(changes), len(restByCursor), finalSnapshot.Cursor, len(finalSnapshot.Signals))
 }
 
-func markVerifierReady(addr string) {
-	response, err := http.Post(addr+"/v1/verifier-ready", "application/json", nil)
+func markVerifierReady(ctx context.Context, addr string) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, addr+"/v1/verifier-ready", nil)
+	if err != nil {
+		fatal("mark verifier ready", err)
+	}
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		fatal("mark verifier ready", err)
 	}
@@ -204,8 +212,12 @@ func markVerifierReady(addr string) {
 	}
 }
 
-func getSignals(addr string) restSnapshot {
-	response, err := http.Get(addr + "/v1/signals")
+func getSignals(ctx context.Context, addr string) restSnapshot {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+"/v1/signals", nil)
+	if err != nil {
+		fatal("get signals", err)
+	}
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		fatal("get signals", err)
 	}
