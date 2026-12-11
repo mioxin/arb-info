@@ -187,6 +187,7 @@ type Result struct {
 	RequestedQuote            string    `json:"requested_quote"`
 	FilledBase                string    `json:"filled_base"`
 	RequiredPrefundedSellBase string    `json:"-"`
+	RequiredPrefundedBuyQuote string    `json:"-"`
 	Fill                      string    `json:"fill"`
 	Buy                       LegResult `json:"buy"`
 	Sell                      LegResult `json:"sell"`

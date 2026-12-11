@@ -134,6 +134,31 @@ func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	}
 }
 
+func TestDuplicateAndOlderDeltasDoNotChangeState(t *testing.T) {
+	b := New(testConfig())
+	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if err := b.ApplyDelta(deltaFrame([][]string{{"101", "2"}}, [][]string{{"100", "2"}}, 1050), 1060); err != nil {
+		t.Fatalf("delta: %v", err)
+	}
+	before := b.State()
+	duplicate := deltaFrame([][]string{{"101", "9"}}, [][]string{{"100", "9"}}, 1200)
+	if err := b.ApplyDelta(duplicate, 1210); err != nil {
+		t.Fatalf("duplicate delta: %v", err)
+	}
+	older := duplicate
+	older.Data.U, older.Data.Seq, older.CTS, older.TS = 1, 1, 1300, 1301
+	if err := b.ApplyDelta(older, 1310); err != nil {
+		t.Fatalf("older delta: %v", err)
+	}
+	after := b.State()
+	if after.BookVersion != before.BookVersion || after.Bids[0].Quantity != before.Bids[0].Quantity ||
+		after.Asks[0].Quantity != before.Asks[0].Quantity || *after.SourceTimeMS != *before.SourceTimeMS {
+		t.Fatalf("duplicate or older delta changed state: before=%+v after=%+v", before, after)
+	}
+}
+
 func TestInterruptInvalidatesUntilSnapshot(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000), 1010); err != nil {
@@ -297,6 +322,39 @@ func TestLoadEventsReplaysWireLines(t *testing.T) {
 	st2 := b2.State()
 	if st2.Quality != book.QualityInvalid || st2.Reason != "disconnect" {
 		t.Fatalf("interrupt must hold: %q %q", st2.Quality, st2.Reason)
+	}
+}
+
+func TestApplyRejectsUnownedAndRetiredEpochEvents(t *testing.T) {
+	b := New(testConfig())
+	if err := b.Apply(Event{
+		Kind:         KindSnapshot,
+		Epoch:        "bybit-book-1",
+		Frame:        snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000),
+		ReceivedAtMS: 1010,
+	}); err != nil {
+		t.Fatalf("initial snapshot: %v", err)
+	}
+	if err := b.Apply(Event{Kind: KindEpoch, Epoch: "bybit-book-2", ReceivedAtMS: 1100}); err != nil {
+		t.Fatalf("epoch switch: %v", err)
+	}
+	frame := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1200)
+	if err := b.Apply(Event{Kind: KindSnapshot, Frame: frame, ReceivedAtMS: 1210}); err == nil {
+		t.Fatal("unlabeled snapshot after epoch switch must be rejected")
+	}
+	if err := b.Apply(Event{Kind: KindInterrupt, Reason: "disconnect", ReceivedAtMS: 1220}); err == nil {
+		t.Fatal("unlabeled interrupt after epoch switch must be rejected")
+	}
+	if err := b.Apply(Event{Kind: KindSnapshot, Epoch: "bybit-book-1", Frame: frame, ReceivedAtMS: 1210}); err == nil {
+		t.Fatal("retired epoch snapshot must be rejected")
+	}
+	frame.CTS = 1300
+	frame.TS = 1301
+	if err := b.Apply(Event{Kind: KindSnapshot, Epoch: "bybit-book-2", Frame: frame, ReceivedAtMS: 1310}); err != nil {
+		t.Fatalf("current epoch snapshot: %v", err)
+	}
+	if err := b.Apply(Event{Kind: KindEpoch, Epoch: "bybit-book-1", ReceivedAtMS: 1400}); err == nil {
+		t.Fatal("retired epoch must not be reusable")
 	}
 }
 

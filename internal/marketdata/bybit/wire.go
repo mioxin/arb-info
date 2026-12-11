@@ -154,8 +154,13 @@ func resolve(w eventWire, n int) (Event, error) {
 
 // Apply feeds one recorded event into the Book.
 func (b *Book) Apply(ev Event) error {
-	if ev.Kind != KindEpoch && ev.Epoch != "" && ev.Epoch != b.cfg.Epoch {
-		return fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.cfg.Epoch)
+	if ev.Kind != KindEpoch {
+		if b.requireEpoch && ev.Epoch == "" {
+			return fmt.Errorf("bybit: event epoch is required after an epoch switch")
+		}
+		if ev.Epoch != "" && ev.Epoch != b.cfg.Epoch {
+			return fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.cfg.Epoch)
+		}
 	}
 	switch ev.Kind {
 	case KindSnapshot:

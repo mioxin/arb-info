@@ -50,6 +50,8 @@ type Book struct {
 	bookVersion    int64
 	lastEventMS    int64
 	lastReceivedMS int64
+	requireEpoch   bool
+	retiredEpochs  map[string]struct{}
 	bids           map[string]book.Level
 	asks           map[string]book.Level
 }
@@ -63,9 +65,10 @@ func New(cfg Config) *Book {
 		cfg.Mode = "synthetic"
 	}
 	return &Book{
-		cfg:  cfg,
-		bids: map[string]book.Level{},
-		asks: map[string]book.Level{},
+		cfg:           cfg,
+		retiredEpochs: map[string]struct{}{},
+		bids:          map[string]book.Level{},
+		asks:          map[string]book.Level{},
 	}
 }
 
@@ -109,6 +112,9 @@ func (b *Book) ApplyDelta(f Frame, receivedAtMS int64) error {
 	if !b.snapshotted || b.invalidCause != "" {
 		return nil
 	}
+	if f.Data.U <= b.lastU && f.Data.Seq <= b.lastSeq {
+		return nil
+	}
 	for _, l := range f.Data.B {
 		b.applyLevel(b.bids, l, "bids")
 	}
@@ -147,10 +153,16 @@ func (b *Book) NewEpoch(epoch string, receivedAtMS int64) error {
 	if epoch == b.cfg.Epoch {
 		return fmt.Errorf("bybit: epoch %q is already current", epoch)
 	}
+	if _, retired := b.retiredEpochs[epoch]; retired {
+		return fmt.Errorf("bybit: epoch %q was already retired", epoch)
+	}
+	b.retiredEpochs[b.cfg.Epoch] = struct{}{}
 	b.cfg.Epoch = epoch
+	b.requireEpoch = true
 	b.snapshotted = false
 	b.invalidCause = book.ReasonSyncing
 	b.lastReceivedMS = receivedAtMS
+	b.lastU, b.lastSeq, b.lastEventMS = 0, 0, 0
 	b.bids, b.asks = map[string]book.Level{}, map[string]book.Level{}
 	b.bookVersion++
 	return nil

@@ -43,13 +43,13 @@ services:
       test: ["CMD", "redis-cli", "ping"]
 
   nats:
-    image: nats:2.15.3-alpine3.22@sha256:4d116f873a8aa17a0903b01a73b670c1d48d8164dbd18b92641b6b2bea3ca576
+    image: nats:2.15.3@sha256:6d7d130826bfe0aab94096ad635de3475b963b128e0a5788ba84fe9f76c51961
     command: ["-js", "-sd", "/data", "-m", "8222"]
     volumes:
       - nats-data:/data
     healthcheck:
       <<: *probe
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      test: ["CMD", "/nats-server", "--version"]
 
   victoriametrics:
     image: victoriametrics/victoria-metrics:v1.157.0

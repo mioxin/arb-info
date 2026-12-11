@@ -21,6 +21,12 @@ type Signal = {
 type Snapshot = { type: "stream.snapshot.v1"; cursor: number; signals: Signal[] };
 type Change = { type: "stream.change.v1"; cursor: number; change: { type: string; signal?: Signal; episode_id?: string } };
 
+declare global {
+  interface Window {
+    __SLICE_CLOCK_RATE__?: number;
+  }
+}
+
 function formatAge(now: number, source: number) {
   return `${Math.max(0, (now - source) / 1000).toFixed(1)}s`;
 }
@@ -58,13 +64,27 @@ function SignalCard({ signal, now }: { signal: Signal; now: number }) {
 function Workspace() {
   const [signals, setSignals] = useState<Record<string, Signal>>({});
   const [now, setNow] = useState(0);
-  const clock = useRef({ serverNow: 0, observedAt: performance.now() });
+  const clock = useRef({
+    serverNow: 0,
+    observedAt: performance.now(),
+    wallMSPerVirtualMS: window.__SLICE_CLOCK_RATE__ || 1
+  });
+  const clockRequest = useRef<AbortController | null>(null);
+  const clockGeneration = useRef(0);
   const signalList = useMemo(() => Object.values(signals), [signals]);
 
   useEffect(() => {
     let alive = true;
+    const anchor = (value: number) => {
+      clock.current = {
+        ...clock.current,
+        serverNow: value,
+        observedAt: performance.now()
+      };
+    };
     const prune = () => {
-      const displayNow = clock.current.serverNow + (performance.now() - clock.current.observedAt);
+      const displayNow = clock.current.serverNow +
+        (performance.now() - clock.current.observedAt) / clock.current.wallMSPerVirtualMS;
       if (alive) {
         setNow(displayNow);
         setSignals((current) => Object.fromEntries(
@@ -73,13 +93,21 @@ function Workspace() {
       }
     };
     const syncClock = async () => {
+      if (clockRequest.current) return;
+      const generation = ++clockGeneration.current;
+      const controller = new AbortController();
+      clockRequest.current = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 500);
       try {
-        const response = await fetch("/v1/clock");
+        const response = await fetch("/v1/clock", { signal: controller.signal });
         if (!response.ok) throw new Error(`clock status ${response.status}`);
         const value = (await response.json()) as { now_ms: number };
-        clock.current = { serverNow: value.now_ms, observedAt: performance.now() };
+        if (alive && generation === clockGeneration.current) anchor(value.now_ms);
       } catch {
-        return;
+        // Local monotonic time remains authoritative while the server clock is unavailable.
+      } finally {
+        window.clearTimeout(timeout);
+        if (clockRequest.current === controller) clockRequest.current = null;
       }
     };
     void syncClock();
@@ -88,6 +116,8 @@ function Workspace() {
     const syncTimer = window.setInterval(() => void syncClock(), 1000);
     return () => {
       alive = false;
+      clockGeneration.current++;
+      clockRequest.current?.abort();
       window.clearInterval(localTimer);
       window.clearInterval(syncTimer);
     };
@@ -95,11 +125,20 @@ function Workspace() {
 
   useEffect(() => {
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/v1/stream`);
+    const anchorFromSignal = (signal: Signal) => {
+      clock.current = {
+        ...clock.current,
+        serverNow: signal.calculated_at_ms,
+        observedAt: performance.now()
+      };
+    };
     ws.onmessage = (event) => {
       const frame = JSON.parse(event.data) as Snapshot | Change;
       if (frame.type === "stream.snapshot.v1") {
+        frame.signals.forEach(anchorFromSignal);
         setSignals(Object.fromEntries(frame.signals.map((signal) => [signal.episode_id, signal])));
       } else if (frame.change.type === "signal.upsert.v1" && frame.change.signal) {
+        anchorFromSignal(frame.change.signal);
         setSignals((current) => ({ ...current, [frame.change.signal!.episode_id]: frame.change.signal! }));
       } else if (frame.change.type === "signal.withdraw.v1" && frame.change.episode_id) {
         setSignals((current) => {

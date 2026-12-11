@@ -374,7 +374,7 @@ func (e *Engine) upsert(d direction, res pricing.Result, nowMS int64) (Upsert, e
 			Buy:                signalLeg(res.Buy, buySt, buySt.Asks),
 			Sell:               signalLeg(res.Sell, sellSt, sellSt.Bids),
 			Prefunded: Prefunded{
-				BuyQuote: Money{AssetID: res.Buy.QuoteAssetID, Amount: res.ReturnDenominatorQuote},
+				BuyQuote: Money{AssetID: res.Buy.QuoteAssetID, Amount: res.RequiredPrefundedBuyQuote},
 				SellBase: Money{AssetID: res.Sell.BaseAssetID, Amount: res.RequiredPrefundedSellBase},
 			},
 			ExecutionBufferQuote:    res.ExecutionBufferQuote,

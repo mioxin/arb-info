@@ -24,6 +24,11 @@ type frame struct {
 	Change json.RawMessage `json:"change"`
 }
 
+type restSnapshot struct {
+	Cursor  int64             `json:"cursor"`
+	Signals []json.RawMessage `json:"signals"`
+}
+
 type expectation struct {
 	OpeningCursor int64 `json:"opening_cursor"`
 	Changes       []struct {
@@ -84,8 +89,10 @@ func main() {
 	}
 
 	var final state
-	ticker := time.NewTicker(50 * time.Millisecond)
+	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
+	restByCursor := map[int64]restSnapshot{}
+	lastRESTCursor := int64(-1)
 	for final.Phase != "done" {
 		select {
 		case err := <-errs:
@@ -99,6 +106,14 @@ func main() {
 			response.Body.Close()
 			if err != nil {
 				fatal("decode state", err)
+			}
+			if final.Cursor != lastRESTCursor {
+				snapshot := getSignals(addr)
+				if snapshot.Cursor != final.Cursor {
+					fatalf("REST cursor %d does not match state cursor %d", snapshot.Cursor, final.Cursor)
+				}
+				restByCursor[snapshot.Cursor] = snapshot
+				lastRESTCursor = snapshot.Cursor
 			}
 		case <-ctx.Done():
 			fatal("wait for stand", ctx.Err())
@@ -124,23 +139,32 @@ func main() {
 	if final.Cursor != expected.FinalCursor {
 		fatalf("final cursor %d want %d", final.Cursor, expected.FinalCursor)
 	}
+	finalSnapshot := getSignals(addr)
+	if finalSnapshot.Cursor != expected.FinalCursor {
+		fatalf("final REST cursor %d want %d", finalSnapshot.Cursor, expected.FinalCursor)
+	}
+	restByCursor[finalSnapshot.Cursor] = finalSnapshot
+	if len(finalSnapshot.Signals) != expected.ActiveSignals {
+		fatalf("final REST signals=%d want %d", len(finalSnapshot.Signals), expected.ActiveSignals)
+	}
+	if len(restByCursor) < len(expected.Changes)+1 {
+		fatalf("REST lifecycle observations %d want at least %d", len(restByCursor), len(expected.Changes)+1)
+	}
+	fmt.Printf("slice verify: snapshot=%d changes=%d rest_observations=%d final_cursor=%d active_signals=%d\n",
+		expected.OpeningCursor, len(changes), len(restByCursor), finalSnapshot.Cursor, len(finalSnapshot.Signals))
+}
 
+func getSignals(addr string) restSnapshot {
 	response, err := http.Get(addr + "/v1/signals")
 	if err != nil {
-		fatal("get final signals", err)
+		fatal("get signals", err)
 	}
 	defer response.Body.Close()
-	var snapshot struct {
-		Cursor  int64             `json:"cursor"`
-		Signals []json.RawMessage `json:"signals"`
-	}
+	var snapshot restSnapshot
 	if err := json.NewDecoder(response.Body).Decode(&snapshot); err != nil {
-		fatal("decode final signals", err)
+		fatal("decode signals", err)
 	}
-	if snapshot.Cursor != expected.FinalCursor || len(snapshot.Signals) != expected.ActiveSignals {
-		fatalf("final REST snapshot cursor=%d signals=%d", snapshot.Cursor, len(snapshot.Signals))
-	}
-	fmt.Printf("slice verify: snapshot=%d changes=%d final_cursor=%d active_signals=%d\n", expected.OpeningCursor, len(changes), snapshot.Cursor, len(snapshot.Signals))
+	return snapshot
 }
 
 func readFrames(ctx context.Context, conn *websocket.Conn, frames chan<- frame, errs chan<- error) {

@@ -36,8 +36,8 @@ go build -o "$out/slice-stand" ./cmd/slice-stand
   --case testdata/slice/golden-slice \
   --static frontend/dist \
   --addr "127.0.0.1:$port" \
-  --delay-start 30s \
-  --pace 5 \
+  --delay-start 5s \
+  --pace 20 \
   > "$stand_log" 2>&1 &
 stand_pid=$!
 until curl -fsS "$base/v1/state" > "$out/state-ready.json" 2>/dev/null; do

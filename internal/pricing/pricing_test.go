@@ -54,6 +54,7 @@ func TestGoldenBuy1Sell1(t *testing.T) {
 		{"sell gross", res.Sell.GrossQuote, "102"},
 		{"buy fee", res.Buy.Fee.Amount, "0.1"},
 		{"sell fee", res.Sell.Fee.Amount, "0.102"},
+		{"buy quote debit", res.RequiredPrefundedBuyQuote, "100.1"},
 		{"net", res.NetProfitQuote, "1.798"},
 		{"denominator", res.ReturnDenominatorQuote, "100.1"},
 		{"pct", res.ReturnOnPurchaseCostPct, "1.7962038"},
@@ -71,6 +72,26 @@ func TestGoldenBuy1Sell1(t *testing.T) {
 	}
 	if fmt.Sprint(res.Assumptions) != fmt.Sprint([]string{AsmPreplacedSellBase}) {
 		t.Fatalf("assumptions: %v", res.Assumptions)
+	}
+}
+
+func TestBaseBuyFeeKeepsQuoteDebitAtGrossCost(t *testing.T) {
+	r := goldenRoute()
+	r.BuyFee = Fee{RateFraction: "0.001", AssetID: "synthetic:BTC", Settlement: SettlementBase}
+	res, err := Execute(Request{
+		PresetVersion: "demo-preset-1",
+		Route:         r, RequestedQuote: "100.10",
+		ExecutionBufferQuote: "0", RebalancingQuote: "0",
+		PrefundedSellBase: "2",
+	})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if res.RequiredPrefundedBuyQuote != "100" {
+		t.Fatalf("buy quote debit %q want 100", res.RequiredPrefundedBuyQuote)
+	}
+	if res.ReturnDenominatorQuote != "100.1" {
+		t.Fatalf("return denominator %q want 100.1", res.ReturnDenominatorQuote)
 	}
 }
 

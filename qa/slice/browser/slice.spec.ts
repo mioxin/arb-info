@@ -15,6 +15,12 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     };
     await page.addInitScript(trackSocket);
     await mobile.addInitScript(trackSocket);
+    let releaseClock!: () => void;
+    const hangingClock = new Promise<void>((resolve) => { releaseClock = resolve; });
+    await page.route("**/v1/clock", async (route) => {
+      await hangingClock;
+      await route.abort();
+    });
     await Promise.all([page.goto("/"), mobile.goto("/")]);
 
     const desktopCard = page.locator('[data-testid^="signal-"]');
@@ -31,6 +37,16 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     await expect(desktopCard).toContainText("synthetic:BTC");
     await expect(desktopCard).toContainText("synthetic:USDT");
     await expect(mobileCard).toContainText("1.798 USDT");
+    await expect(desktopCard).toContainText("1.2972028%", { timeout: 45000 });
+    await expect(mobileCard).toContainText("1.2972028%", { timeout: 45000 });
+    const newEpisodeCard = page.locator('[data-testid="signal-binance-buy-bybit-sell-1100-2"]');
+    const newMobileEpisodeCard = mobile.locator('[data-testid="signal-binance-buy-bybit-sell-1100-2"]');
+    await expect(newEpisodeCard).toBeVisible({ timeout: 45000 });
+    await expect(newMobileEpisodeCard).toBeVisible({ timeout: 45000 });
+    await page.screenshot({
+      path: testInfo.outputPath("signal-recomputed.png"),
+      fullPage: true
+    });
     await mobile.screenshot({
       path: testInfo.outputPath("signal-mobile.png"),
       fullPage: true
@@ -40,18 +56,12 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
       fullPage: true
     });
 
-    let releaseClock!: () => void;
-    const hangingClock = new Promise<void>((resolve) => { releaseClock = resolve; });
-    await page.route("**/v1/clock", async (route) => {
-      await hangingClock;
-      await route.abort();
-    });
     await mobile.route("**/v1/clock", (route) => route.abort());
     await page.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
     await mobile.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
     await Promise.all([
-      expect(desktopCard).toBeHidden({ timeout: 15000 }),
-      expect(mobileCard).toBeHidden({ timeout: 15000 })
+      expect(newEpisodeCard).toBeHidden({ timeout: 15000 }),
+      expect(newMobileEpisodeCard).toBeHidden({ timeout: 15000 })
     ]);
     await expect(page.getByTestId("empty-state")).toBeVisible();
     await expect(mobile.getByTestId("empty-state")).toBeVisible();

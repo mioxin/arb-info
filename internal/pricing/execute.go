@@ -642,6 +642,17 @@ func execute(req Request) (Result, error) {
 		return res, err
 	}
 	res.Sell.Fee = sellFeeRes
+	if r.BuyFee.Settlement == SettlementQuote && buyFeeQ != nil {
+		buyDebit, err := add(grossBuy, buyFeeQ)
+		if err != nil {
+			return res, err
+		}
+		res.RequiredPrefundedBuyQuote = text(buyDebit)
+	} else if r.BuyFee.Settlement == SettlementQuote {
+		res.RequiredPrefundedBuyQuote = ""
+	} else {
+		res.RequiredPrefundedBuyQuote = text(grossBuy)
+	}
 	if r.BuyFee.RateFraction == "" {
 		exclusions = append(exclusions, ExclUnknownFeeRate)
 	}

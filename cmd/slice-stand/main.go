@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -114,7 +115,7 @@ func main() {
 		state.mu.RUnlock()
 		writeJSON(w, map[string]int64{"now_ms": now})
 	})
-	mux.Handle("/", staticHandler(*staticDir))
+	mux.Handle("/", staticHandler(*staticDir, *pace))
 
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -218,6 +219,7 @@ func replay(state *runtimeState, store *api.Store, eng *engine.Engine, cfg confi
 		applyMutations(state, store, eng.Sweep(now))
 	}
 	state.setClock(end)
+	applyMutations(state, store, eng.Sweep(end))
 	state.setPhase("done")
 }
 
@@ -264,11 +266,30 @@ func writeJSON(w http.ResponseWriter, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-func staticHandler(dir string) http.Handler {
+func staticHandler(dir string, wallMSPerVirtualMS float64) http.Handler {
 	if _, err := os.Stat(dir); err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "frontend is not built", http.StatusNotFound)
 		})
 	}
-	return http.FileServer(http.Dir(dir))
+	index, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	if err != nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "frontend index is not available", http.StatusNotFound)
+		})
+	}
+	if wallMSPerVirtualMS <= 0 {
+		wallMSPerVirtualMS = 1
+	}
+	config := []byte(fmt.Sprintf("<script>window.__SLICE_CLOCK_RATE__=%g;</script>", wallMSPerVirtualMS))
+	index = bytes.Replace(index, []byte("</head>"), append(config, []byte("</head>")...), 1)
+	files := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(index)
+			return
+		}
+		files.ServeHTTP(w, r)
+	})
 }
