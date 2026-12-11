@@ -43,7 +43,7 @@ services:
       test: ["CMD", "redis-cli", "ping"]
 
   nats:
-    image: nats:2.12.15-alpine@sha256:b270f5e2428354c0335612694d7dd2fb588148e567a5757fdff325ef9c9332e6
+    image: nats:2.15.3-alpine3.22@sha256:4d116f873a8aa17a0903b01a73b670c1d48d8164dbd18b92641b6b2bea3ca576
     command: ["-js", "-sd", "/data", "-m", "8222"]
     volumes:
       - nats-data:/data
