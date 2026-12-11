@@ -140,7 +140,9 @@ func (b *Book) ApplyDelta(f Frame, receivedAtMS int64) error {
 	if !b.snapshotted || b.invalidCause != "" {
 		return nil
 	}
-	if f.Data.U <= b.lastU && f.Data.Seq <= b.lastSeq {
+	if f.CTS < b.lastEventMS ||
+		f.Data.Seq < b.lastSeq ||
+		(f.Data.Seq == b.lastSeq && f.Data.U <= b.lastU) {
 		return nil
 	}
 	for _, l := range f.Data.B {

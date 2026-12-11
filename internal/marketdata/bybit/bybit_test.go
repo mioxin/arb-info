@@ -239,6 +239,24 @@ func TestRestartSnapshotMayResetUWhenSeqAdvances(t *testing.T) {
 	}
 }
 
+func TestPreRestartDeltaCannotRollBackRestartedBook(t *testing.T) {
+	b := New(testConfig())
+	restarted := snapFrame([][]string{{"99", "1"}}, [][]string{{"100", "1"}}, 1100)
+	restarted.Data.U, restarted.Data.Seq = 1, 4
+	if err := b.ApplySnapshot(restarted, 1110); err != nil {
+		t.Fatalf("restart snapshot: %v", err)
+	}
+	old := deltaFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1040)
+	old.Data.U, old.Data.Seq = 30, 3
+	if err := b.ApplyDelta(old, 1120); err != nil {
+		t.Fatalf("old delta: %v", err)
+	}
+	st := b.State()
+	if st.Bids[0].Price != "99" || st.BookVersion != 1 || *st.SourceTimeMS != 1100 {
+		t.Fatalf("pre-restart delta was accepted: %+v", st)
+	}
+}
+
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame(
