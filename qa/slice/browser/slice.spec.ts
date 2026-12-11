@@ -4,6 +4,17 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
   await page.setViewportSize({ width: 1440, height: 900 });
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
+    const trackSocket = () => {
+      const OriginalWebSocket = window.WebSocket;
+      (window as unknown as { WebSocket: typeof WebSocket }).WebSocket = function (...args: ConstructorParameters<typeof WebSocket>) {
+        const socket = new OriginalWebSocket(...args);
+        (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket = socket;
+        return socket;
+      } as unknown as typeof WebSocket;
+      (window as unknown as { WebSocket: typeof WebSocket }).WebSocket.prototype = OriginalWebSocket.prototype;
+    };
+    await page.addInitScript(trackSocket);
+    await mobile.addInitScript(trackSocket);
     await Promise.all([page.goto("/"), mobile.goto("/")]);
 
     const desktopCard = page.locator('[data-testid^="signal-"]');
@@ -29,6 +40,10 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
       fullPage: true
     });
 
+    await page.route("**/v1/clock", (route) => route.abort());
+    await mobile.route("**/v1/clock", (route) => route.abort());
+    await page.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
+    await mobile.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
     await Promise.all([
       expect(desktopCard).toBeHidden({ timeout: 15000 }),
       expect(mobileCard).toBeHidden({ timeout: 15000 })

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
@@ -58,17 +58,26 @@ function SignalCard({ signal, now }: { signal: Signal; now: number }) {
 function Workspace() {
   const [signals, setSignals] = useState<Record<string, Signal>>({});
   const [now, setNow] = useState(0);
+  const clock = useRef({ serverNow: 0, observedAt: performance.now() });
   const signalList = useMemo(() => Object.values(signals), [signals]);
 
   useEffect(() => {
     let alive = true;
     const tick = async () => {
-      const response = await fetch("/v1/clock");
-      const value = (await response.json()) as { now_ms: number };
+      let displayNow = clock.current.serverNow + (performance.now() - clock.current.observedAt);
+      try {
+        const response = await fetch("/v1/clock");
+        if (!response.ok) throw new Error(`clock status ${response.status}`);
+        const value = (await response.json()) as { now_ms: number };
+        clock.current = { serverNow: value.now_ms, observedAt: performance.now() };
+        displayNow = value.now_ms;
+      } catch {
+        displayNow = clock.current.serverNow + (performance.now() - clock.current.observedAt);
+      }
       if (alive) {
-        setNow(value.now_ms);
+        setNow(displayNow);
         setSignals((current) => Object.fromEntries(
-          Object.entries(current).filter(([, signal]) => signal.expires_at_ms >= value.now_ms)
+          Object.entries(current).filter(([, signal]) => signal.expires_at_ms >= displayNow)
         ));
       }
     };

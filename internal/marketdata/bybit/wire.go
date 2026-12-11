@@ -22,8 +22,8 @@ const (
 )
 
 // FrameKind enumerates the replay stream's control vocabulary. Depth
-// payloads keep the venue's documented wire fields (topic, type, ts, data
-// with s/u/seq/cts/b/a) so replay exercises the same decode path as native
+// payloads keep the venue's documented wire fields (topic, type, ts, cts,
+// data with s/u/seq/b/a) so replay exercises the same decode path as native
 // transport: an original Bybit frame decodes without a recorder envelope.
 const (
 	KindSnapshot  = "snapshot"
@@ -138,15 +138,22 @@ func resolve(w eventWire, n int) (Event, error) {
 	default:
 		return Event{}, fmt.Errorf("bybit: event %d: unknown frame type %q", n, *w.Type)
 	}
-	return Event{
+	ev := Event{
 		Kind:         *w.Type,
 		Frame:        Frame{Topic: *w.Topic, Type: *w.Type, TS: *w.TS, CTS: *w.CTS, Data: *w.Data},
 		ReceivedAtMS: *w.ReceivedAtMS,
-	}, nil
+	}
+	if w.Epoch != nil {
+		ev.Epoch = *w.Epoch
+	}
+	return ev, nil
 }
 
 // Apply feeds one recorded event into the Book.
 func (b *Book) Apply(ev Event) error {
+	if ev.Kind != KindEpoch && ev.Epoch != "" && ev.Epoch != b.cfg.Epoch {
+		return fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.cfg.Epoch)
+	}
 	switch ev.Kind {
 	case KindSnapshot:
 		return b.ApplySnapshot(ev.Frame, ev.ReceivedAtMS)
@@ -156,9 +163,6 @@ func (b *Book) Apply(ev Event) error {
 		return b.Interrupt(ev.Reason, ev.ReceivedAtMS)
 	case KindEpoch:
 		return b.NewEpoch(ev.Epoch, ev.ReceivedAtMS)
-	}
-	if ev.Epoch != "" && ev.Epoch != b.cfg.Epoch {
-		return fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.cfg.Epoch)
 	}
 	return fmt.Errorf("bybit: unknown event kind %q", ev.Kind)
 }
