@@ -79,6 +79,12 @@ type restSignalView struct {
 	ReturnDenominatorQuote  string `json:"return_denominator_quote"`
 	ReturnOnPurchaseCostPct string `json:"return_on_purchase_cost_pct"`
 	ExpiresAtMS             int64  `json:"expires_at_ms"`
+	Buy                     *struct {
+		BookEpoch string `json:"book_epoch"`
+	} `json:"buy"`
+	Sell *struct {
+		BookEpoch string `json:"book_epoch"`
+	} `json:"sell"`
 }
 
 type expectation struct {
@@ -306,6 +312,9 @@ func assertRESTSnapshot(snapshot restSnapshot, expected expectation) {
 	}
 	want := expected.Changes[snapshot.Cursor-1]
 	got := snapshot.Signals[0]
+	if got.Buy == nil || got.Sell == nil || got.Buy.BookEpoch == "" || got.Sell.BookEpoch == "" {
+		fatalf("REST cursor %d signal is missing trading legs", snapshot.Cursor)
+	}
 	if got.EpisodeID != want.EpisodeID || got.Revision != want.Revision ||
 		got.NetProfitQuote != want.NetProfitQuote ||
 		got.ReturnDenominatorQuote != want.ReturnDenominatorQuote ||
@@ -357,6 +366,7 @@ func assertChange(f frame, streamEpoch string, want struct {
 	}
 	var mutation struct {
 		Type          string `json:"type"`
+		Epoch         string `json:"epoch"`
 		EpisodeID     string `json:"episode_id"`
 		Revision      int64  `json:"revision"`
 		Reason        string `json:"reason"`
@@ -380,7 +390,7 @@ func assertChange(f frame, streamEpoch string, want struct {
 	if err := json.Unmarshal(f.Change, &mutation); err != nil {
 		fatal("decode mutation", err)
 	}
-	if mutation.Type != want.Type {
+	if mutation.Type != want.Type || mutation.Epoch == "" {
 		fatalf("cursor %d mutation %q want %q", want.Cursor, mutation.Type, want.Type)
 	}
 	if mutation.Type == "signal.upsert.v1" {
