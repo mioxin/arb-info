@@ -54,7 +54,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "wget -qO- 'http://127.0.0.1:8222/healthz?js-enabled-only=true' | grep -q '\"status\":\"ok\"' && wget -qO- 'http://127.0.0.1:8222/jsz' | grep -q '\"config\"'"
+          "health=$$(wget -qO- 'http://127.0.0.1:8222/healthz?js-enabled-only=true') && jsz=$$(wget -qO- 'http://127.0.0.1:8222/jsz') && printf '%s' \"$$health\" | grep -q '\"status\":\"ok\"' && ! printf '%s' \"$$jsz\" | grep -q '\"disabled\":true' && printf '%s' \"$$jsz\" | grep -q '\"config\"'"
         ]
 
   victoriametrics:

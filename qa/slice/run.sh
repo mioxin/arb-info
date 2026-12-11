@@ -16,6 +16,14 @@ cleanup() {
     kill "$stand_pid" 2>/dev/null || true
     wait "$stand_pid" 2>/dev/null || true
   fi
+  if [[ -n "${browser_pid:-}" ]]; then
+    kill "$browser_pid" 2>/dev/null || true
+    wait "$browser_pid" 2>/dev/null || true
+  fi
+  if [[ -n "${verify_pid:-}" ]]; then
+    kill "$verify_pid" 2>/dev/null || true
+    wait "$verify_pid" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 
@@ -48,6 +56,11 @@ until curl -fsS "$base/v1/state" > "$out/state-ready.json" 2>/dev/null; do
 done
 echo "PASS stand ready"
 
+echo "== HTTP/WS lifecycle verifier =="
+set +e
+go run ./cmd/slice-verify "$base" > "$verify_log" 2>&1 &
+verify_pid=$!
+
 echo "== Playwright browser lifecycle =="
 browser_path=""
 if command -v google-chrome >/dev/null 2>&1; then
@@ -59,12 +72,10 @@ SLICE_BASE_URL="$base" SLICE_CHROMIUM_PATH="$browser_path" \
   bash -c 'cd qa/slice/browser && npm test' > "$out/browser.log" 2>&1 &
 browser_pid=$!
 
-echo "== HTTP/WS lifecycle verifier =="
-set +e
-go run ./cmd/slice-verify "$base" > "$verify_log" 2>&1
-verify_status=$?
 wait "$browser_pid"
 browser_status=$?
+wait "$verify_pid"
+verify_status=$?
 set -e
 cat "$verify_log"
 cat "$out/browser.log"

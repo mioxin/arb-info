@@ -138,6 +138,29 @@ func main() {
 			fatal("read final stream changes", ctx.Err())
 		}
 	}
+	quiet := time.NewTimer(250 * time.Millisecond)
+	defer quiet.Stop()
+	for {
+		select {
+		case f := <-frames:
+			changes = append(changes, f)
+			if len(changes) > len(expected.Changes) {
+				fatalf("got surplus WebSocket frame at cursor %d", f.Cursor)
+			}
+			if !quiet.Stop() {
+				select {
+				case <-quiet.C:
+				default:
+				}
+			}
+			quiet.Reset(250 * time.Millisecond)
+		case err := <-errs:
+			fatal("read trailing stream changes", err)
+		case <-quiet.C:
+			goto drained
+		}
+	}
+drained:
 	if len(changes) != len(expected.Changes) {
 		fatalf("got %d change frames, want %d", len(changes), len(expected.Changes))
 	}

@@ -15,6 +15,7 @@ package bybit
 
 import (
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -50,6 +51,8 @@ type Book struct {
 	bookVersion    int64
 	lastEventMS    int64
 	lastReceivedMS int64
+	lastSnapshot   Frame
+	hasSnapshot    bool
 	requireEpoch   bool
 	retiredEpochs  map[string]struct{}
 	bids           map[string]book.Level
@@ -94,10 +97,15 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 	if err := validateSideMap(asks, "asks", true); err != nil {
 		return err
 	}
+	if b.snapshotted && b.invalidCause == "" && b.hasSnapshot && reflect.DeepEqual(b.lastSnapshot, f) {
+		return nil
+	}
 	b.bids, b.asks = bids, asks
 	b.applySeq(f, receivedAtMS)
 	b.snapshotted = true
 	b.invalidCause = ""
+	b.lastSnapshot = f
+	b.hasSnapshot = true
 	b.bookVersion++
 	return nil
 }
@@ -163,6 +171,7 @@ func (b *Book) NewEpoch(epoch string, receivedAtMS int64) error {
 	b.invalidCause = book.ReasonSyncing
 	b.lastReceivedMS = receivedAtMS
 	b.lastU, b.lastSeq, b.lastEventMS = 0, 0, 0
+	b.hasSnapshot = false
 	b.bids, b.asks = map[string]book.Level{}, map[string]book.Level{}
 	b.bookVersion++
 	return nil

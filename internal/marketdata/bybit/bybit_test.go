@@ -95,6 +95,22 @@ func TestSecondSnapshotReplacesBothSides(t *testing.T) {
 	}
 }
 
+func TestDuplicateSnapshotDoesNotAdvanceBookVersion(t *testing.T) {
+	b := New(testConfig())
+	frame := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
+	if err := b.ApplySnapshot(frame, 1010); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	before := b.State()
+	if err := b.ApplySnapshot(frame, 1110); err != nil {
+		t.Fatalf("duplicate snapshot: %v", err)
+	}
+	after := b.State()
+	if after.BookVersion != before.BookVersion || *after.SourceTimeMS != *before.SourceTimeMS {
+		t.Fatalf("duplicate snapshot changed state: before=%+v after=%+v", before, after)
+	}
+}
+
 func TestDeltaAbsoluteSizeAndZeroDelete(t *testing.T) {
 	b := New(testConfig())
 	if err := b.ApplySnapshot(snapFrame(
