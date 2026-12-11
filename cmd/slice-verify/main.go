@@ -357,6 +357,10 @@ func validateSignalPayload(raw json.RawMessage) {
 				if !ok || string(value) == "null" {
 					fatalf("signal payload %s level %d is missing required field %q", field, i, required)
 				}
+				var text string
+				if err := json.Unmarshal(value, &text); err != nil || text == "" {
+					fatalf("signal payload %s level %d field %q must be a nonempty string", field, i, required)
+				}
 			}
 		}
 		var fee map[string]json.RawMessage
@@ -387,6 +391,10 @@ func validateSignalPayload(raw json.RawMessage) {
 			fieldValue, fieldOK := money[moneyField]
 			if !fieldOK || string(fieldValue) == "null" {
 				fatalf("signal payload prefunded %s is missing required field %q", required, moneyField)
+			}
+			var text string
+			if err := json.Unmarshal(fieldValue, &text); err != nil || text == "" {
+				fatalf("signal payload prefunded %s field %q must be a nonempty string", required, moneyField)
 			}
 		}
 	}
