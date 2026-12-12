@@ -195,6 +195,12 @@ func (b *Book) invalidate(cause string, receivedAtMS int64) {
 	}
 	if receivedAtMS < 0 || receivedAtMS > maxCounter {
 		cutoff = b.lastEventMS
+		if b.invalidatedAtMS < cutoff {
+			b.invalidatedAtMS = cutoff
+		}
+		b.invalidCause = book.ReasonInvalidBook
+		b.bookVersion++
+		return
 	}
 	if b.invalidatedAtMS > cutoff {
 		if receivedAtMS >= 0 && receivedAtMS <= maxCounter && receivedAtMS > b.lastReceivedMS {
