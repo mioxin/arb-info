@@ -1,0 +1,5 @@
+{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1020,"cts":1020,"data":{"s":"BTCUSDT","u":1,"seq":1,"b":[["102","2"]],"a":[["103","1"]]},"receivedAtMs":1020}
+{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1030,"cts":1030,"data":{"s":"BTCUSDT","u":2,"seq":2,"b":[["102","0"],["101.5","2"]],"a":[]},"receivedAtMs":1030}
+{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1040,"cts":1040,"data":{"s":"BTCUSDT","u":3,"seq":3,"b":[["101.5","0"],["99.4","2"]],"a":[]},"receivedAtMs":1040}
+{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1100,"cts":1100,"data":{"s":"BTCUSDT","u":4,"seq":4,"b":[["102","2"]],"a":[["103","1"]]},"receivedAtMs":1100}
+{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1700,"cts":1700,"data":{"s":"BTCUSDT","u":5,"seq":5,"b":[["102","2"]],"a":[]},"receivedAtMs":1700}

@@ -12,3 +12,11 @@ qa-smoke:
 .PHONY: qa-book
 qa-book:
 	bash qa/book/run.sh
+
+.PHONY: qa-pricing
+qa-pricing:
+	bash qa/pricing/run.sh
+
+.PHONY: qa-slice
+qa-slice:
+	bash qa/slice/run.sh
