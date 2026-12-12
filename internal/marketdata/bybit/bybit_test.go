@@ -518,6 +518,9 @@ func TestRejectedDeltaWithInvalidTimestampInvalidatesReadyBook(t *testing.T) {
 	if ready, reason := b.Readiness(1010); ready || reason != book.ReasonInvalidBook {
 		t.Fatalf("invalid timestamp must invalidate ready book: ready=%v reason=%q", ready, reason)
 	}
+	if got := b.State().ReceivedAtMS; got != 1010 {
+		t.Fatalf("invalid timestamp must preserve trusted receipt: got %d", got)
+	}
 	replay := snapFrame([][]string{{"101", "1"}}, [][]string{{"100", "1"}}, 1000)
 	if err := b.ApplySnapshot(replay, 1020); err != nil {
 		t.Fatalf("replayed snapshot: %v", err)
