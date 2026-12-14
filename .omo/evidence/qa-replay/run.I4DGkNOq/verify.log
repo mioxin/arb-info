@@ -1,0 +1,28 @@
+20:45:59.181496 phase 1: archive healthy (40 s)
+20:46:39.181889 phase 2: object store stopped (25 s)
+20:47:05.947145 PASS 9a archive failure while the engine works: market-data ready=true, states during outage=642, engine ready=true, markets reporting failure=2/2
+20:47:06.291463 phase 3: archive recovered (45 s)
+20:48:14.520435 PASS 1 intermediate books (binance:BTC/USDT): 414 control books, 414 reproduced; 0 unexpected non-exact; no mismatch
+20:48:14.520444 PASS 2 level deletion (binance:BTC/USDT): 327 deletion points reproduced
+20:48:14.520446 PASS 5 disruptions (binance:BTC/USDT): 227 invalid points, 227 not ready on replay
+20:48:14.576272 PASS 3 replay from empty state (binance:BTC/USDT): index=0 gap=true empty checkpoint=true; replay exact=true ready=false applied=1
+20:48:14.691610 PASS 4 segment boundaries (binance:BTC/USDT): 18 pairs, 18 agree (no mismatch), 6 syncing checkpoints with buffered deltas
+20:48:14.752431 PASS 9b archive gap recorded (binance:BTC/USDT): manifest index 11 incomplete [{1797263199140 1797263214190}]; inside exact=false reason=archive_gap; after exact=true
+20:48:37.724243 PASS 1 intermediate books (bybit:BTC/USDT): 439 control books, 439 reproduced; 0 unexpected non-exact; no mismatch
+20:48:37.724262 PASS 2 level deletion (bybit:BTC/USDT): 339 deletion points reproduced
+20:48:37.724265 PASS 5 disruptions (bybit:BTC/USDT): 207 invalid points, 207 not ready on replay
+20:48:37.782505 PASS 3 replay from empty state (bybit:BTC/USDT): index=0 gap=true empty checkpoint=true; replay exact=true ready=false applied=1
+20:48:37.925270 PASS 4 segment boundaries (bybit:BTC/USDT): 18 pairs, 18 agree (no mismatch), 6 syncing checkpoints with buffered deltas
+20:48:37.988439 PASS 9b archive gap recorded (bybit:BTC/USDT): manifest index 11 incomplete [{1797263199191 1797263214192}]; inside exact=false reason=archive_gap; after exact=true
+20:48:39.993296 PASS 10 metric series and labels: 12 series, 0 unexpected labels
+20:48:39.997665 PASS 10 per-second samples (binance:BTC/USDT): 113 ready points (whole=true contiguous=true), 76 ready seconds, 76 best-bid points (only ready=true)
+20:48:41.204601 PASS 10 best bid equals replay (binance:BTC/USDT): 31 compared, 31 equal
+20:48:41.208088 PASS 10 per-second samples (bybit:BTC/USDT): 113 ready points (whole=true contiguous=true), 76 ready seconds, 76 best-bid points (only ready=true)
+20:48:42.385854 PASS 10 best bid equals replay (bybit:BTC/USDT): 33 compared, 33 equal
+20:48:42.491890 PASS 6 missing segment: both objects deleted (binance:BTC/USDT): inside exact=false reason=missing_segment resume=1797263168989; at resume exact=true
+20:48:42.555681 PASS 6 missing segment: object deleted (binance:BTC/USDT): inside exact=false reason=missing_segment resume=1797263179039; at resume exact=true
+20:48:42.608700 PASS 6 missing segment: manifest deleted (binance:BTC/USDT): inside exact=false reason=missing_segment resume=1797263189090; at resume exact=true
+20:48:42.667486 PASS 7 corrupt segment: flipped byte (binance:BTC/USDT): inside exact=false reason=corrupt_segment resume=1797263249290; at resume exact=true
+20:48:42.721660 PASS 7 corrupt segment: unparsable manifest (binance:BTC/USDT): inside exact=false reason=corrupt_segment resume=1797263259290; at resume exact=true
+20:48:42.830540 PASS 8 retention boundary (bybit:BTC/USDT): deleted 5, only younger keys left=true; before exact=false reason=retention resume=1797263174091; at boundary exact=true
+20:48:42.831369 all 24 scenarios passed

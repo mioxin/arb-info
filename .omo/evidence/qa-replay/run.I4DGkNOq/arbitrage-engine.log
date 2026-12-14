@@ -1,0 +1,6 @@
+2026/12/14 20:45:58 INFO engine runtime ready epoch=e6968b9c0290481a engines=3
+2026/12/14 20:45:58 INFO listening service=arbitrage-engine address=127.0.0.1:33733
+2026/12/14 20:45:58 INFO projection epoch created; requesting engine refresh epoch=proj-288f153f06821fef
+2026/12/14 20:46:28 INFO engine runtime publisher="enqueued=0 acked=0 duplicate=0 dropped=0 failed=0" dropped_books=0 history_pending=0 projection_pending=0
+2026/12/14 20:46:58 INFO engine runtime publisher="enqueued=857 acked=857 duplicate=0 dropped=0 failed=0" dropped_books=0 history_pending=0 projection_pending=0
+2026/12/14 20:47:28 INFO engine runtime publisher="enqueued=1760 acked=1760 duplicate=0 dropped=0 failed=0" dropped_books=0 history_pending=0 projection_pending=0

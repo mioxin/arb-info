@@ -1,0 +1,23 @@
+{
+  "mode": "synthetic",
+  "catalog_version": 1,
+  "max_age_ms": 2000,
+  "markets": [
+    {
+      "exchange": "binance",
+      "instrument": "BTC/USDT",
+      "asset_id": "synthetic:BTC",
+      "base_asset_id": "synthetic:BTC",
+      "quote_asset_id": "synthetic:USDT",
+      "synthetic": {"seed": 1, "rate_per_second": 20, "mid_cents": 10000, "levels": 20, "reconnect_every": "40s", "sync_for": "6s", "gap_every": "55s", "duplicate_every": 50}
+    },
+    {
+      "exchange": "bybit",
+      "instrument": "BTC/USDT",
+      "asset_id": "synthetic:BTC",
+      "base_asset_id": "synthetic:BTC",
+      "quote_asset_id": "synthetic:USDT",
+      "synthetic": {"seed": 2, "rate_per_second": 20, "mid_cents": 10030, "tick_cents": 10, "levels": 20, "reconnect_every": "47s", "sync_for": "6s", "gap_every": "61s", "duplicate_every": 50}
+    }
+  ]
+}

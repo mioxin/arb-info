@@ -15,11 +15,17 @@ services:
     <<: *service
     build: {context: ., args: {SERVICE: market-data}}
     env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/s3.env
+    # The archive and metric store are not readiness dependencies: their
+    # outages show on /v1/archive/status (docs/decisions/archive.md).
     environment:
-      READINESS_URLS: http://nats:8222/healthz?js-enabled-only=true,http://victoriametrics:8428/health
-      S3_BUCKET: arb-archive
-      S3_ENDPOINT: http://s3:8333
+      <<: *broker
+      NATS_URL: nats://nats:4222
+      MARKET_FEEDS: /etc/arb/feeds.json
+      ARCHIVE_S3_BUCKET: arb-archive
+      ARCHIVE_S3_ENDPOINT: http://s3:8333
       AWS_REGION: us-east-1
+      METRICS_URL: http://victoriametrics:8428
+    volumes: [./deploy/feeds/demo.json:/etc/arb/feeds.json:ro]
     depends_on:
       nats: {condition: service_healthy}
       victoriametrics: {condition: service_healthy}

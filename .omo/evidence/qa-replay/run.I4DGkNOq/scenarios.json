@@ -1,0 +1,146 @@
+[
+  {
+    "scenario": "9a archive failure while the engine works",
+    "expected": "S3 down 25 s: market-data /ready 200, book states flowing, engine /ready 200, status shows failure and incomplete interval for every market",
+    "observed": "market-data ready=true, states during outage=642, engine ready=true, markets reporting failure=2/2",
+    "passed": true
+  },
+  {
+    "scenario": "1 intermediate books (binance:BTC/USDT)",
+    "expected": "\u003e= 20 control books, every one reproduced exactly (all levels, decimal strings), exact and ready; non-exact replay only around the outage",
+    "observed": "414 control books, 414 reproduced; 0 unexpected non-exact; no mismatch",
+    "passed": true
+  },
+  {
+    "scenario": "2 level deletion (binance:BTC/USDT)",
+    "expected": "\u003e= 1 control point right after a level deletion, reproduced with the level gone",
+    "observed": "327 deletion points reproduced",
+    "passed": true
+  },
+  {
+    "scenario": "5 disruptions (binance:BTC/USDT)",
+    "expected": "\u003e= 10 points where the control expects an invalid book (reconnect, injected gap); replay is exact and not ready at each",
+    "observed": "227 invalid points, 227 not ready on replay",
+    "passed": true
+  },
+  {
+    "scenario": "3 replay from empty state (binance:BTC/USDT)",
+    "expected": "the run's first segment (index 0, gap) starts from the empty syncing book; replay at its open (only the opening snapshot applied) is exact and not ready",
+    "observed": "index=0 gap=true empty checkpoint=true; replay exact=true ready=false applied=1",
+    "passed": true
+  },
+  {
+    "scenario": "4 segment boundaries (binance:BTC/USDT)",
+    "expected": "replaying all of segment k equals segment k+1's checkpoint for every adjacent pair; \u003e= 1 checkpoint taken while syncing with buffered deltas",
+    "observed": "18 pairs, 18 agree (no mismatch), 6 syncing checkpoints with buffered deltas",
+    "passed": true
+  },
+  {
+    "scenario": "9b archive gap recorded (binance:BTC/USDT)",
+    "expected": "after S3 returns, the next manifest has gap=true and the incomplete interval; replay inside it is not exact; replay at that manifest's start is exact",
+    "observed": "manifest index 11 incomplete [{1797263199140 1797263214190}]; inside exact=false reason=archive_gap; after exact=true",
+    "passed": true
+  },
+  {
+    "scenario": "1 intermediate books (bybit:BTC/USDT)",
+    "expected": "\u003e= 20 control books, every one reproduced exactly (all levels, decimal strings), exact and ready; non-exact replay only around the outage",
+    "observed": "439 control books, 439 reproduced; 0 unexpected non-exact; no mismatch",
+    "passed": true
+  },
+  {
+    "scenario": "2 level deletion (bybit:BTC/USDT)",
+    "expected": "\u003e= 1 control point right after a level deletion, reproduced with the level gone",
+    "observed": "339 deletion points reproduced",
+    "passed": true
+  },
+  {
+    "scenario": "5 disruptions (bybit:BTC/USDT)",
+    "expected": "\u003e= 10 points where the control expects an invalid book (reconnect, injected gap); replay is exact and not ready at each",
+    "observed": "207 invalid points, 207 not ready on replay",
+    "passed": true
+  },
+  {
+    "scenario": "3 replay from empty state (bybit:BTC/USDT)",
+    "expected": "the run's first segment (index 0, gap) starts from the empty syncing book; replay at its open (only the opening snapshot applied) is exact and not ready",
+    "observed": "index=0 gap=true empty checkpoint=true; replay exact=true ready=false applied=1",
+    "passed": true
+  },
+  {
+    "scenario": "4 segment boundaries (bybit:BTC/USDT)",
+    "expected": "replaying all of segment k equals segment k+1's checkpoint for every adjacent pair; \u003e= 1 checkpoint taken while syncing with buffered deltas",
+    "observed": "18 pairs, 18 agree (no mismatch), 6 syncing checkpoints with buffered deltas",
+    "passed": true
+  },
+  {
+    "scenario": "9b archive gap recorded (bybit:BTC/USDT)",
+    "expected": "after S3 returns, the next manifest has gap=true and the incomplete interval; replay inside it is not exact; replay at that manifest's start is exact",
+    "observed": "manifest index 11 incomplete [{1797263199191 1797263214192}]; inside exact=false reason=archive_gap; after exact=true",
+    "passed": true
+  },
+  {
+    "scenario": "10 metric series and labels",
+    "expected": "arb_l2_* series count = markets x 6 = 12; labels only exchange and instrument",
+    "observed": "12 series, 0 unexpected labels",
+    "passed": true
+  },
+  {
+    "scenario": "10 per-second samples (binance:BTC/USDT)",
+    "expected": "arb_l2_ready: one point per whole second, contiguous, covering the ~112 s run; prices exactly in the ready seconds",
+    "observed": "113 ready points (whole=true contiguous=true), 76 ready seconds, 76 best-bid points (only ready=true)",
+    "passed": true
+  },
+  {
+    "scenario": "10 best bid equals replay (binance:BTC/USDT)",
+    "expected": "\u003e= 20 sampled seconds: arb_l2_best_bid at t equals the best bid of replay(at = t)",
+    "observed": "31 compared, 31 equal",
+    "passed": true
+  },
+  {
+    "scenario": "10 per-second samples (bybit:BTC/USDT)",
+    "expected": "arb_l2_ready: one point per whole second, contiguous, covering the ~112 s run; prices exactly in the ready seconds",
+    "observed": "113 ready points (whole=true contiguous=true), 76 ready seconds, 76 best-bid points (only ready=true)",
+    "passed": true
+  },
+  {
+    "scenario": "10 best bid equals replay (bybit:BTC/USDT)",
+    "expected": "\u003e= 20 sampled seconds: arb_l2_best_bid at t equals the best bid of replay(at = t)",
+    "observed": "33 compared, 33 equal",
+    "passed": true
+  },
+  {
+    "scenario": "6 missing segment: both objects deleted (binance:BTC/USDT)",
+    "expected": "replay inside the segment is not exact with missing_segment, resume_at_ms is the next segment's start 1797263168989, replay there is exact",
+    "observed": "inside exact=false reason=missing_segment resume=1797263168989; at resume exact=true",
+    "passed": true
+  },
+  {
+    "scenario": "6 missing segment: object deleted (binance:BTC/USDT)",
+    "expected": "replay inside the segment is not exact with missing_segment, resume_at_ms is the next segment's start 1797263179039, replay there is exact",
+    "observed": "inside exact=false reason=missing_segment resume=1797263179039; at resume exact=true",
+    "passed": true
+  },
+  {
+    "scenario": "6 missing segment: manifest deleted (binance:BTC/USDT)",
+    "expected": "replay inside the segment is not exact with missing_segment, resume_at_ms is the next segment's start 1797263189090, replay there is exact",
+    "observed": "inside exact=false reason=missing_segment resume=1797263189090; at resume exact=true",
+    "passed": true
+  },
+  {
+    "scenario": "7 corrupt segment: flipped byte (binance:BTC/USDT)",
+    "expected": "replay inside the segment is not exact with corrupt_segment, resume_at_ms is the next segment's start 1797263249290, replay there is exact",
+    "observed": "inside exact=false reason=corrupt_segment resume=1797263249290; at resume exact=true",
+    "passed": true
+  },
+  {
+    "scenario": "7 corrupt segment: unparsable manifest (binance:BTC/USDT)",
+    "expected": "replay inside the segment is not exact with corrupt_segment, resume_at_ms is the next segment's start 1797263259290, replay there is exact",
+    "observed": "inside exact=false reason=corrupt_segment resume=1797263259290; at resume exact=true",
+    "passed": true
+  },
+  {
+    "scenario": "8 retention boundary (bybit:BTC/USDT)",
+    "expected": "prune at injected now deletes exactly the 5 segments that ended more than 24 h before it, keeps the rest; replay before reports retention and resumes at 1797263174091; replay at the boundary is exact",
+    "observed": "deleted 5, only younger keys left=true; before exact=false reason=retention resume=1797263174091; at boundary exact=true",
+    "passed": true
+  }
+]

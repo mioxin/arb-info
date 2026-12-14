@@ -1,0 +1,23 @@
+ M Makefile
+ M cmd/market-data/main.go
+ M deploy/compose/apps.yaml
+ M docs/decisions/lifecycle.md
+ M docs/smoke.md
+ M go.mod
+ M qa/smoke/stack.sh
+?? .github/workflows/stage-7.yml
+?? .omo/
+?? build/
+?? cmd/l2-replay/
+?? cmd/replay-verify/
+?? deploy/feeds/
+?? docs/decisions/archive.md
+?? internal/archive/
+?? internal/book/saved.go
+?? internal/book/saved_test.go
+?? internal/marketdata/app.go
+?? internal/marketdata/loop.go
+?? internal/marketdata/loop_test.go
+?? internal/marketdata/synthetic/
+?? internal/marketmetrics/
+?? qa/replay/

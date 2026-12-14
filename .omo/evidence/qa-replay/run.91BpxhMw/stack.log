@@ -1,0 +1,546 @@
+s3-1  | Fixing /data ownership for seaweed user (uid=1000, gid=1000)
+s3-1  | I1214 15:40:36.443146 master.go:517 current: 172.21.0.6:9333 peers:none
+s3-1  | I1214 15:40:36.443179 master.go:522 Running in single-master mode (peers=none), no quorum required
+s3-1  | I1214 15:40:36.443589 file_util.go:29 Folder /data Permission: -rwxr-xr-x
+s3-1  | 
+s3-1  |   Starting SeaweedFS Mini ...
+s3-1  |   Master       starting
+s3-1  | I1214 15:40:36.444167 master.go:517 current: 172.21.0.6:9333 peers:none
+s3-1  | I1214 15:40:36.444269 master.go:522 Running in single-master mode (peers=none), no quorum required
+s3-1  | I1214 15:40:36.444846 master_server.go:221 Volume Size Limit is 128 MB
+s3-1  | I1214 15:40:36.445044 collector.go:84 Reporting anonymous cluster statistics to https://telemetry.seaweedfs.com/api/collect every 24h0m0s once 10 GiB are stored, use -telemetry=false to opt out
+s3-1  | I1214 15:40:36.447652 master.go:241 Start Seaweed Master 30GB 4.55 a98c9e271 at 0.0.0.0:9333
+s3-1  | I1214 15:40:36.448092 raft_server.go:166 Starting RaftServer with 172.21.0.6:9333
+s3-1  | I1214 15:40:36.448341 raft_server.go:253 current cluster leader: 
+s3-1  | I1214 15:40:36.448424 master.go:298 Single-master mode: initializing cluster immediately
+s3-1  | I1214 15:40:36.448440 raft_server.go:333 Initializing new cluster
+s3-1  | I1214 15:40:36.448672 master_server.go:339 [172.21.0.6:9333.19333] I am the leader!
+s3-1  | I1214 15:40:36.449203 cluster_commands.go:54 TopologyId generated and applied on leader: d9a2ff47-bf0a-485f-be3a-b616d1bde960
+s3-1  | I1214 15:40:36.449305 raft_common.go:66 TopologyId generated: d9a2ff47-bf0a-485f-be3a-b616d1bde960
+s3-1  | I1214 15:40:36.449471 master_server.go:420 snapshot taken to persist TopologyId d9a2ff47-bf0a-485f-be3a-b616d1bde960
+s3-1  | I1214 15:40:36.449361 master.go:323 Start Seaweed Master 30GB 4.55 a98c9e271 grpc server at 0.0.0.0:19333
+s3-1  | I1214 15:40:36.449617 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-master-grpc-19333.sock
+s3-1  | I1214 15:40:36.450374 master_grpc_server.go:776 + client .master@172.21.0.6:9333.19333
+s3-1  | I1214 15:40:36.450646 masterclient.go:547 updateVidMap ignore short heartbeat: volume_location:{leader:"172.21.0.6:9333.19333"}
+s3-1  | I1214 15:40:36.450736 masterclient.go:468 + master@172.21.0.6:9333 noticed .master 172.21.0.6:9333.19333
+s3-1  |   Master       ready     0.2s
+s3-1  |   Volume       starting
+s3-1  | I1214 15:40:36.646996 file_util.go:29 Folder /data Permission: -rwxr-xr-x
+s3-1  | I1214 15:40:36.649172 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-volume-grpc-19340.sock
+s3-1  | I1214 15:40:36.649185 volume.go:702 Start Seaweed volume server 30GB 4.55 a98c9e271 at 0.0.0.0:9340
+s3-1  | I1214 15:40:36.649229 volume_grpc_client_to_master.go:154 Volume server start with seed master nodes: [172.21.0.6:9333]
+s3-1  | I1214 15:40:36.649665 volume_grpc_client_to_master.go:286 Heartbeat to: 172.21.0.6:9333
+s3-1  | I1214 15:40:36.650070 node.go:559 topo adds child DefaultDataCenter
+s3-1  | I1214 15:40:36.650090 node.go:559 topo:DefaultDataCenter adds child DefaultRack
+s3-1  | I1214 15:40:36.650098 node.go:559 topo:DefaultDataCenter:DefaultRack adds child 172.21.0.6:9340
+s3-1  | I1214 15:40:36.650104 node.go:559 topo:DefaultDataCenter:DefaultRack:172.21.0.6:9340 adds child 
+s3-1  | I1214 15:40:36.650109 master_grpc_server.go:316 added volume server 0: 172.21.0.6:9340 (id=172.21.0.6:9340, ip=172.21.0.6:9340) [fef9a12a-cec6-40c5-b672-7f432e88e5aa]
+s3-1  | I1214 15:40:36.650118 master_grpc_server.go:78 found new uuid:172.21.0.6:9340 [fef9a12a-cec6-40c5-b672-7f432e88e5aa] , map[172.21.0.6:9340:[fef9a12a-cec6-40c5-b672-7f432e88e5aa]]
+s3-1  | I1214 15:40:36.848730 filer.go:433 Initialized credential manager: filer_etc
+s3-1  | W1214 15:40:36.848980 filer_server.go:303 skipping default store dir in /data/filerldb2
+s3-1  | I1214 15:40:36.849123 filer_server.go:309 max_file_name_length 255
+s3-1  |   Volume       ready     0.2s
+s3-1  |   Filer        starting
+s3-1  | I1214 15:40:36.880294 leveldb2_store.go:95 filer store leveldb2 dir: /data/filerldb2
+s3-1  | I1214 15:40:36.880508 file_util.go:29 Folder /data/filerldb2 Permission: -rwxr-xr-x
+s3-1  | I1214 15:40:36.925192 filer.go:445 create filer.store.id to 530972922
+s3-1  | I1214 15:40:36.925259 configuration.go:29 configured filer store to leveldb2
+s3-1  | I1214 15:40:36.925399 filer_server_tus_session.go:637 TUS session cleanup started with interval 1h0m0s
+s3-1  | I1214 15:40:36.926008 master_client.go:27 the cluster has 0 filers
+s3-1  | I1214 15:40:37.926472 master_client.go:27 the cluster has 0 filers
+s3-1  | I1214 15:40:38.927066 master_client.go:27 the cluster has 0 filers
+s3-1  | I1214 15:40:39.928014 master_client.go:27 the cluster has 0 filers
+s3-1  | I1214 15:40:39.928113 master_client.go:27 the cluster has 0 filers
+s3-1  | I1214 15:40:39.928126 filer_server.go:408 172.21.0.6:8888 bootstrap from peers []
+s3-1  | I1214 15:40:39.928152 filer.go:283 172.21.0.6:8888 aggregate from peers []
+s3-1  | I1214 15:40:39.928368 filer_notification_webhooks.go:106 apply 0 webhook targets from /etc/seaweedfs/notification_webhooks.json
+s3-1  | I1214 15:40:39.928399 filer.go:517 Start Seaweed Filer 30GB 4.55 a98c9e271 at 172.21.0.6:8888
+s3-1  | W1214 15:40:39.928546 filer.go:551 IAM gRPC service on filer is UNAUTHENTICATED: anyone who can reach this port can create users and policies, and its OIDC provider and role RPCs are refused; set jwt.filer_signing.key in security.toml to require an admin Bearer token
+s3-1  | I1214 15:40:39.928641 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-filer-grpc-18888.sock
+s3-1  | I1214 15:40:39.928741 meta_aggregator.go:542 loopSubscribeToOneFiler read 172.21.0.6:8888 start from 2026-12-14 15:39:39.928117291 +0000 UTC 1797262779928117291
+s3-1  | I1214 15:40:39.929149 master_grpc_server.go:776 + client .filer@172.21.0.6:8888.18888
+s3-1  | I1214 15:40:39.929362 masterclient.go:468 + master@172.21.0.6:9333 noticed .filer 172.21.0.6:8888.18888
+s3-1  | I1214 15:40:39.929398 masterclient.go:468 + filer@172.21.0.6:8888 noticed .filer 172.21.0.6:8888.18888
+s3-1  | I1214 15:40:39.929406 masterclient.go:468 + filer@172.21.0.6:8888 noticed .filer 172.21.0.6:8888.18888
+s3-1  | I1214 15:40:39.933616 meta_aggregator.go:728 subscribing remote 172.21.0.6:8888 meta change: 2026-12-14 15:39:39.928117291 +0000 UTC, clientId:558260847
+s3-1  | I1214 15:40:39.942305 filer_grpc_server_sub_meta.go:1852 + local listener filer:172.21.0.6:8888.18888@@ clientId -558260847 clientEpoch 1
+s3-1  | I1214 15:40:39.942391 filer_grpc_server_sub_meta.go:1243  + filer:172.21.0.6:8888.18888@@ local subscribe / from {Time:2026-12-14 15:39:39.928117291 +0000 UTC Offset:-7 IsOffsetBased:false} clientId:-558260847
+s3-1  |   Filer        ready     3.2s
+s3-1  |   S3           starting
+s3-1  |   WebDAV       starting
+s3-1  | I1214 15:40:40.062604 s3.go:341 S3 read filer buckets dir: /buckets
+s3-1  | I1214 15:40:40.062611 s3.go:342 S3 read filer maxMB: 4
+s3-1  | I1214 15:40:40.062614 s3.go:344 S3 read master addresses for discovery: [172.21.0.6:9333]
+s3-1  | I1214 15:40:40.062620 s3.go:352 connected to filers [172.21.0.6:8888]
+s3-1  | I1214 15:40:40.062627 s3.go:374 Starting S3 API Server with standard IAM
+s3-1  | I1214 15:40:40.063073 webdav.go:127 connected to filer 172.21.0.6:8888.18888 grpc address 172.21.0.6:18888
+s3-1  | I1214 15:40:40.068171 auth_credentials.go:613 Added admin identity from AWS environment variables: name=admin-3686a2a9, accessKey=3686a2a942cd4b82fd15fbe59b26848e
+s3-1  | I1214 15:40:40.068379 filer_client.go:206 FilerClient: started filer discovery for group '' (refresh interval: 5m0s)
+s3-1  | I1214 15:40:40.069065 s3_sse_s3.go:510 SSE-S3 KeyManager: Loaded KEK from s3.sse.kek config
+s3-1  | I1214 15:40:40.069988 master_grpc_server.go:776 + client .s3@172.21.0.6:18333
+s3-1  | I1214 15:40:40.071218 masterclient.go:468 + filer@172.21.0.6:8888 noticed .s3 172.21.0.6:18333
+s3-1  | I1214 15:40:40.071361 masterclient.go:468 + s3@172.21.0.6:18333 noticed .filer 172.21.0.6:8888.18888
+s3-1  | I1214 15:40:40.071369 masterclient.go:468 + s3@172.21.0.6:18333 noticed .s3 172.21.0.6:18333
+s3-1  | I1214 15:40:40.071384 masterclient.go:468 + master@172.21.0.6:9333 noticed .s3 172.21.0.6:18333
+s3-1  | I1214 15:40:40.075962 s3.go:705 Start Iceberg REST Catalog Server at http://0.0.0.0:8181
+s3-1  | I1214 15:40:40.077406 filer_grpc_server_sub_meta.go:1852 + local listener s3@@ clientId -1016368537 clientEpoch 2
+s3-1  | I1214 15:40:40.077524 filer_grpc_server_sub_meta.go:1243  + s3@@ local subscribe /etc/ from {Time:2026-12-14 15:40:40.064842673 +0000 UTC Offset:-7 IsOffsetBased:false} clientId:-1016368537
+s3-1  | I1214 15:40:40.079197 s3.go:754 Start Lance Namespace Server at http://0.0.0.0:9101
+s3-1  | I1214 15:40:40.080835 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-s3-grpc-18333.sock
+s3-1  | I1214 15:40:40.081009 s3.go:593 Start Seaweed S3 API Server 30GB 4.55 a98c9e271 at http port 8333
+s3-1  | I1214 15:40:40.081063 s3api_bucket_owner_index.go:277 bucket owner index ready
+s3-1  | I1214 15:40:40.161900 master_client.go:27 the cluster has 1 filer
+s3-1  | I1214 15:40:40.204022 webdav.go:179 Start Seaweed WebDav Server 30GB 4.55 a98c9e271 at http 0.0.0.0:7333
+s3-1  |   S3           ready     0.2s
+s3-1  |   Iceberg      starting
+s3-1  |   Iceberg      ready     0.0s
+s3-1  |   Lance        starting
+s3-1  |   Lance        ready     0.0s
+s3-1  |   WebDAV       ready     0.2s
+s3-1  |   Admin        starting
+s3-1  | W1214 15:40:40.267068 mini.go:2009 Admin authentication is disabled; binding the admin interface to 127.0.0.1 instead of 0.0.0.0. Set -admin.password, configure https.admin mTLS, or use -admin.allowInsecureBind to retain the insecure network bind.
+s3-1  | I1214 15:40:40.267215 admin.go:466 Data directory created/verified: /data/admin
+s3-1  | I1214 15:40:40.267348 admin.go:854 Generated and persisted new session key to /data/admin/.session_key
+s3-1  | I1214 15:40:40.267411 config_loader.go:73 Using explicit credential store: grpc
+s3-1  | I1214 15:40:40.267430 admin_server.go:244 Credential manager initialized with store type: grpc
+s3-1  | I1214 15:40:40.267439 admin_server.go:257 Credential store configured with dynamic filer address function
+s3-1  | I1214 15:40:40.267531 maintenance_queue.go:96 Task queue initialized: re-queued 0 in-flight task(s) from persistence; scanner will re-detect the rest
+s3-1  | I1214 15:40:40.267639 admin_server.go:338 Plugin enabled
+s3-1  | I1214 15:40:40.267710 worker_grpc_server.go:110 Plugin gRPC service registered on worker gRPC server
+s3-1  | I1214 15:40:40.267801 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-admin-grpc-22535.sock
+s3-1  | I1214 15:40:40.267813 admin.go:554 Worker gRPC compat listener on 127.0.0.1:33646
+s3-1  | I1214 15:40:40.269522 master_grpc_server.go:776 + client .admin@b7ceba5d-33b4-42e4-ae0b-398511113a5a
+s3-1  | I1214 15:40:40.271915 admin.go:675 Starting SeaweedFS Admin Server on 127.0.0.1:12535
+s3-1  | I1214 15:40:40.271984 admin.go:655 Admin compat listener on 127.0.0.1:23646
+s3-1  | I1214 15:40:40.769935 worker.go:148 Generated new worker ID: w-b95423-117a
+s3-1  | I1214 15:40:40.770012 worker.go:155 Saved worker ID to /data/worker/worker.id
+s3-1  | I1214 15:40:40.770055 worker.go:424 Worker w-b95423-117a handleStart called
+s3-1  | I1214 15:40:40.770061 worker.go:455 WORKER STARTING: Worker w-b95423-117a starting with capabilities [vacuum erasure_coding balance], max concurrent: 2
+s3-1  | I1214 15:40:40.770218 client.go:276 [session 8a78] Connected to admin server at 127.0.0.1:22535
+s3-1  | I1214 15:40:40.770699 client.go:297 [session 8a78] Worker stream created
+s3-1  | I1214 15:40:40.771325 worker_grpc_server.go:226 Worker w-b95423-117a connecting from @
+s3-1  | I1214 15:40:40.771509 maintenance_queue.go:775 Worker registered: w-b95423-117a at @ (capabilities: [vacuum erasure_coding balance], max concurrent: 2)
+s3-1  | I1214 15:40:40.771837 client.go:710 Worker registered successfully: Worker registered successfully
+s3-1  | I1214 15:40:40.771946 client.go:325 [session 8a78] Worker w-b95423-117a registered successfully with admin server
+s3-1  | I1214 15:40:40.772007 worker.go:463 INITIAL CONNECTION SUCCESS: Worker w-b95423-117a successfully connected to admin server
+s3-1  | I1214 15:40:40.772073 worker.go:474 WORKER STARTED: Worker w-b95423-117a started successfully (connection attempts will continue in background)
+s3-1  | I1214 15:40:40.772181 worker.go:828 MESSAGE LOOP STARTED: Worker w-b95423-117a message processing loop started
+s3-1  | I1214 15:40:40.772457 worker.go:110 Loaded existing worker ID from /data/worker/worker.id: w-b95423-117a
+s3-1  |   Admin        ready     0.5s
+s3-1  | I1214 15:40:40.773675 mini.go:2481 created bucket arb-archive
+s3-1  | ╔═══════════════════════════════════════════════════════════════════════════════╗
+s3-1  | ║                      SeaweedFS Mini - All-in-One Mode                         ║
+s3-1  | ╚═══════════════════════════════════════════════════════════════════════════════╝
+s3-1  | 
+s3-1  |   All enabled components are running and ready to use:
+s3-1  | 
+s3-1  |     Master UI:       http://172.21.0.6:9333
+s3-1  |     Volume Server:   http://172.21.0.6:9340
+s3-1  |     Filer UI:        http://172.21.0.6:8888
+s3-1  |     WebDAV:          http://172.21.0.6:7333
+s3-1  |     S3 Endpoint:     http://172.21.0.6:8333
+s3-1  |     Iceberg Catalog: http://172.21.0.6:8181
+s3-1  |     Lance Namespace: http://172.21.0.6:9101
+s3-1  |     Admin UI:        http://127.0.0.1:12535
+s3-1  | 
+s3-1  |   Data Directory:   /data
+s3-1  |   Free Space:       7.44 GiB
+s3-1  |   Volume Size:      128.00 MiB
+s3-1  |   Volume Count:     58
+s3-1  |   Free Volumes:     58
+s3-1  | 
+s3-1  |   Press Ctrl+C to stop all components
+s3-1  | I1214 15:40:40.776818 plugin.go:341 Plugin worker connected: w-b95423-117a (172.21.0.6)
+s3-1  | I1214 15:40:40.929591 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1797262840929567327: [172.21.0.6:8888.18888]
+s3-1  | I1214 15:40:40.929833 masterclient.go:483 LockRing: s3@172.21.0.6:18333 received ring update v1797262840929567327: [172.21.0.6:8888.18888]
+s3-1  | I1214 15:40:40.929846 masterclient.go:483 LockRing: filer@172.21.0.6:8888 received ring update v1797262840929567327: [172.21.0.6:8888.18888]
+s3-1  | I1214 15:40:40.929855 filer.go:305 LockRing: applying master ring update v1797262840929567327: [172.21.0.6:8888]
+s3-1  | I1214 15:40:42.269176 maintenance_manager.go:131 Maintenance manager started with scan interval 1800s
+s3-1  | I1214 15:40:47.195057 master_grpc_server_volume.go:224 volume grow &{Option:{"collection":"arb-archive","replication":{},"ttl":{"Count":0,"Unit":0},"version":3} Count:0 Force:false Reason:grpc assign}
+s3-1  | I1214 15:40:47.196254 store.go:444 In dir /data (disk ID 0) adds volume:1 collection:arb-archive replicaPlacement:000 ttl:
+s3-1  | I1214 15:40:47.196533 store.go:449 add volume 1 on disk ID 0
+s3-1  | I1214 15:40:47.196603 volume_grpc_client_to_master.go:437 volume server 172.21.0.6:9340 adds volume 1
+s3-1  | I1214 15:40:47.197400 volume_growth.go:462 Created Volume 1 on topo:DefaultDataCenter:DefaultRack:172.21.0.6:9340
+s3-1  | I1214 15:40:47.197487 volume_growth.go:475 Registered Volume 1 on topo:DefaultDataCenter:DefaultRack:172.21.0.6:9340
+s3-1  | I1214 15:41:10.270011 admin_server.go:392 Vacuum plugin worker connected, disabling master automatic vacuum
+s3-1  | I1214 15:41:10.270533 topology.go:1545 DisableVacuum (by plugin worker)
+s3-1  | I1214 15:41:10.773142 worker.go:810 CONNECTION RESTORED: Worker w-b95423-117a connection status changed: connected
+s3-1  | I1214 15:41:10.930157 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1797262870930121877: [172.21.0.6:8888.18888]
+s3-1  | I1214 15:41:10.930343 masterclient.go:483 LockRing: s3@172.21.0.6:18333 received ring update v1797262870930121877: [172.21.0.6:8888.18888]
+s3-1  | I1214 15:41:10.930369 masterclient.go:483 LockRing: filer@172.21.0.6:8888 received ring update v1797262870930121877: [172.21.0.6:8888.18888]
+s3-1  | I1214 15:41:10.930375 filer.go:305 LockRing: applying master ring update v1797262870930121877: [172.21.0.6:8888]
+s3-1  | I1214 15:41:20.076635 lock_client.go:291 Lock owner changed from  to 172.21.0.6:8888.18888-s3-metrics
+s3-1  | 
+s3-1  |   Shutting down SeaweedFS Mini ...
+s3-1  | I1214 15:41:22.475306 mini.go:318 Shutting down admin/s3/webdav ...
+s3-1  | I1214 15:41:22.475444 worker.go:843 MESSAGE LOOP STOPPING: Worker w-b95423-117a message processing loop stopping
+s3-1  | I1214 15:41:22.475537 client.go:651 Disconnected from admin server
+s3-1  | I1214 15:41:22.475546 worker.go:517 Worker w-b95423-117a stopped
+s3-1  |   WebDAV       stopped   0.0s
+s3-1  | I1214 15:41:22.475566 admin.go:696 Shutting down admin server...
+s3-1  | I1214 15:41:22.475618 maintenance_manager.go:191 Maintenance manager stopped
+s3-1  | I1214 15:41:22.475871 shutdown.go:15 Gracefully stopping gRPC server
+s3-1  | I1214 15:41:22.475937 shutdown.go:23 gRPC server stopped gracefully
+s3-1  | I1214 15:41:22.476024 master_grpc_server.go:791 - client .admin@b7ceba5d-33b4-42e4-ae0b-398511113a5a
+s3-1  | I1214 15:41:22.476079 plugin.go:1633 Plugin worker disconnected: w-b95423-117a
+s3-1  |   Admin        stopped   0.0s
+s3-1  | I1214 15:41:22.476359 worker_grpc_server.go:193 Worker gRPC server stopped
+s3-1  |   Lance        stopped   0.0s
+s3-1  |   Iceberg      stopped   0.0s
+s3-1  |   S3           stopped   0.0s
+s3-1  | I1214 15:41:22.476906 mini.go:334 admin/s3/webdav shut down
+s3-1  | I1214 15:41:22.477075 master_grpc_server.go:791 - client .filer@172.21.0.6:8888.18888
+s3-1  | I1214 15:41:22.477158 masterclient.go:470 - s3@172.21.0.6:18333 noticed .filer 172.21.0.6:8888.18888
+s3-1  | I1214 15:41:22.477159 master_client.go:27 the cluster has 0 filers
+s3-1  | I1214 15:41:22.477168 masterclient.go:470 - master@172.21.0.6:9333 noticed .filer 172.21.0.6:8888.18888
+s3-1  | I1214 15:41:22.477265 shutdown.go:15 Gracefully stopping gRPC server
+s3-1  | I1214 15:41:22.632100 filer_grpc_server_sub_meta.go:1238 disconnect filer:172.21.0.6:8888.18888@@ local subscriber / clientId:-558260847
+s3-1  | I1214 15:41:22.632113 filer_grpc_server_sub_meta.go:1880 - local listener filer:172.21.0.6:8888.18888@@ clientId -558260847 clientEpoch 1
+s3-1  | I1214 15:41:22.632247 meta_aggregator.go:783 SubscribeLocalMetadata stream 172.21.0.6:8888: rpc error: code = Unavailable desc = filer is shutting down
+s3-1  | I1214 15:41:22.632355 meta_aggregator.go:558 subscribing remote 172.21.0.6:8888 meta change: rpc error: code = Unavailable desc = filer is shutting down
+s3-1  | I1214 15:41:22.636579 filer_grpc_server_sub_meta.go:1238 disconnect s3@@ local subscriber /etc/ clientId:-1016368537
+s3-1  | I1214 15:41:22.636588 filer_grpc_server_sub_meta.go:1880 - local listener s3@@ clientId -1016368537 clientEpoch 2
+s3-1  | I1214 15:41:22.636728 shutdown.go:23 gRPC server stopped gracefully
+s3-1  | I1214 15:41:22.636744 filer_server.go:502 Shutting down filer
+s3-1  | I1214 15:41:22.636809 filer_deletion.go:445 deletion processor shutting down
+s3-1  | I1214 15:41:22.636879 retry.go:202 retry followIamChanges: err: subscribing filer meta change: rpc error: code = Unavailable desc = filer is shutting down
+s3-1  | I1214 15:41:22.636920 filer_deletion.go:700 retry processor shutting down, 0 items remaining in queue
+s3-1  | I1214 15:41:22.637530 master_grpc_server_volume.go:224 volume grow &{Option:{"replication":{},"ttl":{"Count":0,"Unit":0},"version":3} Count:0 Force:false Reason:grpc assign}
+s3-1  | I1214 15:41:22.637975 store.go:444 In dir /data (disk ID 0) adds volume:2 collection: replicaPlacement:000 ttl:
+s3-1  | I1214 15:41:22.638158 store.go:449 add volume 2 on disk ID 0
+s3-1  | I1214 15:41:22.638208 volume_grpc_client_to_master.go:437 volume server 172.21.0.6:9340 adds volume 2
+s3-1  | I1214 15:41:22.638317 volume_growth.go:462 Created Volume 2 on topo:DefaultDataCenter:DefaultRack:172.21.0.6:9340
+s3-1  | I1214 15:41:22.638339 volume_growth.go:475 Registered Volume 2 on topo:DefaultDataCenter:DefaultRack:172.21.0.6:9340
+s3-1  | I1214 15:41:22.838591 meta_aggregator.go:568 stop subscribing peer 172.21.0.6:8888 meta change
+s3-1  | I1214 15:41:22.838881 volume.go:515 volume server has been killed
+s3-1  | I1214 15:41:22.838887 volume_server.go:202 Stopping volume server...
+s3-1  | I1214 15:41:22.838898 volume.go:520 stop send heartbeat and wait 1 seconds until shutdown ...
+s3-1  |   Filer        stopped   0.4s
+s3-1  | I1214 15:41:22.839301 data_node.go:159 Deleting volume id: 1
+s3-1  | I1214 15:41:22.839331 data_node.go:159 Deleting volume id: 2
+s3-1  | I1214 15:41:22.839346 topology.go:1124 removing volume info: Id:1, Size:41416, ReplicaPlacement:000, Collection:arb-archive, Version:3, Ttl:, FileCount:28, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:1797262877 from 172.21.0.6:9340
+s3-1  | I1214 15:41:22.839379 volume_layout.go:1194 Volume 1 becomes unwritable
+s3-1  | I1214 15:41:22.839392 volume_layout.go:477 volume 1 does not have enough copies
+s3-1  | I1214 15:41:22.839419 topology.go:1124 removing volume info: Id:2, Size:0, ReplicaPlacement:000, Collection:, Version:3, Ttl:, FileCount:0, DeleteCount:0, DeletedByteCount:0, ReadOnly:false, ModifiedAtSecond:0 from 172.21.0.6:9340
+s3-1  | I1214 15:41:22.839437 volume_layout.go:1194 Volume 2 becomes unwritable
+s3-1  | I1214 15:41:22.839449 volume_layout.go:477 volume 2 does not have enough copies
+s3-1  | I1214 15:41:22.839491 node.go:580 topo:DefaultDataCenter:DefaultRack removes 172.21.0.6:9340
+s3-1  | I1214 15:41:22.839511 master_grpc_server.go:229 unregister disconnected volume server 172.21.0.6:9340
+s3-1  | I1214 15:41:22.839520 master_grpc_server.go:87 remove volume server 172.21.0.6:9340, online volume server: map[]
+s3-1  | I1214 15:41:23.638200 retry.go:202 retry followIamChanges: err: subscribing filer meta change: all filers failed, last error: subscribe: rpc error: code = Unavailable desc = connection error: desc = "transport: Error while dialing: dial tcp 172.21.0.6:18888: connect: connection refused"
+s3-1  | I1214 15:41:23.839521 volume.go:588 graceful stop cluster http server ... 
+s3-1  | I1214 15:41:23.839923 volume.go:593 graceful stop gRPC ...
+s3-1  | I1214 15:41:23.840267 volume_server.go:212 Shutting down volume server...
+s3-1  | I1214 15:41:23.840304 volume_server.go:214 Shut down successfully!
+s3-1  |   Volume       stopped   1.4s
+s3-1  | I1214 15:41:23.840858 master_grpc_server.go:791 - client .s3@172.21.0.6:18333
+s3-1  | Fixing /data ownership for seaweed user (uid=1000, gid=1000)
+s3-1  | 
+s3-1  |   Starting SeaweedFS Mini ...
+s3-1  |   Master       starting
+s3-1  | I1214 15:41:49.494188 master.go:517 current: 172.21.0.6:9333 peers:none
+s3-1  | I1214 15:41:49.494224 master.go:522 Running in single-master mode (peers=none), no quorum required
+s3-1  | I1214 15:41:49.494388 file_util.go:29 Folder /data Permission: -rwxr-xr-x
+s3-1  | I1214 15:41:49.494901 master.go:517 current: 172.21.0.6:9333 peers:none
+s3-1  | I1214 15:41:49.494919 master.go:522 Running in single-master mode (peers=none), no quorum required
+s3-1  | I1214 15:41:49.495070 master_server.go:221 Volume Size Limit is 128 MB
+s3-1  | I1214 15:41:49.495128 collector.go:84 Reporting anonymous cluster statistics to https://telemetry.seaweedfs.com/api/collect every 24h0m0s once 10 GiB are stored, use -telemetry=false to opt out
+s3-1  | I1214 15:41:49.495290 master.go:241 Start Seaweed Master 30GB 4.55 a98c9e271 at 0.0.0.0:9333
+s3-1  | I1214 15:41:49.495373 raft_server.go:166 Starting RaftServer with 172.21.0.6:9333
+s3-1  | I1214 15:41:49.495621 raft_server.go:253 current cluster leader: 
+s3-1  | I1214 15:41:49.495651 master.go:298 Single-master mode: initializing cluster immediately
+s3-1  | I1214 15:41:49.495664 raft_server.go:333 Initializing new cluster
+s3-1  | I1214 15:41:49.495922 master_server.go:339 [172.21.0.6:9333.19333] I am the leader!
+s3-1  | I1214 15:41:49.496095 master.go:323 Start Seaweed Master 30GB 4.55 a98c9e271 grpc server at 0.0.0.0:19333
+s3-1  | I1214 15:41:49.496285 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-master-grpc-19333.sock
+s3-1  | I1214 15:41:49.496536 cluster_commands.go:54 TopologyId generated and applied on leader: 68f5540f-5b81-43d8-86b2-948b6a21c1d9
+s3-1  | I1214 15:41:49.496737 raft_common.go:66 TopologyId generated: 68f5540f-5b81-43d8-86b2-948b6a21c1d9
+s3-1  | I1214 15:41:49.496856 master_server.go:420 snapshot taken to persist TopologyId 68f5540f-5b81-43d8-86b2-948b6a21c1d9
+s3-1  | I1214 15:41:49.497761 master_grpc_server.go:776 + client .master@172.21.0.6:9333.19333
+s3-1  | I1214 15:41:49.497917 masterclient.go:547 updateVidMap ignore short heartbeat: volume_location:{leader:"172.21.0.6:9333.19333"}
+s3-1  | I1214 15:41:49.498072 masterclient.go:468 + master@172.21.0.6:9333 noticed .master 172.21.0.6:9333.19333
+s3-1  |   Master       ready     0.2s
+s3-1  |   Volume       starting
+s3-1  | I1214 15:41:49.697402 file_util.go:29 Folder /data Permission: -rwxr-xr-x
+s3-1  | I1214 15:41:49.700851 volume_grpc_client_to_master.go:154 Volume server start with seed master nodes: [172.21.0.6:9333]
+s3-1  | I1214 15:41:49.701222 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-volume-grpc-19340.sock
+s3-1  | I1214 15:41:49.701238 volume.go:702 Start Seaweed volume server 30GB 4.55 a98c9e271 at 0.0.0.0:9340
+nats-1  | [1] 2026/12/14 15:40:35.292594 [INF] Starting nats-server
+nats-1  | [1] 2026/12/14 15:40:35.292959 [INF]   Version:  2.15.3
+nats-1      | [1] 2026/12/14 15:40:35.293067 [INF]   Git:      [2a9066e]
+postgres-1  | The files belonging to this database system will be owned by user "postgres".
+postgres-1  | This user must also own the server process.
+postgres-1  | 
+postgres-1  | The database cluster will be initialized with locale "en_US.utf8".
+postgres-1  | The default database encoding has accordingly been set to "UTF8".
+postgres-1  | The default text search configuration will be set to "english".
+postgres-1  | 
+postgres-1  | Data page checksums are disabled.
+postgres-1  | 
+postgres-1  | fixing permissions on existing directory /var/lib/postgresql/data ... ok
+postgres-1  | creating subdirectories ... ok
+postgres-1  | selecting dynamic shared memory implementation ... posix
+postgres-1  | selecting default "max_connections" ... 100
+postgres-1  | selecting default "shared_buffers" ... 128MB
+postgres-1  | selecting default time zone ... UTC
+postgres-1  | creating configuration files ... ok
+postgres-1  | running bootstrap script ... ok
+postgres-1  | sh: locale: not found
+postgres-1  | 2026-12-14 15:40:35.845 UTC [35] WARNING:  no usable system locales were found
+postgres-1  | performing post-bootstrap initialization ... ok
+postgres-1  | syncing data to disk ... ok
+postgres-1  | 
+postgres-1  | initdb: warning: enabling "trust" authentication for local connections
+postgres-1  | initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+postgres-1  | 
+postgres-1  | Success. You can now start the database server using:
+postgres-1  | 
+postgres-1  |     pg_ctl -D /var/lib/postgresql/data -l logfile start
+postgres-1  | 
+postgres-1  | waiting for server to start....2026-12-14 15:40:36.429 UTC [46] LOG:  starting PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+postgres-1  | 2026-12-14 15:40:36.435 UTC [46] LOG:  listening on Unix socket "/run/postgresql/.s.PGSQL.5432"
+postgres-1  | 2026-12-14 15:40:36.437 UTC [49] LOG:  database system was shut down at 2026-12-14 15:40:36 UTC
+postgres-1  | 2026-12-14 15:40:36.445 UTC [46] LOG:  database system is ready to accept connections
+postgres-1  |  done
+postgres-1  | server started
+postgres-1  | CREATE DATABASE
+postgres-1  | 
+postgres-1  | 
+postgres-1  | /usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/01-arb-roles.sql
+postgres-1  | BEGIN
+postgres-1  | CREATE ROLE
+postgres-1  | CREATE ROLE
+postgres-1  | REVOKE
+postgres-1  | REVOKE
+postgres-1  | GRANT
+postgres-1  | GRANT
+postgres-1  | GRANT
+postgres-1  | COMMIT
+postgres-1  | 
+postgres-1  | 
+postgres-1  | 2026-12-14 15:40:36.602 UTC [46] LOG:  received fast shutdown request
+postgres-1  | 2026-12-14 15:40:36.602 UTC [46] LOG:  aborting any active transactions
+postgres-1  | waiting for server to shut down....2026-12-14 15:40:36.605 UTC [46] LOG:  background worker "logical replication launcher" (PID 52) exited with exit code 1
+postgres-1  | 2026-12-14 15:40:36.605 UTC [47] LOG:  shutting down
+postgres-1  | 2026-12-14 15:40:36.606 UTC [47] LOG:  checkpoint starting: shutdown immediate
+postgres-1  | 2026-12-14 15:40:36.613 UTC [47] LOG:  checkpoint complete: wrote 944 buffers (5.8%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.008 s, sync=0.001 s, total=0.008 s; sync files=308, longest=0.001 s, average=0.001 s; distance=4353 kB, estimate=4353 kB; lsn=0/19462C0, redo lsn=0/19462C0
+postgres-1  | 2026-12-14 15:40:36.621 UTC [46] LOG:  database system is shut down
+postgres-1  |  done
+postgres-1  | server stopped
+postgres-1  | 
+postgres-1  | PostgreSQL init process complete; ready for start up.
+postgres-1  | 
+postgres-1  | 2026-12-14 15:40:36.727 UTC [1] LOG:  starting PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+postgres-1  | 2026-12-14 15:40:36.727 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+postgres-1  | 2026-12-14 15:40:36.727 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+postgres-1  | 2026-12-14 15:40:36.730 UTC [1] LOG:  listening on Unix socket "/run/postgresql/.s.PGSQL.5432"
+postgres-1  | 2026-12-14 15:40:36.731 UTC [64] LOG:  database system was shut down at 2026-12-14 15:40:36 UTC
+postgres-1  | 2026-12-14 15:40:36.736 UTC [1] LOG:  database system is ready to accept connections
+postgres-1  | 2026-12-14 15:40:41.757 UTC [102] ERROR:  relation "goose_db_version" does not exist at character 36
+postgres-1  | 2026-12-14 15:40:41.757 UTC [102] STATEMENT:  SELECT version_id, is_applied from goose_db_version ORDER BY id DESC
+nats-1      | [1] 2026/12/14 15:40:35.293234 [INF]   Name:     NDBX5Y2DKCDOM2D65GGV3ZTCWVBMVFC3EQ6UP657HLQXMCWM5HJQQFRK
+nats-1      | [1] 2026/12/14 15:40:35.293288 [INF]   Node:     N8bSg7VK
+nats-1      | [1] 2026/12/14 15:40:35.293351 [INF]   ID:       NDBX5Y2DKCDOM2D65GGV3ZTCWVBMVFC3EQ6UP657HLQXMCWM5HJQQFRK
+nats-1      | [1] 2026/12/14 15:40:35.294458 [INF] Starting http monitor on 0.0.0.0:8222
+nats-1      | [1] 2026/12/14 15:40:35.296871 [INF] Starting JetStream
+nats-1      | [1] 2026/12/14 15:40:35.297150 [INF]     _ ___ _____ ___ _____ ___ ___   _   __  __
+nats-1      | [1] 2026/12/14 15:40:35.297154 [INF]  _ | | __|_   _/ __|_   _| _ \ __| /_\ |  \/  |
+nats-1      | [1] 2026/12/14 15:40:35.297155 [INF] | || | _|  | | \__ \ | | |   / _| / _ \| |\/| |
+nats-1      | [1] 2026/12/14 15:40:35.297156 [INF]  \__/|___| |_| |___/ |_| |_|_\___/_/ \_\_|  |_|
+nats-1      | [1] 2026/12/14 15:40:35.297157 [INF] 
+nats-1      | [1] 2026/12/14 15:40:35.297159 [INF]          https://docs.nats.io/jetstream
+nats-1      | [1] 2026/12/14 15:40:35.297160 [INF] 
+nats-1      | [1] 2026/12/14 15:40:35.297161 [INF] ---------------- JETSTREAM ----------------
+nats-1      | [1] 2026/12/14 15:40:35.297163 [INF]   Strict:          true
+nats-1      | [1] 2026/12/14 15:40:35.297166 [INF]   Max Memory:      11.17 GB
+nats-1      | [1] 2026/12/14 15:40:35.297168 [INF]   Max Storage:     5.58 GB
+nats-1      | [1] 2026/12/14 15:40:35.297169 [INF]   Store Directory: "/data/jetstream"
+nats-1      | [1] 2026/12/14 15:40:35.297171 [INF]   API Level:       5
+nats-1      | [1] 2026/12/14 15:40:35.297172 [INF] -------------------------------------------
+nats-1      | [1] 2026/12/14 15:40:35.297885 [INF] Took 1.001884ms to start JetStream
+nats-1      | [1] 2026/12/14 15:40:35.298429 [INF] Listening for client connections on 0.0.0.0:4222
+nats-1      | [1] 2026/12/14 15:40:35.298781 [INF] Server is ready
+s3-1        | I1214 15:41:49.701803 volume_grpc_client_to_master.go:286 Heartbeat to: 172.21.0.6:9333
+s3-1        | I1214 15:41:49.702817 node.go:559 topo adds child DefaultDataCenter
+s3-1        | I1214 15:41:49.702837 node.go:559 topo:DefaultDataCenter adds child DefaultRack
+s3-1        | I1214 15:41:49.702844 node.go:559 topo:DefaultDataCenter:DefaultRack adds child 172.21.0.6:9340
+s3-1        | I1214 15:41:49.702850 node.go:559 topo:DefaultDataCenter:DefaultRack:172.21.0.6:9340 adds child 
+s3-1        | I1214 15:41:49.702856 master_grpc_server.go:316 added volume server 0: 172.21.0.6:9340 (id=172.21.0.6:9340, ip=172.21.0.6:9340) [9fb5d0b3-714e-472e-abb6-e4e36c892f57]
+s3-1        | I1214 15:41:49.702865 master_grpc_server.go:78 found new uuid:172.21.0.6:9340 [9fb5d0b3-714e-472e-abb6-e4e36c892f57] , map[172.21.0.6:9340:[9fb5d0b3-714e-472e-abb6-e4e36c892f57]]
+s3-1        | I1214 15:41:49.898884 filer.go:433 Initialized credential manager: filer_etc
+s3-1        | W1214 15:41:49.899117 filer_server.go:303 skipping default store dir in /data/filerldb2
+s3-1        | I1214 15:41:49.899256 filer_server.go:309 max_file_name_length 255
+s3-1        |   Volume       ready     0.2s
+s3-1        |   Filer        starting
+s3-1        | I1214 15:41:49.924502 leveldb2_store.go:95 filer store leveldb2 dir: /data/filerldb2
+s3-1        | I1214 15:41:49.924543 file_util.go:29 Folder /data/filerldb2 Permission: -rwxr-xr-x
+s3-1        | I1214 15:41:49.957067 filer.go:445 create filer.store.id to -659075703
+s3-1        | I1214 15:41:49.957313 configuration.go:29 configured filer store to leveldb2
+s3-1        | I1214 15:41:49.957814 filer_server_tus_session.go:637 TUS session cleanup started with interval 1h0m0s
+s3-1        | I1214 15:41:49.958443 master_client.go:27 the cluster has 0 filers
+s3-1        | I1214 15:41:50.959813 master_client.go:27 the cluster has 0 filers
+s3-1        | I1214 15:41:51.960496 master_client.go:27 the cluster has 0 filers
+s3-1        | I1214 15:41:52.961654 master_client.go:27 the cluster has 0 filers
+s3-1        | I1214 15:41:52.961819 master_client.go:27 the cluster has 0 filers
+s3-1        | I1214 15:41:52.961837 filer_server.go:408 172.21.0.6:8888 bootstrap from peers []
+s3-1        | I1214 15:41:52.961918 filer.go:283 172.21.0.6:8888 aggregate from peers []
+s3-1        | I1214 15:41:52.962169 filer_notification_webhooks.go:106 apply 0 webhook targets from /etc/seaweedfs/notification_webhooks.json
+s3-1        | I1214 15:41:52.962192 meta_aggregator.go:542 loopSubscribeToOneFiler read 172.21.0.6:8888 start from 2026-12-14 15:40:52.961827739 +0000 UTC 1797262852961827739
+s3-1        | I1214 15:41:52.962265 filer.go:517 Start Seaweed Filer 30GB 4.55 a98c9e271 at 172.21.0.6:8888
+s3-1        | W1214 15:41:52.962679 filer.go:551 IAM gRPC service on filer is UNAUTHENTICATED: anyone who can reach this port can create users and policies, and its OIDC provider and role RPCs are refused; set jwt.filer_signing.key in security.toml to require an admin Bearer token
+s3-1        | I1214 15:41:52.962766 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-filer-grpc-18888.sock
+s3-1        | I1214 15:41:52.963064 master_grpc_server.go:776 + client .filer@172.21.0.6:8888.18888
+s3-1        | I1214 15:41:52.963409 masterclient.go:468 + master@172.21.0.6:9333 noticed .filer 172.21.0.6:8888.18888
+s3-1        | I1214 15:41:52.963438 masterclient.go:468 + filer@172.21.0.6:8888 noticed .filer 172.21.0.6:8888.18888
+s3-1        | I1214 15:41:52.963500 masterclient.go:468 + filer@172.21.0.6:8888 noticed .filer 172.21.0.6:8888.18888
+s3-1        | I1214 15:41:52.964050 meta_aggregator.go:728 subscribing remote 172.21.0.6:8888 meta change: 2026-12-14 15:40:52.961827739 +0000 UTC, clientId:1382665071
+s3-1        | I1214 15:41:52.975479 filer_grpc_server_sub_meta.go:1852 + local listener filer:172.21.0.6:8888.18888@@ clientId -1382665071 clientEpoch 1
+s3-1        | I1214 15:41:52.975491 filer_grpc_server_sub_meta.go:1243  + filer:172.21.0.6:8888.18888@@ local subscribe / from {Time:2026-12-14 15:40:52.961827739 +0000 UTC Offset:-7 IsOffsetBased:false} clientId:-1382665071
+s3-1        |   Filer        ready     3.2s
+s3-1        |   S3           starting
+s3-1        |   WebDAV       starting
+s3-1        | I1214 15:41:53.112912 s3.go:341 S3 read filer buckets dir: /buckets
+s3-1        | I1214 15:41:53.112997 s3.go:342 S3 read filer maxMB: 4
+s3-1        | I1214 15:41:53.113017 s3.go:344 S3 read master addresses for discovery: [172.21.0.6:9333]
+s3-1        | I1214 15:41:53.113024 s3.go:352 connected to filers [172.21.0.6:8888]
+s3-1        | I1214 15:41:53.113031 s3.go:374 Starting S3 API Server with standard IAM
+s3-1        | I1214 15:41:53.112915 webdav.go:127 connected to filer 172.21.0.6:8888.18888 grpc address 172.21.0.6:18888
+s3-1        | I1214 15:41:53.114476 auth_credentials.go:613 Added admin identity from AWS environment variables: name=admin-3686a2a9, accessKey=3686a2a942cd4b82fd15fbe59b26848e
+s3-1        | I1214 15:41:53.114500 filer_client.go:206 FilerClient: started filer discovery for group '' (refresh interval: 5m0s)
+s3-1        | I1214 15:41:53.114724 s3_sse_s3.go:510 SSE-S3 KeyManager: Loaded KEK from s3.sse.kek config
+s3-1        | I1214 15:41:53.115292 master_grpc_server.go:776 + client .s3@172.21.0.6:18333
+s3-1        | I1214 15:41:53.115591 masterclient.go:468 + master@172.21.0.6:9333 noticed .s3 172.21.0.6:18333
+s3-1        | I1214 15:41:53.115591 masterclient.go:468 + filer@172.21.0.6:8888 noticed .s3 172.21.0.6:18333
+s3-1        | I1214 15:41:53.115620 masterclient.go:468 + s3@172.21.0.6:18333 noticed .filer 172.21.0.6:8888.18888
+s3-1        | I1214 15:41:53.115894 masterclient.go:468 + s3@172.21.0.6:18333 noticed .s3 172.21.0.6:18333
+s3-1        | I1214 15:41:53.118653 s3.go:705 Start Iceberg REST Catalog Server at http://0.0.0.0:8181
+s3-1        | I1214 15:41:53.119509 filer_grpc_server_sub_meta.go:1852 + local listener s3@@ clientId 891416545 clientEpoch 2
+s3-1        | I1214 15:41:53.119607 filer_grpc_server_sub_meta.go:1243  + s3@@ local subscribe /etc/ from {Time:2026-12-14 15:41:53.11304468 +0000 UTC Offset:-7 IsOffsetBased:false} clientId:891416545
+s3-1        | I1214 15:41:53.119667 s3.go:754 Start Lance Namespace Server at http://0.0.0.0:9101
+s3-1        | I1214 15:41:53.119976 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-s3-grpc-18333.sock
+s3-1        | I1214 15:41:53.120015 s3.go:593 Start Seaweed S3 API Server 30GB 4.55 a98c9e271 at http port 8333
+s3-1        | I1214 15:41:53.120291 s3api_bucket_owner_index.go:277 bucket owner index ready
+s3-1        | I1214 15:41:53.192838 webdav.go:179 Start Seaweed WebDav Server 30GB 4.55 a98c9e271 at http 0.0.0.0:7333
+s3-1        | I1214 15:41:53.286224 master_client.go:27 the cluster has 1 filer
+s3-1        |   S3           ready     0.2s
+s3-1        |   Iceberg      starting
+s3-1        |   Iceberg      ready     0.0s
+s3-1        |   Lance        starting
+s3-1        |   Lance        ready     0.0s
+s3-1        |   WebDAV       ready     0.2s
+s3-1        | W1214 15:41:53.315358 mini.go:2009 Admin authentication is disabled; binding the admin interface to 127.0.0.1 instead of 0.0.0.0. Set -admin.password, configure https.admin mTLS, or use -admin.allowInsecureBind to retain the insecure network bind.
+s3-1        |   Admin        starting
+s3-1        | I1214 15:41:53.315498 admin.go:466 Data directory created/verified: /data/admin
+s3-1        | I1214 15:41:53.315721 admin.go:854 Generated and persisted new session key to /data/admin/.session_key
+s3-1        | I1214 15:41:53.315804 config_loader.go:73 Using explicit credential store: grpc
+s3-1        | I1214 15:41:53.315850 admin_server.go:244 Credential manager initialized with store type: grpc
+s3-1        | I1214 15:41:53.315862 admin_server.go:257 Credential store configured with dynamic filer address function
+s3-1        | I1214 15:41:53.315973 maintenance_queue.go:96 Task queue initialized: re-queued 0 in-flight task(s) from persistence; scanner will re-detect the rest
+s3-1        | I1214 15:41:53.316334 admin_server.go:338 Plugin enabled
+s3-1        | I1214 15:41:53.316717 master_grpc_server.go:776 + client .admin@caeddb41-dc2c-4cc2-9ab4-19060ec73347
+s3-1        | I1214 15:41:53.322072 worker_grpc_server.go:110 Plugin gRPC service registered on worker gRPC server
+s3-1        | I1214 15:41:53.322551 grpc_client_server.go:170 gRPC also listening on Unix socket /tmp/seaweedfs-admin-grpc-22535.sock
+s3-1        | I1214 15:41:53.322658 admin.go:554 Worker gRPC compat listener on 127.0.0.1:33646
+s3-1        | I1214 15:41:53.326102 admin.go:675 Starting SeaweedFS Admin Server on 127.0.0.1:12535
+s3-1        | I1214 15:41:53.326153 admin.go:655 Admin compat listener on 127.0.0.1:23646
+s3-1        | I1214 15:41:53.816693 worker.go:148 Generated new worker ID: w-b95423-15e9
+s3-1        | I1214 15:41:53.817048 worker.go:155 Saved worker ID to /data/worker/worker.id
+s3-1        | I1214 15:41:53.817137 worker.go:424 Worker w-b95423-15e9 handleStart called
+s3-1        | I1214 15:41:53.817145 worker.go:455 WORKER STARTING: Worker w-b95423-15e9 starting with capabilities [vacuum erasure_coding balance], max concurrent: 2
+s3-1        | I1214 15:41:53.817520 client.go:276 [session b587] Connected to admin server at 127.0.0.1:22535
+s3-1        | I1214 15:41:53.817971 client.go:297 [session b587] Worker stream created
+s3-1        | I1214 15:41:53.818747 worker_grpc_server.go:226 Worker w-b95423-15e9 connecting from @
+s3-1        | I1214 15:41:53.818861 maintenance_queue.go:775 Worker registered: w-b95423-15e9 at @ (capabilities: [vacuum erasure_coding balance], max concurrent: 2)
+s3-1        |   Admin        ready     0.5s
+s3-1        | I1214 15:41:53.819246 client.go:710 Worker registered successfully: Worker registered successfully
+s3-1        | I1214 15:41:53.819271 client.go:325 [session b587] Worker w-b95423-15e9 registered successfully with admin server
+s3-1        | I1214 15:41:53.819279 worker.go:463 INITIAL CONNECTION SUCCESS: Worker w-b95423-15e9 successfully connected to admin server
+s3-1        | I1214 15:41:53.819299 worker.go:474 WORKER STARTED: Worker w-b95423-15e9 started successfully (connection attempts will continue in background)
+s3-1        | I1214 15:41:53.819487 worker.go:110 Loaded existing worker ID from /data/worker/worker.id: w-b95423-15e9
+s3-1        | I1214 15:41:53.819599 worker.go:828 MESSAGE LOOP STARTED: Worker w-b95423-15e9 message processing loop started
+s3-1        | I1214 15:41:53.820369 mini.go:2481 created bucket arb-archive
+s3-1        | ╔═══════════════════════════════════════════════════════════════════════════════╗
+s3-1        | ║                      SeaweedFS Mini - All-in-One Mode                         ║
+s3-1        | ╚═══════════════════════════════════════════════════════════════════════════════╝
+s3-1        | 
+s3-1        |   All enabled components are running and ready to use:
+s3-1        | 
+s3-1        |     Master UI:       http://172.21.0.6:9333
+s3-1        |     Volume Server:   http://172.21.0.6:9340
+s3-1        |     Filer UI:        http://172.21.0.6:8888
+s3-1        |     WebDAV:          http://172.21.0.6:7333
+s3-1        |     S3 Endpoint:     http://172.21.0.6:8333
+s3-1        |     Iceberg Catalog: http://172.21.0.6:8181
+s3-1        |     Lance Namespace: http://172.21.0.6:9101
+s3-1        |     Admin UI:        http://127.0.0.1:12535
+s3-1        | 
+s3-1        |   Data Directory:   /data
+s3-1        |   Free Space:       7.44 GiB
+s3-1        |   Volume Size:      128.00 MiB
+s3-1        |   Volume Count:     58
+s3-1        |   Free Volumes:     58
+s3-1        | 
+s3-1        |   Press Ctrl+C to stop all components
+s3-1        | I1214 15:41:53.821360 plugin.go:341 Plugin worker connected: w-b95423-15e9 (172.21.0.6)
+s3-1        | I1214 15:41:53.963300 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1797262913963261536: [172.21.0.6:8888.18888]
+s3-1        | I1214 15:41:53.963480 masterclient.go:483 LockRing: s3@172.21.0.6:18333 received ring update v1797262913963261536: [172.21.0.6:8888.18888]
+s3-1        | I1214 15:41:53.963484 masterclient.go:483 LockRing: filer@172.21.0.6:8888 received ring update v1797262913963261536: [172.21.0.6:8888.18888]
+s3-1        | I1214 15:41:53.963494 filer.go:305 LockRing: applying master ring update v1797262913963261536: [172.21.0.6:8888]
+s3-1        | I1214 15:41:54.341697 master_grpc_server_volume.go:224 volume grow &{Option:{"collection":"arb-archive","replication":{},"ttl":{"Count":0,"Unit":0},"version":3} Count:0 Force:false Reason:grpc assign}
+s3-1        | I1214 15:41:54.345440 store.go:444 In dir /data (disk ID 0) adds volume:1 collection:arb-archive replicaPlacement:000 ttl:
+s3-1        | I1214 15:41:54.348589 store.go:449 add volume 1 on disk ID 0
+s3-1        | I1214 15:41:54.348850 volume_grpc_client_to_master.go:437 volume server 172.21.0.6:9340 adds volume 1
+s3-1        | I1214 15:41:54.350173 volume_growth.go:462 Created Volume 1 on topo:DefaultDataCenter:DefaultRack:172.21.0.6:9340
+s3-1        | I1214 15:41:54.350459 volume_growth.go:475 Registered Volume 1 on topo:DefaultDataCenter:DefaultRack:172.21.0.6:9340
+s3-1        | I1214 15:41:55.317180 maintenance_manager.go:131 Maintenance manager started with scan interval 1800s
+s3-1        | I1214 15:42:23.316980 admin_server.go:392 Vacuum plugin worker connected, disabling master automatic vacuum
+s3-1        | I1214 15:42:23.317318 topology.go:1545 DisableVacuum (by plugin worker)
+s3-1        | I1214 15:42:23.819719 worker.go:810 CONNECTION RESTORED: Worker w-b95423-15e9 connection status changed: connected
+s3-1        | I1214 15:42:23.963294 lock_ring_manager.go:158 LockRing: broadcasting ring update for group "" version 1797262943963275948: [172.21.0.6:8888.18888]
+s3-1        | I1214 15:42:23.963382 masterclient.go:483 LockRing: filer@172.21.0.6:8888 received ring update v1797262943963275948: [172.21.0.6:8888.18888]
+s3-1        | I1214 15:42:23.963391 filer.go:305 LockRing: applying master ring update v1797262943963275948: [172.21.0.6:8888]
+s3-1        | I1214 15:42:23.963415 masterclient.go:483 LockRing: s3@172.21.0.6:18333 received ring update v1797262943963275948: [172.21.0.6:8888.18888]
+s3-1        | I1214 15:42:33.118749 lock_client.go:291 Lock owner changed from  to 172.21.0.6:8888.18888-s3-metrics
+s3-1        | I1214 15:42:44.246371 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/binance/BTC-USDT/1797262892325-d87570ca4a6f650b-000010.json
+s3-1        | I1214 15:42:44.247824 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/binance/BTC-USDT/1797262897325-d87570ca4a6f650b-000011.json
+s3-1        | I1214 15:42:44.249053 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/binance/BTC-USDT/1797262902375-d87570ca4a6f650b-000012.json
+s3-1        | I1214 15:42:44.250331 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/bybit/BTC-USDT/1797262892424-d87570ca4a6f650b-000010.json
+s3-1        | I1214 15:42:44.251426 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/bybit/BTC-USDT/1797262897424-d87570ca4a6f650b-000011.json
+s3-1        | I1214 15:42:44.252566 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/bybit/BTC-USDT/1797262902424-d87570ca4a6f650b-000012.json
+s3-1        | I1214 15:42:44.253481 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/binance/BTC-USDT/1797262892325-d87570ca4a6f650b-000010.ndjson.zst
+s3-1        | I1214 15:42:44.254527 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/binance/BTC-USDT/1797262897325-d87570ca4a6f650b-000011.ndjson.zst
+s3-1        | I1214 15:42:44.255691 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/binance/BTC-USDT/1797262902375-d87570ca4a6f650b-000012.ndjson.zst
+s3-1        | I1214 15:42:44.256756 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/bybit/BTC-USDT/1797262892424-d87570ca4a6f650b-000010.ndjson.zst
+s3-1        | I1214 15:42:44.257915 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/bybit/BTC-USDT/1797262897424-d87570ca4a6f650b-000011.ndjson.zst
+s3-1        | I1214 15:42:44.259009 s3api_object_handlers_delete.go:226 DeleteObjectHandler arb-archive l2/bybit/BTC-USDT/1797262902424-d87570ca4a6f650b-000012.ndjson.zst
+redis-1     | 1:C 14 Dec 2026 15:40:35.558 # WARNING Memory overcommit must be enabled! Without it, a background save or replication may fail under low memory condition. Being disabled, it can also cause failures without low memory condition, see https://github.com/jemalloc/jemalloc/issues/1328. To fix this issue add 'vm.overcommit_memory = 1' to /etc/sysctl.conf and then reboot or run the command 'sysctl vm.overcommit_memory=1' for this to take effect.
+redis-1     | 1:C 14 Dec 2026 15:40:35.558 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo
+redis-1            | 1:C 14 Dec 2026 15:40:35.558 * Redis version=7.4.12, bits=64, commit=00000000, modified=0, pid=1, just started
+redis-1            | 1:C 14 Dec 2026 15:40:35.558 * Configuration loaded
+victoriametrics-1  | 2026-12-14T15:40:34.810Z	info	VictoriaMetrics/lib/logger/flag.go:12	build version: victoria-metrics-20261120-184949-tags-v1.157.0-0-g1cc50e8a51
+victoriametrics-1  | 2026-12-14T15:40:34.810Z	info	VictoriaMetrics/lib/logger/flag.go:13	command-line flags
+victoriametrics-1  | 2026-12-14T15:40:34.810Z	info	VictoriaMetrics/lib/logger/flag.go:20	  -retentionPeriod="30d"
+victoriametrics-1  | 2026-12-14T15:40:34.810Z	info	VictoriaMetrics/lib/logger/flag.go:20	  -storageDataPath="/victoria-metrics-data"
+victoriametrics-1  | 2026-12-14T15:40:34.810Z	info	VictoriaMetrics/app/victoria-metrics/main.go:96	starting VictoriaMetrics at "[:8428]"...
+redis-1            | 1:M 14 Dec 2026 15:40:35.558 * Increased maximum number of open files to 10032 (it was originally set to 1024).
+redis-1            | 1:M 14 Dec 2026 15:40:35.558 * monotonic clock: POSIX clock_gettime
+redis-1            | 1:M 14 Dec 2026 15:40:35.559 * Running mode=standalone, port=6379.
+redis-1            | 1:M 14 Dec 2026 15:40:35.560 * Server initialized
+redis-1            | 1:M 14 Dec 2026 15:40:35.560 * Ready to accept connections tcp
+victoriametrics-1  | 2026-12-14T15:40:34.810Z	info	VictoriaMetrics/app/vmstorage/main.go:153	opening storage at "/victoria-metrics-data" with -retentionPeriod=30d
+victoriametrics-1  | 2026-12-14T15:40:34.812Z	info	VictoriaMetrics/lib/memory/memory.go:61	limiting caches to 9592971264 bytes, leaving 6395314176 bytes to the OS according to -memory.allowedPercent=60, system memory limit 15988285440 bytes
+victoriametrics-1  | 2026-12-14T15:40:34.812Z	info	VictoriaMetrics/lib/workingsetcache/cache.go:98	creating new cache at /victoria-metrics-data/cache/metricName_tsid with max size 3549399367 bytes
+victoriametrics-1  | 2026-12-14T15:40:34.816Z	info	VictoriaMetrics/lib/workingsetcache/cache.go:98	creating new cache at /victoria-metrics-data/cache/metricID_tsid with max size 599560704 bytes
+victoriametrics-1  | 2026-12-14T15:40:34.820Z	info	VictoriaMetrics/lib/workingsetcache/cache.go:98	creating new cache at /victoria-metrics-data/cache/metricID_metricName with max size 959297126 bytes
+victoriametrics-1  | 2026-12-14T15:40:34.822Z	info	VictoriaMetrics/lib/storage/storage.go:260	resetting tsidCache in order to properly track metric name usage stats
+victoriametrics-1  | 2026-12-14T15:40:34.824Z	info	VictoriaMetrics/lib/storage/partition.go:200	creating a partition "2026_12" with smallPartsPath="/victoria-metrics-data/data/small/2026_12", bigPartsPath="/victoria-metrics-data/data/big/2026_12", indexDBPartsPath="/victoria-metrics-data/data/indexdb/2026_12"
+victoriametrics-1  | 2026-12-14T15:40:34.829Z	info	VictoriaMetrics/lib/storage/partition.go:220	partition "2026_12" has been created
+victoriametrics-1  | 2026-12-14T15:40:34.829Z	info	VictoriaMetrics/app/vmstorage/vmstorage.go:75	limiting -search.maxUniqueTimeseries to 2664714 according to -search.maxConcurrentRequests=12 and remaining memory=6395314176 bytes. To increase the limit, reduce -search.maxConcurrentRequests or increase memory available to the process.
+victoriametrics-1  | 2026-12-14T15:40:34.830Z	info	VictoriaMetrics/app/vmstorage/main.go:177	successfully opened storage "/victoria-metrics-data" in 0.020 seconds; partsCount: 0; blocksCount: 0; rowsCount: 0; sizeBytes: 0
+victoriametrics-1  | 2026-12-14T15:40:34.830Z	info	VictoriaMetrics/app/vmselect/promql/rollup_result_cache.go:129	loading rollupResult cache from "/victoria-metrics-data/cache/rollupResult"...
+victoriametrics-1  | 2026-12-14T15:40:34.830Z	info	VictoriaMetrics/lib/workingsetcache/cache.go:98	creating new cache at /victoria-metrics-data/cache/rollupResult with max size 599560704 bytes
+victoriametrics-1  | 2026-12-14T15:40:34.832Z	info	VictoriaMetrics/app/vmselect/promql/rollup_result_cache.go:158	loaded rollupResult cache from "/victoria-metrics-data/cache/rollupResult" in 0.001 seconds; entriesCount: 0, sizeBytes: 0
+victoriametrics-1  | 2026-12-14T15:40:34.832Z	info	VictoriaMetrics/app/victoria-metrics/main.go:113	started VictoriaMetrics in 0.022 seconds
+victoriametrics-1  | 2026-12-14T15:40:34.833Z	info	VictoriaMetrics/lib/httpserver/httpserver.go:176	started server at http://0.0.0.0:8428/
+victoriametrics-1  | 2026-12-14T15:40:34.833Z	info	VictoriaMetrics/lib/httpserver/httpserver.go:178	pprof handlers are exposed at http://0.0.0.0:8428/debug/pprof/
+victoriametrics-1  | 2026-12-14T15:42:41.043Z	info	VictoriaMetrics/app/vmstorage/main.go:275	flushing storage to make pending data available for reading

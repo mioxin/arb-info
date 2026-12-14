@@ -1,0 +1,157 @@
+# Market history and verifiable L2 archive (stage 7)
+
+Status: accepted for epic #26 (tasks #27, #28, #29) after the architect and critic design review; the review outcome is at the end.
+
+## Scope
+
+Spec §4.3 keeps three kinds of market history:
+
+- L2 checkpoints plus deltas as compressed segments in S3-compatible object storage, kept for 24 hours, with a mandatory restore check (this stage);
+- per-second numeric series of prices, spreads and summary volumes in VictoriaMetrics, kept for 30 days (this stage);
+- detailed signals in PostgreSQL for 30 days (stage 6 already does this and prunes every 10 minutes).
+
+No venue feed is admitted yet: `docs/decisions/collector.md` leaves the live Binance dial pending permissions. Stage 7 therefore builds the archive, the metric aggregation and replay around a **feed interface**, and drives them with a deterministic **synthetic feed** inside `market-data`. That feed is also the first real book input of `arbitrage-engine` through `market-data` (`book.state.v1.<partition>` on NATS Core, as stage 6 expects). It is off unless `MARKET_FEEDS` is set, so the stage 6 harness keeps its own feeder. Live adapters plug into the same interface when a venue use is granted; plan items 8 and 11 rerun `make qa-replay` for each.
+
+Out of scope: live venue adapters and a Bybit-format checkpoint (stage 8), the services' own Prometheus `/metrics` endpoints (stage 11 operations; `lifecycle.md` is updated to say so), Grafana dashboards.
+
+```text
+market-data process, one market loop goroutine per feed
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│ feed ─raw line─▶ chan(1024) ─▶ market loop: decode ─▶ book.Book ─▶ State ─▶ NATS book.state.v1.<p>
+│                                  │  append raw line to the open segment (bytes, no I/O)
+│                                  │  rotate on timer/size: checkpoint ─▶ closed segment
+│                                  │  second boundary: sample ─▶ aggregator chan (non-blocking)
+│                                  ▼
+│                  per-market uploader: zstd, SHA-256, PUT object, PUT manifest ─▶ S3
+│                  aggregator: 1 s batch ─▶ VictoriaMetrics /api/v1/import/prometheus
+│                  pruner: every 5 min, whole segments older than 24 h
+└──────────────────────────────────────────────────────────────────────────────────────┘
+cmd/l2-replay: S3 ─▶ locate segment ─▶ verify SHA-256 ─▶ book.Restore(checkpoint) ─▶ apply prefix ─▶ state at T
+```
+
+## Libraries
+
+| Need | Choice | Reason |
+| --- | --- | --- |
+| Object storage | `github.com/aws/aws-sdk-go-v2/service/s3` (already a direct dependency for readiness) | Official SDK; PutObject, GetObject, ListObjectsV2, DeleteObjects against SeaweedFS in Compose and any S3 in production. Path-style addressing; its own client config, separate from probes. |
+| Compression | `github.com/klauspost/compress/zstd` (already in the module graph through nats.go, v1.20.5) | The de facto pure-Go zstd (BSD-3/Apache-2.0, actively released, used by NATS and Prometheus tooling). Better ratio and speed than stdlib gzip on repetitive JSON; standard frames, so a damaged segment can be inspected with the `zstd` CLI. One shared encoder (`EncodeAll`) and a memory-capped decoder. |
+| Hash | stdlib `crypto/sha256` | Spec requires SHA-256. |
+| VictoriaMetrics write | stdlib `net/http` POST to `/api/v1/import/prometheus` | Documented endpoint for Prometheus exposition lines with millisecond timestamps; no client library is needed. The harness reads raw samples back with `/api/v1/export`. |
+| Book reduction | existing `internal/book` plus new `Checkpoint`/`Restore` | Replay runs the same reducer that produced the live book, so it proves the archived input. Verification compares against an independent control model (below). |
+
+## Feed and market loop (#27)
+
+```go
+type Feed interface {
+    Run(ctx context.Context, out chan<- []byte) error // exact recorded envelope lines, in order
+}
+```
+
+A feed sends only raw lines; `market-data` decodes each with `book.Event.UnmarshalJSON`, so the archived bytes are exactly the reducer's input. The market configuration (exchange, instrument, assets, `book.Config`, partition) comes from the feed configuration file, not from the feed.
+
+The market loop is the only goroutine that touches the market's `book.Book` and its open segment. Per line it:
+
+1. decodes and applies it. A line the reducer rejects (decode or validation error) leaves the book unchanged, is logged and counted, and is still archived; replay applies the same skip rule;
+2. appends the line to the open segment buffer (a byte append; no compression or I/O on the live path);
+3. publishes `book.State` on `book.state.v1.<partition>` when `book_version` changes (NATS Core, buffered by the client);
+4. emits a metric sample for every second boundary the line's `receivedAtMs` crosses (below).
+
+A ticker drives timer rotation and samples for silent seconds. Compression, hashing and upload happen in the market's uploader goroutine.
+
+## Segments (#27)
+
+- **Full checkpoint.** `book.(*Book).Checkpoint()` serializes the complete reducer state: config (including the current epoch), sides, `lastUpdateID`, `lastSeqKey`, `bookVersion`, `lastEventMS`, `lastReceivedMS`, `snapshotted`, `ready`, `invalidCause`, retired epochs and the buffered deltas (bounded by `BufferLimit`, non-empty only while syncing). `book.Restore(cp)` rebuilds an equal `Book`. A property test proves `Restore(Checkpoint(b))` followed by the remaining records yields a byte-identical `State()` and the same `Readiness` after every record, with cuts while syncing, after interrupts and across epoch switches. Every segment starts with a checkpoint, including the first segment of a run (the empty syncing book), so every segment is self-contained and "replay from empty state" is the first segment of a run.
+- **Content.** zstd-compressed NDJSON: line 1 is `{"format":"binance-depth-v1","checkpoint":{...}}`; the following lines are the raw records of the segment in arrival order, unchanged. Only `binance-depth-v1` exists; replay refuses other formats with `unsupported_format`. The demo `bybit` market of the synthetic feed uses this format; the stage 8 Bybit adapter adds `bybit-orderbook-v1` with its own checkpoint.
+- **Run and index.** Each process start draws a random 64-bit `run_id`. Segments of a market in a run get `index` 0, 1, 2, … Coverage is contiguous: segment i covers `[open_ms, close_ms)` on the market loop's clock and `open_ms(i+1) = close_ms(i)`. Rotation happens on the timer (60 s default, `ARCHIVE_SEGMENT_SECONDS`) even with zero records, or earlier when the buffer reaches 16 MiB of raw bytes. A record whose `receivedAtMs` is at or past `close_ms` (the feed clock ran ahead of the loop clock) closes the segment first, so every record lies inside its segment's coverage.
+- **Keys.** `l2/<exchange>/<instrument>/<open_ms 13 digits>-<run_id 16 hex>-<index 6 digits>.ndjson.zst` and the manifest at the same key with `.json`. The instrument token is sanitized (`/` → `-`, only `[A-Za-z0-9._-]`). Keys never collide across restarts or replicas.
+- **Manifest** (JSON): `format`, `exchange`, `instrument`, `run_id`, `index`, `open_ms`, `close_ms`, `records`, `ranges` (one entry per epoch seen: `epoch`, `first_seq`, `last_seq` of the native sequence of its deltas and snapshots), `checkpoint` (`epoch`, `book_version`, `quality`), `sha256` and `bytes` of the compressed object, `gap` and `incomplete`.
+  - `gap: true` when the archive is known to be incomplete before this segment: the first segment of a run (the previous run may have crashed), a previous index of this run that was not written, or any carried `incomplete` interval.
+  - `incomplete`: the intervals `[from_ms, to_ms)` of this market that failed to archive since the last written manifest, merged when adjacent and capped at 32 entries (`incomplete_truncated: true` past that; the index chain stays the authority).
+- **Write path and bounds.** Records over 1 MiB are rejected before the reducer (neither applied nor archived). A segment never closes inside a millisecond that already has records, so every record lies inside its segment's coverage. A closed segment goes to the market's upload queue, bounded at 4 segments. Upload order: object, then manifest; a segment without a manifest does not exist for replay. Each upload retries with backoff within a 10 s budget. A failed upload, or a segment dropped because the queue is full, is an incomplete interval: logged, counted, shown on `GET /v1/archive/status`, carried by the next written manifest, and its index is never reused, so replay sees the hole. The live path never waits for S3. Worst-case memory per market is 5 × 16 MiB of raw bytes plus the compressed copy in flight.
+- **Shutdown and crash.** On SIGTERM the loop closes the open segment and the uploader drains for at most 5 s (inside Compose's 7 s grace); at the deadline the in-flight upload is cancelled and everything left is logged as incomplete. A crash loses the open segment and the queue; the next run's first segment has `gap: true`. Both are documented limits like stage 6's publish gap.
+- **Readiness.** Archive and metric-store outages must not make `market-data` unready (§4.2, §4.4): S3 and VictoriaMetrics leave its `/ready`; their state shows on `/v1/archive/status` and in the archive counters.
+
+## Retention (#28, #27)
+
+- The pruner in `market-data` lists `l2/` every 5 minutes and deletes segments whose key time satisfies `open_ms + segment duration + 60 s slack < now − 24 h`, manifest first, then the object. Pruning by key needs no manifest reads and also removes objects whose manifest was never written. Data younger than 24 hours is never pruned; the overshoot is at most one segment duration + slack + prune interval (≈ 7 minutes with defaults).
+- VictoriaMetrics keeps 30 days (`-retentionPeriod=30d`, already in Compose).
+- PostgreSQL detailed signals keep 30 days (stage 6).
+
+## Replay (#29)
+
+`cmd/l2-replay -exchange binance -instrument BTC/USDT -at <RFC 3339 | unix ms>` prints JSON; the logic is `archive.Replay(ctx, store, market, T, now)`:
+
+1. List the market's manifests; a manifest that does not parse is a corrupt segment.
+2. Find the segment with `open_ms <= T < close_ms` (the index chain decides the reason first). If none exists:
+   - `retention` when `T < now − 24 h`;
+   - `missing_segment` when T lies between two segments of the same run (an index is missing);
+   - `archive_gap` otherwise (between runs, or before the market's first segment).
+3. GET the object; a 404 is `missing_segment`; a size or SHA-256 mismatch, a decode failure or an unparsable checkpoint is `corrupt_segment`, and another format is `unsupported_format`. The hash is checked before decompression; the decoder caps memory.
+4. `book.Restore(checkpoint)`, then apply records in order until the first record with `receivedAtMs > T`. The result is `{exact: true, state, ready, reason}` where `ready`/`reason` are `Readiness(T)`.
+5. When not exact: `{exact: false, reason, resume_at_ms}`, where `resume_at_ms` is the `open_ms` of the next segment after T whose object verifies: exact replay resumes at that checkpoint.
+
+A written segment covering T is still not exact when a manifest opened within 10 minutes of T reports T inside an `incomplete` interval (a late record archived in a later segment). A late-record interval carried later than that, for example after a long S3 outage, is not seen; replay is then exact but lacks the late record. Late records need a stalled loop for more than a second and are counted on `/v1/archive/status`.
+
+`-segment <key>` replays a whole explicit segment, which the harness uses to prove adjacent checkpoints agree.
+
+## Metrics (#28)
+
+- **Sampling on the live path, aggregation off it.** For second `s` (sample time `t = s·1000`), the sample is the book after every record with `receivedAtMs <= t`, with readiness `Readiness(t)`. The market loop takes it when a line with `receivedAtMs > t` arrives (before applying it) or when the ticker passes `t + 250 ms` in silence. It extracts top-of-book and depth and sends a small struct to the aggregator with a non-blocking send (overflow counted). Each sample therefore equals `replay(at = t)`.
+- **Series** (labels only `exchange`, `instrument`; the series count is markets × 6; side is folded into the name to stay inside the spec's label list):
+  - `arb_l2_ready` 0/1 every second;
+  - only when ready at `t`: `arb_l2_best_bid`, `arb_l2_best_ask`, `arb_l2_spread_bps`, `arb_l2_depth_bid_quote`, `arb_l2_depth_ask_quote` (quote notional of the top 10 levels per side; numeric for charts only, money stays decimal elsewhere). Stale prices are never drawn as live.
+- **Archive counters** in the same import, separate families: `arb_archive_segments_total{exchange,instrument,result}` with `result` ∈ `written|failed|dropped`, `arb_archive_incomplete_ms_total{exchange,instrument}`, `arb_market_rejected_records_total{exchange,instrument}`, `arb_metric_samples_dropped_total`.
+- **Flush.** One aggregator posts the batch every second with millisecond timestamps. A failed post drops that batch (counted, logged); nothing accumulates.
+
+## Synthetic feed
+
+`internal/marketdata/synthetic` generates `binance-depth-v1` records from a seeded random walk at a configured rate. `receivedAtMs` is wall time made strictly increasing per market (`max(now, last+1)`), so a millisecond identifies one record and freshness rules apply unchanged.
+
+Schedule (deterministic from the seed and configuration):
+- a snapshot, then deltas that move, add and delete levels (quantity 0);
+- occasional duplicate and overlapping deltas (the reducer drops them; the true book is unchanged);
+- periodic reconnects (interrupt, new epoch, deltas buffered for longer than one segment, then a snapshot), so a syncing book with buffered deltas always crosses a rotation;
+- periodic injected sequence gaps (one range skipped, then a fresh snapshot), exercising the gap and stale-snapshot paths.
+
+The first epoch is random per process start so `(book_epoch, book_version)` evidence stays unique. The generator keeps its own true book (a price → quantity map, independent of `internal/book`). When `SYNTHETIC_CONTROL_DIR` is set (synthetic mode only), it appends to `<dir>/<exchange>.ndjson` a control line between records: `receivedAtMs` of the last record, `expect` (`ready` once a delta has bridged after the last snapshot and no disruption is pending, otherwise `invalid`), and the full true book when ready. Configuration is `deploy/feeds/demo.json` with the two demo markets matching `deploy/topology/demo.json`.
+
+## Configuration
+
+`market-data` reads: `MARKET_FEEDS` (feeds file; unset keeps the pre-stage-7 health-only service), `NATS_URL`, `ARCHIVE_S3_ENDPOINT`, `ARCHIVE_S3_BUCKET`, `AWS_REGION` and the standard AWS credential variables, `METRICS_URL` (VictoriaMetrics base URL; unset disables the push), `ARCHIVE_SEGMENT_SECONDS` (60) and `SYNTHETIC_CONTROL_DIR` (acceptance only). The archive variables are distinct from the generic `S3_*` readiness probe so the archive never gates `/ready`. `cmd/l2-replay` reads the same archive variables.
+
+## Verification: `make qa-replay`
+
+`qa/replay/run.sh` starts a disposable NATS, SeaweedFS and VictoriaMetrics (tmpfs, unique project, full teardown), runs the real `market-data` (synthetic feeds, 5 s segments, control file) and `arbitrage-engine` binaries, and `cmd/replay-verify` checks, recording revision, inputs, expected and observed results under `.omo/evidence/qa-replay/`:
+
+1. **intermediate books**: replay at ≥ 20 control points per market reproduces the control book exactly (all levels, decimal strings), with `exact: true`, `ready: true`;
+2. **level deletion**: control points right after a level deletion show it gone;
+3. **empty state**: replay inside the first segment of the run starts from the empty syncing book;
+4. **segment boundaries**: for every adjacent pair, replaying all of segment k equals segment k+1's checkpoint, at least one of them taken while syncing with buffered deltas;
+5. **disruptions**: during a reconnect or injected gap, replay reports `ready: false` where the control says `invalid`;
+6. **missing segment**: deleting a segment (both objects; object only; manifest only) makes replay inside it non-exact with `missing_segment`, `resume_at_ms` equal to the next segment's start, and replay there exact;
+7. **corrupt segment**: flipped bytes and an unparsable manifest give `corrupt_segment` with the same resume rule;
+8. **retention boundary**: the pruner run with an injected `now` deletes exactly the segments past the cutoff; replay before it reports `retention`, after it stays exact;
+9. **archive failure while the engine works**, and **shutdown with the archive down** (SIGTERM while S3 is stopped: exit 0 within 7 s): with S3 stopped, `market-data` `/ready` stays 200, book states keep arriving on NATS, the engine stays ready, and `/v1/archive/status` reports the failure; after S3 returns, the next manifest carries `gap: true` and the interval, replay inside it is non-exact and exact again afterwards;
+10. **metrics**: through `/api/v1/export`, `arb_l2_ready` has one point per second per market; price series exist only in ready seconds; `arb_l2_best_bid` at sampled seconds equals `replay(at = t)`'s best bid; the `arb_l2_*` series count equals markets × 6.
+
+Unit and race tests cover the checkpoint property, segment encoding, manifest chain rules, replay reasons on an in-memory store, retention arithmetic, sampling and the aggregator.
+
+## Review outcome
+
+The architect and the critic both returned REVISE on the first draft; every finding is resolved above:
+
+| Finding | Resolution |
+| --- | --- |
+| Checkpoint lacked reducer state; `null` checkpoints blocked replay from empty state | Full `Checkpoint`/`Restore` in `internal/book`, every segment self-contained, property test |
+| A deleted segment was invisible; keys could collide; a crash lost intervals silently | `run_id` + contiguous `index`, coverage `[open_ms, close_ms)`, timer rotation, run-boundary `gap` |
+| Record drops inside a segment were undefined | The market loop appends synchronously; only closed segments are queued; drops are whole segments |
+| Raw input could diverge from the reducer input | Feeds send raw lines only; one decode path; one skip rule for rejected records |
+| Format tied to Binance; one sequence range across epochs | `format` field, per-epoch `ranges` |
+| Time cut and control alignment ambiguous | Strictly increasing `receivedAtMs`, prefix rule, control lines between records |
+| Metric semantics, empty and invalid seconds, flaky comparison | Samples on record time, `arb_l2_ready`, prices only when ready, compared with replay through `/api/v1/export` |
+| S3 outage made `market-data` unready | S3 and VictoriaMetrics leave `/ready`; smoke expectations updated |
+| Pruning order and orphans | Prune by key time, manifest first |
+| Unbounded memory | Byte-bounded segments, per-market queue of 4 |
+| Code review: unbounded shutdown drain with S3 down; out-of-order loss intervals merged wrongly; replay reason depended on distance; first record could count as late; undecodable lines moved the clock; feed outlived the loop; control-file name collision | In-flight upload cancelled at the drain deadline (tested with storage down, and in `qa-replay` 9c); sorted interval merge and subtraction; index chain decides before the late-record lookup; writer starts before the feed; one clock rule; the loop waits for the feed; control files named by exchange and instrument |
+| `prev_sha256` hash chain suggested | Not adopted: the index chain detects deletion and per-object SHA-256 detects corruption; a hash chain defends against deliberate substitution, outside the threat model of a private bucket |
+| Depth "summary volumes" | Top-10-level notional per side; depth at the standard sizes can be added later as metric names without new labels |

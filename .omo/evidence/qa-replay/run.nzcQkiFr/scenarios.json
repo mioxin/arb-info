@@ -1,0 +1,122 @@
+[
+  {
+    "scenario": "9a archive failure while the engine works",
+    "expected": "S3 down 25 s: market-data /ready 200, book states flowing, engine /ready 200, status shows failure and incomplete interval for every market",
+    "observed": "market-data ready=true, states during outage=641, engine ready=true, markets reporting failure=2/2",
+    "passed": true
+  },
+  {
+    "scenario": "1 intermediate books (binance:BTC/USDT)",
+    "expected": "\u003e= 20 control books, every one reproduced exactly (all levels, decimal strings), exact and ready; non-exact replay only around the outage",
+    "observed": "341 control books, 341 reproduced; 0 unexpected non-exact; no mismatch",
+    "passed": true
+  },
+  {
+    "scenario": "2 level deletion (binance:BTC/USDT)",
+    "expected": "\u003e= 1 control point right after a level deletion, reproduced with the level gone",
+    "observed": "269 deletion points reproduced",
+    "passed": true
+  },
+  {
+    "scenario": "5 disruptions (binance:BTC/USDT)",
+    "expected": "\u003e= 10 points where the control expects an invalid book (reconnect, injected gap); replay is exact and not ready at each",
+    "observed": "198 invalid points, 198 not ready on replay",
+    "passed": true
+  },
+  {
+    "scenario": "3 replay from empty state (binance:BTC/USDT)",
+    "expected": "the run's first segment (index 0, gap) starts from the empty syncing book; replay at its open is exact and not ready",
+    "observed": "index=0 gap=true checkpoint={Epoch:binance-2f7d2383 BookVersion:1 Quality:invalid}; replay exact=true ready=false applied=1",
+    "passed": false
+  },
+  {
+    "scenario": "4 segment boundaries (binance:BTC/USDT)",
+    "expected": "replaying all of segment k equals segment k+1's checkpoint for every adjacent pair; \u003e= 1 checkpoint taken while syncing with buffered deltas",
+    "observed": "15 pairs, 15 agree (no mismatch), 6 syncing checkpoints with buffered deltas",
+    "passed": true
+  },
+  {
+    "scenario": "9b archive gap recorded (binance:BTC/USDT)",
+    "expected": "after S3 returns, the next manifest has gap=true and the incomplete interval; replay inside it is not exact; replay at that manifest's start is exact",
+    "observed": "manifest index 11 incomplete [{1797263030482 1797263045531}]; inside exact=false reason=archive_gap; after exact=true",
+    "passed": true
+  },
+  {
+    "scenario": "1 intermediate books (bybit:BTC/USDT)",
+    "expected": "\u003e= 20 control books, every one reproduced exactly (all levels, decimal strings), exact and ready; non-exact replay only around the outage",
+    "observed": "388 control books, 388 reproduced; 0 unexpected non-exact; no mismatch",
+    "passed": true
+  },
+  {
+    "scenario": "2 level deletion (bybit:BTC/USDT)",
+    "expected": "\u003e= 1 control point right after a level deletion, reproduced with the level gone",
+    "observed": "299 deletion points reproduced",
+    "passed": true
+  },
+  {
+    "scenario": "5 disruptions (bybit:BTC/USDT)",
+    "expected": "\u003e= 10 points where the control expects an invalid book (reconnect, injected gap); replay is exact and not ready at each",
+    "observed": "159 invalid points, 159 not ready on replay",
+    "passed": true
+  },
+  {
+    "scenario": "3 replay from empty state (bybit:BTC/USDT)",
+    "expected": "the run's first segment (index 0, gap) starts from the empty syncing book; replay at its open is exact and not ready",
+    "observed": "index=0 gap=true checkpoint={Epoch:bybit-524d3e4f BookVersion:1 Quality:invalid}; replay exact=true ready=false applied=1",
+    "passed": false
+  },
+  {
+    "scenario": "4 segment boundaries (bybit:BTC/USDT)",
+    "expected": "replaying all of segment k equals segment k+1's checkpoint for every adjacent pair; \u003e= 1 checkpoint taken while syncing with buffered deltas",
+    "observed": "15 pairs, 15 agree (no mismatch), 3 syncing checkpoints with buffered deltas",
+    "passed": true
+  },
+  {
+    "scenario": "9b archive gap recorded (bybit:BTC/USDT)",
+    "expected": "after S3 returns, the next manifest has gap=true and the incomplete interval; replay inside it is not exact; replay at that manifest's start is exact",
+    "observed": "manifest index 11 incomplete [{1797263030481 1797263045481}]; inside exact=false reason=archive_gap; after exact=true",
+    "passed": true
+  },
+  {
+    "scenario": "10 metric series and labels",
+    "expected": "arb_l2_* series count = markets x 6 = 12; labels only exchange and instrument",
+    "observed": "12 series, 0 unexpected labels",
+    "passed": true
+  },
+  {
+    "scenario": "10 per-second samples (binance:BTC/USDT)",
+    "expected": "arb_l2_ready: one point per whole second, contiguous, covering the ~97 s run; prices exactly in the ready seconds",
+    "observed": "97 ready points (whole=true contiguous=true), 66 ready seconds, 66 best-bid points (only ready=true)",
+    "passed": true
+  },
+  {
+    "scenario": "10 best bid equals replay (binance:BTC/USDT)",
+    "expected": "\u003e= 20 sampled seconds: arb_l2_best_bid at t equals the best bid of replay(at = t)",
+    "observed": "27 compared, 27 equal",
+    "passed": true
+  },
+  {
+    "scenario": "10 per-second samples (bybit:BTC/USDT)",
+    "expected": "arb_l2_ready: one point per whole second, contiguous, covering the ~97 s run; prices exactly in the ready seconds",
+    "observed": "97 ready points (whole=true contiguous=true), 69 ready seconds, 69 best-bid points (only ready=true)",
+    "passed": true
+  },
+  {
+    "scenario": "10 best bid equals replay (bybit:BTC/USDT)",
+    "expected": "\u003e= 20 sampled seconds: arb_l2_best_bid at t equals the best bid of replay(at = t)",
+    "observed": "30 compared, 30 equal",
+    "passed": true
+  },
+  {
+    "scenario": "6/7 damaged segments",
+    "expected": "\u003e= 10 candidate segments",
+    "observed": "7",
+    "passed": false
+  },
+  {
+    "scenario": "8 retention boundary (bybit:BTC/USDT)",
+    "expected": "prune at injected now deletes exactly the 6 segments that ended more than 24 h before it, keeps the rest; replay before reports retention and resumes at 1797263005431; replay at the boundary is exact",
+    "observed": "deleted 6, only younger keys left=true; before exact=false reason=retention resume=1797263005431; at boundary exact=true",
+    "passed": true
+  }
+]

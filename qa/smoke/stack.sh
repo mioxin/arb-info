@@ -84,15 +84,17 @@ dc up -d --wait --wait-timeout 120 redis
 # mirror becomes ready again on it.
 for svc in arbitrage-engine api; do expect_http "$svc" /ready 200; done
 
+# Archive and metric-store outages must not make the collector unready
+# (spec 4.2/4.4); they are reported on /v1/archive/status instead.
 dc stop s3
-expect_http market-data /ready 503
+expect_http market-data /ready 200
 expect_http market-data /health 200
 expect_http api /ready 200
 dc up -d --wait --wait-timeout 120 s3
 expect_http market-data /ready 200
 
 dc stop victoriametrics
-expect_http market-data /ready 503
+expect_http market-data /ready 200
 expect_http market-data /health 200
 expect_http api /ready 200
 dc start victoriametrics
