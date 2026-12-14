@@ -1,6 +1,0 @@
- Container arb-qa-replay-1175805-migrate-run-704952b2cdeb Creating 
- Container arb-qa-replay-1175805-migrate-run-704952b2cdeb Created 
-2026/12/14 15:54:46 OK   00001_application_schema.sql (1.01ms)
-2026/12/14 15:54:46 OK   00002_runtime_privileges.sql (2.51ms)
-2026/12/14 15:54:46 OK   00003_signal_history.sql (24.64ms)
-2026/12/14 15:54:46 goose: successfully migrated database to version: 3

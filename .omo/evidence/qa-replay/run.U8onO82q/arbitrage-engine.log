@@ -1,3 +1,0 @@
-2026/12/14 20:54:46 INFO engine runtime ready epoch=211603bfb88cb8ae engines=3
-2026/12/14 20:54:46 INFO listening service=arbitrage-engine address=127.0.0.1:41283
-2026/12/14 20:54:46 INFO projection epoch created; requesting engine refresh epoch=proj-222e00cc5a6265f0
