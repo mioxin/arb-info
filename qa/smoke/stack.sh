@@ -75,11 +75,14 @@ dc up -d --wait --wait-timeout 120 postgres
 for svc in arbitrage-engine api notifier; do expect_http "$svc" /ready 200; done
 
 dc stop redis
-expect_http api /ready 503
-expect_http api /health 200
-expect_http arbitrage-engine /ready 200
+for svc in arbitrage-engine api; do
+    expect_http "$svc" /ready 503
+    expect_http "$svc" /health 200
+done
 dc up -d --wait --wait-timeout 120 redis
-expect_http api /ready 200
+# The engine restores the projection epoch of the empty Redis; the API
+# mirror becomes ready again on it.
+for svc in arbitrage-engine api; do expect_http "$svc" /ready 200; done
 
 dc stop s3
 expect_http market-data /ready 503

@@ -1,0 +1,47 @@
+name: Stage 6
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage-6-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sqlc:
+    name: Stage 6 generated SQL access
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Regenerate sqlc code
+        run: make sqlc
+      - name: Generated code is committed
+        run: git diff --exit-code -- internal/history/historydb
+
+  lifecycle:
+    name: Stage 6 signal lifecycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: go1.27.5
+      LIFECYCLE_EVIDENCE: ${{ github.workspace }}/build/lifecycle-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run lifecycle acceptance
+        run: make qa-lifecycle
+      - name: Retain lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage-6-lifecycle
+          path: build/lifecycle-evidence
+          if-no-files-found: error

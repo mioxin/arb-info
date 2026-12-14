@@ -1,0 +1,134 @@
+package enginehost
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mioxin/arb-info/internal/book"
+	"github.com/mioxin/arb-info/internal/engine"
+	"github.com/mioxin/arb-info/internal/topology"
+)
+
+type sink struct {
+	mu   sync.Mutex
+	muts []engine.Mutation
+	part []string
+}
+
+func (s *sink) Publish(m engine.Mutation, partition string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.muts = append(s.muts, m)
+	s.part = append(s.part, partition)
+	return nil
+}
+
+func (s *sink) snapshot() ([]engine.Mutation, []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]engine.Mutation(nil), s.muts...), append([]string(nil), s.part...)
+}
+
+func bookState(venue string, now int64, bid, ask string) book.State {
+	src := now
+	return book.State{
+		Type: "book.state.v1", Mode: "synthetic", Venue: venue, Instrument: "BTC/USDT",
+		BaseAssetID: "synthetic:BTC", QuoteAssetID: "synthetic:USDT", CatalogVersion: 1,
+		Epoch: venue, BookVersion: now, SourceTimeMS: &src, ReceivedAtMS: now, Quality: book.QualityReady,
+		Bids: []book.Level{{Price: bid, Quantity: "50"}}, Asks: []book.Level{{Price: ask, Quantity: "50"}},
+	}
+}
+
+func TestHostRoutesBooksSweepsAndRefreshesEveryEngine(t *testing.T) {
+	topo, err := topology.Load("../../deploy/topology/demo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var now atomic.Int64
+	now.Store(10_000)
+	instances, err := topo.Instances("ep", func() int64 { return now.Load() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &sink{}
+	h, err := New(Config{Instances: instances, Sink: out, Sweep: 10 * time.Millisecond, BookBuffer: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- h.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	wait := func(n int) []engine.Mutation {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			muts, _ := out.snapshot()
+			if len(muts) >= n {
+				return muts
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("got %d mutations, want %d", len(muts), n)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	h.Book(bookState("binance", now.Load(), "98", "100"))
+	h.Book(bookState("bybit", now.Load(), "103", "104"))
+	muts := wait(3) // one upsert per view
+	_, parts := out.snapshot()
+	views := map[string]bool{}
+	for i, m := range muts[:3] {
+		up, ok := m.(engine.Upsert)
+		if !ok || parts[i] != "synthetic_BTC" {
+			t.Fatalf("mutation %d = %T on %s", i, m, parts[i])
+		}
+		views[up.Signal.PresetVersion+"|"+up.Signal.RequestedQuote] = true
+		if !strings.HasPrefix(up.Signal.EpisodeID, "ep.synthetic_BTC.") {
+			t.Fatalf("episode id %s lacks the host prefix", up.Signal.EpisodeID)
+		}
+	}
+	if len(views) != 3 {
+		t.Fatalf("views %v, want three", views)
+	}
+
+	h.RequestRefresh()
+	muts = wait(6)
+	for _, m := range muts[3:6] {
+		if up, ok := m.(engine.Upsert); !ok || up.Signal.Revision != 2 {
+			t.Fatalf("refresh produced %+v, want revision 2 upserts", m)
+		}
+	}
+
+	now.Add(60_000) // books go stale: the sweep withdraws every episode
+	muts = wait(9)
+	for _, m := range muts[6:9] {
+		if w, ok := m.(engine.Withdrawal); !ok || w.Reason != engine.ReasonStaleBook {
+			t.Fatalf("sweep produced %+v, want stale withdrawals", m)
+		}
+	}
+}
+
+func TestBookBufferOverflowIsCounted(t *testing.T) {
+	topo, err := topology.Load("../../deploy/topology/demo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	instances, _ := topo.Instances("ep", func() int64 { return 0 })
+	h, err := New(Config{Instances: instances, Sink: &sink{}, Sweep: time.Second, BookBuffer: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h.Book(bookState("binance", 1, "1", "2")) || h.Book(bookState("binance", 2, "1", "2")) {
+		t.Fatal("a buffer of one must accept one state and refuse the next")
+	}
+	if h.DroppedBooks() != 1 {
+		t.Fatalf("dropped %d", h.DroppedBooks())
+	}
+}

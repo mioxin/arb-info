@@ -1,0 +1,112 @@
+{
+  "mode": "synthetic",
+  "model_version": "prefunded-1",
+  "catalog_version": 1,
+  "max_age_ms": 2000,
+  "max_leg_difference_ms": 500,
+  "assets": [
+    {
+      "asset_id": "synthetic:BTC",
+      "venues": [
+        "binance",
+        "bybit"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "BTC/USDT",
+          "base_asset_id": "synthetic:BTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "BTC/USDT",
+          "base_asset_id": "synthetic:BTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.1",
+          "quantity_step": "0.000001",
+          "min_quantity": "0.000001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    }
+  ],
+  "presets": [
+    {
+      "preset_version": "demo-preset-1",
+      "sizes": [
+        "100",
+        "1000"
+      ],
+      "fees": {
+        "binance": {
+          "buy": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:BTC",
+            "settlement": "base"
+          },
+          "sell": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        },
+        "bybit": {
+          "buy": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:BTC",
+            "settlement": "base"
+          },
+          "sell": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        }
+      },
+      "execution_buffer_quote": "0",
+      "rebalancing_quote": "0"
+    },
+    {
+      "preset_version": "demo-preset-2",
+      "sizes": [
+        "500"
+      ],
+      "fees": {
+        "binance": {
+          "buy": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:BTC",
+            "settlement": "base"
+          },
+          "sell": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        },
+        "bybit": {
+          "buy": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:BTC",
+            "settlement": "base"
+          },
+          "sell": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        }
+      },
+      "execution_buffer_quote": "0.5",
+      "rebalancing_quote": "0"
+    }
+  ],
+  "default_view": {
+    "preset_version": "demo-preset-1",
+    "requested_quote": "100"
+  }
+}

@@ -1,0 +1,10 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: db/queries
+    gen:
+      go:
+        package: historydb
+        out: internal/history/historydb
+        sql_package: pgx/v5

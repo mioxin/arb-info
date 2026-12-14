@@ -36,8 +36,11 @@ services:
 
   redis:
     image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-    volumes:
-      - redis-data:/data
+    # The signal projection must not survive a restart: a restored snapshot
+    # could rewind view cursors under an unchanged epoch (docs/decisions/lifecycle.md).
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory-policy", "noeviction"]
+    tmpfs:
+      - /data
     healthcheck:
       <<: *probe
       test: ["CMD", "redis-cli", "ping"]
@@ -80,7 +83,6 @@ services:
 
 volumes:
   postgres-data:
-  redis-data:
   nats-data:
   metrics-data:
   archive-data:

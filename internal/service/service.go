@@ -26,14 +26,32 @@ var client = &http.Client{
 	},
 }
 
-func Main(name string) {
-	if err := run(name); err != nil {
+// App is the domain part of a command. Routes are served under /v1/ next
+// to /health and /ready, Ready adds a readiness condition, Run is the
+// background work (when it returns, the service shuts down), and Close
+// releases the App's resources after shutdown.
+type App struct {
+	Routes http.Handler
+	Ready  func() bool
+	Run    func(ctx context.Context) error
+	Close  func()
+}
+
+// Builder creates the App once the dependency checks are configured.
+type Builder func(ctx context.Context) (App, error)
+
+// Main runs a command that only serves health and readiness.
+func Main(name string) { MainApp(name, nil) }
+
+// MainApp runs a command with its domain App.
+func MainApp(name string, build Builder) {
+	if err := run(name, build); err != nil {
 		slog.Error("service failed", "service", name, "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(name string) (err error) {
+func run(name string, build Builder) (err error) {
 	addr := os.Getenv("HTTP_ADDR")
 	if addr == "" {
 		addr = ":8080"
@@ -63,11 +81,29 @@ func run(name string) (err error) {
 		}
 	}()
 
+	var app App
+	if build != nil {
+		if app, err = build(ctx); err != nil {
+			return err
+		}
+		if app.Close != nil {
+			defer app.Close()
+		}
+	}
+	if app.Ready != nil {
+		deps.checks = append(deps.checks, func(context.Context) error {
+			if !app.Ready() {
+				return errors.New("application not ready")
+			}
+			return nil
+		})
+	}
+
 	readiness := newReadinessDrain()
 	defer readiness.begin()
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           routes(readiness, deps),
+		Handler:           routes(readiness, deps, app.Routes),
 		ReadHeaderTimeout: 3 * time.Second,
 		WriteTimeout:      3 * time.Second,
 		IdleTimeout:       30 * time.Second,
@@ -79,12 +115,40 @@ func run(name string) (err error) {
 	slog.Info("listening", "service", name, "address", listener.Addr())
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
+	appCtx, cancelApp := context.WithCancel(ctx)
+	defer cancelApp()
+	appDone := make(chan error, 1)
+	if app.Run != nil {
+		go func() { appDone <- app.Run(appCtx) }()
+	}
+	appRunning := app.Run != nil
+	var appErr error
+	// stopApp cancels the background work and returns its error once.
+	stopApp := func() error {
+		cancelApp()
+		if !appRunning {
+			return nil
+		}
+		appRunning = false
+		if runErr := <-appDone; runErr != nil {
+			return fmt.Errorf("%s: %w", name, runErr)
+		}
+		return nil
+	}
 	select {
 	case err := <-done:
-		return fmt.Errorf("serve: %w", err)
+		return errors.Join(fmt.Errorf("serve: %w", err), stopApp())
+	case runErr := <-appDone:
+		// The background work ended on its own: drain and report it.
+		appRunning = false
+		if runErr == nil {
+			runErr = errors.New("stopped")
+		}
+		appErr = fmt.Errorf("%s: %w", name, runErr)
 	case <-ctx.Done():
 	}
 	readiness.begin()
+	defer func() { err = errors.Join(appErr, err, stopApp()) }()
 	drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := server.Shutdown(drain); err != nil {
@@ -113,8 +177,11 @@ func (d *readinessDrain) begin() {
 	d.cancel()
 }
 
-func routes(drain *readinessDrain, deps dependencies) http.Handler {
+func routes(drain *readinessDrain, deps dependencies, app http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	if app != nil {
+		mux.Handle("/v1/", app)
+	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})

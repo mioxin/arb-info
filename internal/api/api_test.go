@@ -3,53 +3,143 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/mioxin/arb-info/internal/engine"
+	"github.com/mioxin/arb-info/internal/projection"
 )
 
-func testSignal(episode string, revision int64) engine.Signal {
+const (
+	viewA = "demo-preset-1|100"
+	viewB = "demo-preset-1|1000"
+)
+
+func testSignal(episode string, revision int64, size string, expires int64) engine.Signal {
 	return engine.Signal{
 		EpisodeID: episode, Revision: revision, Status: "active",
 		Mode: "synthetic", Strategy: "spot_spot_prefunded",
 		ModelVersion: "prefunded-1", PresetVersion: "demo-preset-1", CatalogVersion: 1,
+		RequestedQuote: size, ExpiresAtMS: expires,
 		NetProfitQuote: "1.798", ReturnDenominatorQuote: "100.1",
 		Assumptions: []string{},
 	}
 }
 
-func readFrame(t *testing.T, ctx context.Context, conn *websocket.Conn) map[string]any {
-	t.Helper()
-	typ, r, err := conn.Reader(ctx)
-	if err != nil {
-		t.Fatalf("reader: %v", err)
-	}
-	if typ != websocket.MessageText {
-		t.Fatalf("message type %v want text", typ)
-	}
-	raw, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	var frame map[string]any
-	if err := json.Unmarshal(raw, &frame); err != nil {
-		t.Fatalf("decode %s: %v", raw, err)
-	}
-	return frame
+func upsert(id string, rev int64, size string, expires int64) engine.Mutation {
+	return engine.Upsert{Type: "signal.upsert.v1", Epoch: "engine-1", Signal: testSignal(id, rev, size, expires)}
 }
 
-func dialStream(t *testing.T, url string) *websocket.Conn {
+func withdraw(id string, rev int64) engine.Mutation {
+	return engine.Withdrawal{
+		Type: "signal.withdraw.v1", Epoch: "engine-1", EpisodeID: id, Revision: rev,
+		WithdrawnAtMS: 1030, ExpiresAtMS: 1500, Reason: "no_opportunity",
+	}
+}
+
+func resolver(preset, size string) (string, error) {
+	if preset == "" {
+		preset = "demo-preset-1"
+	}
+	if size == "" {
+		size = "100"
+	}
+	view, err := projection.ViewKey(preset, size)
+	if err != nil || (view != viewA && view != viewB) {
+		return "", errors.New("unknown preset or size")
+	}
+	return view, nil
+}
+
+type stand struct {
+	store  *projection.Memory
+	mirror *projection.Mirror
+	server *httptest.Server
+	now    atomic.Int64
+}
+
+func newStand(t *testing.T, buffer int) *stand {
+	t.Helper()
+	s := &stand{store: projection.NewMemory("view-epoch-1", 100)}
+	s.now.Store(1000)
+	clock := func() int64 { return s.now.Load() }
+	s.mirror = projection.NewMirror(s.store, projection.MirrorConfig{
+		Block: 50 * time.Millisecond, Retry: 10 * time.Millisecond, SubscriberBuffer: buffer, Now: clock,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = s.mirror.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, s.mirror.Ready)
+	s.server = httptest.NewServer(NewServer(s.mirror, resolver, clock).Handler())
+	t.Cleanup(s.server.Close)
+	return s
+}
+
+func (s *stand) apply(t *testing.T, muts ...engine.Mutation) {
+	t.Helper()
+	for _, m := range muts {
+		pm, err := projection.FromEngine(m)
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		if _, err := s.store.Apply(context.Background(), pm); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+type frame struct {
+	Type    string            `json:"type"`
+	Epoch   string            `json:"epoch"`
+	Cursor  int64             `json:"cursor"`
+	Signals []json.RawMessage `json:"signals"`
+	Change  struct {
+		Type   string `json:"type"`
+		Reason string `json:"reason"`
+		Signal struct {
+			EpisodeID string `json:"episode_id"`
+		} `json:"signal"`
+	} `json:"change"`
+}
+
+func readFrame(t *testing.T, ctx context.Context, conn *websocket.Conn) frame {
+	t.Helper()
+	_, raw, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read frame: %v", err)
+	}
+	var f frame
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	return f
+}
+
+func dial(t *testing.T, url, query string) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(url, "http")+"/v1/stream", nil)
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(url, "http")+"/v1/stream"+query, nil)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -57,127 +147,100 @@ func dialStream(t *testing.T, url string) *websocket.Conn {
 	return conn
 }
 
-func TestSnapshotAndChangeStreamFollowTheProjection(t *testing.T) {
-	store := NewStore("view-1")
-	server := httptest.NewServer(store.Handler())
-	defer server.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	conn := dialStream(t, server.URL)
-	first := readFrame(t, ctx, conn)
-	if first["type"] != "stream.snapshot.v1" || first["cursor"].(float64) != 0 {
-		t.Fatalf("first frame %+v want empty snapshot at cursor 0", first)
-	}
-	if len(first["signals"].([]any)) != 0 {
-		t.Fatalf("empty store must snapshot no signals: %+v", first)
-	}
-
-	upsert := engine.Upsert{
-		Type: "signal.upsert.v1", Epoch: "engine-1",
-		Signal: testSignal("binance-buy-bybit-sell-1020", 1),
-	}
-	cursor, err := store.Apply(upsert)
-	if err != nil {
-		t.Fatalf("apply upsert: %v", err)
-	}
-	if cursor != 1 {
-		t.Fatalf("cursor %d want 1", cursor)
-	}
-
-	change := readFrame(t, ctx, conn)
-	if change["type"] != "stream.change.v1" || change["cursor"].(float64) != 1 {
-		t.Fatalf("change frame %+v", change)
-	}
-	inner := change["change"].(map[string]any)
-	if inner["type"] != "signal.upsert.v1" {
-		t.Fatalf("inner mutation %+v", inner)
-	}
-	signal := inner["signal"].(map[string]any)
-	if signal["episode_id"] != "binance-buy-bybit-sell-1020" {
-		t.Fatalf("signal %+v", signal)
-	}
-	if signal["net_profit_quote"] != "1.798" {
-		t.Fatalf("net_profit_quote %v", signal["net_profit_quote"])
-	}
-
-	resp, err := http.Get(server.URL + "/v1/signals")
-	if err != nil {
-		t.Fatalf("rest get: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status %d", resp.StatusCode)
-	}
-	var snap Snapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		t.Fatalf("decode rest snapshot: %v", err)
-	}
-	if snap.Cursor != 1 || len(snap.Signals) != 1 || snap.Signals[0].EpisodeID != "binance-buy-bybit-sell-1020" {
-		t.Fatalf("rest snapshot cursor=%d signals=%+v", snap.Cursor, snap.Signals)
-	}
-
-	// A late client sees the current projection in its opening snapshot.
-	late := dialStream(t, server.URL)
-	lateSnap := readFrame(t, ctx, late)
-	if lateSnap["cursor"].(float64) != 1 || len(lateSnap["signals"].([]any)) != 1 {
-		t.Fatalf("late snapshot %+v", lateSnap)
-	}
-
-	wd := engine.Withdrawal{
-		Type: "signal.withdraw.v1", Epoch: "engine-1",
-		EpisodeID: "binance-buy-bybit-sell-1020", Revision: 2,
-		WithdrawnAtMS: 1030, ExpiresAtMS: 1500, Reason: "no_opportunity",
-	}
-	if _, err := store.Apply(wd); err != nil {
-		t.Fatalf("apply withdraw: %v", err)
-	}
-	afterWithdraw := readFrame(t, ctx, conn)
-	innerW := afterWithdraw["change"].(map[string]any)
-	if innerW["type"] != "signal.withdraw.v1" || innerW["reason"] != "no_opportunity" {
-		t.Fatalf("withdraw change %+v", innerW)
-	}
-	if afterWithdraw["cursor"].(float64) != 2 {
-		t.Fatalf("withdraw cursor %v", afterWithdraw["cursor"])
-	}
-
-	resp2, err := http.Get(server.URL + "/v1/signals")
-	if err != nil {
-		t.Fatalf("rest get 2: %v", err)
-	}
-	defer resp2.Body.Close()
-	var snap2 Snapshot
-	if err := json.NewDecoder(resp2.Body).Decode(&snap2); err != nil {
-		t.Fatalf("decode rest snapshot 2: %v", err)
-	}
-	if snap2.Cursor != 2 || len(snap2.Signals) != 0 {
-		t.Fatalf("withdrawn signal must leave the view: cursor=%d signals=%+v", snap2.Cursor, snap2.Signals)
-	}
-}
-
-func TestSignalsAreSortedByEpisodeId(t *testing.T) {
-	store := NewStore("view-1")
-	server := httptest.NewServer(store.Handler())
-	defer server.Close()
-	for _, id := range []string{"z-ep", "a-ep", "m-ep"} {
-		if _, err := store.Apply(engine.Upsert{Type: "signal.upsert.v1", Signal: testSignal(id, 1)}); err != nil {
-			t.Fatalf("apply %s: %v", id, err)
-		}
-	}
-	resp, err := http.Get(server.URL + "/v1/signals")
+func getSnapshot(t *testing.T, url, query string) (frame, int) {
+	t.Helper()
+	resp, err := http.Get(url + "/v1/signals" + query)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
 	defer resp.Body.Close()
-	var snap Snapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	want := []string{"a-ep", "m-ep", "z-ep"}
-	for i, s := range snap.Signals {
-		if s.EpisodeID != want[i] {
-			t.Fatalf("signal %d is %q want %q", i, s.EpisodeID, want[i])
+	raw, _ := io.ReadAll(resp.Body)
+	var f frame
+	if resp.StatusCode == http.StatusOK {
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
 		}
+	}
+	return f, resp.StatusCode
+}
+
+func TestViewsHaveTheirOwnListsAndCursors(t *testing.T) {
+	s := newStand(t, 64)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	a := dial(t, s.server.URL, "")
+	b := dial(t, s.server.URL, "?preset_version=demo-preset-1&requested_quote=1000.0")
+	if f := readFrame(t, ctx, a); f.Type != "stream.snapshot.v1" || f.Cursor != 0 || len(f.Signals) != 0 {
+		t.Fatalf("view A opening snapshot %+v", f)
+	}
+	if f := readFrame(t, ctx, b); f.Type != "stream.snapshot.v1" || f.Cursor != 0 {
+		t.Fatalf("view B opening snapshot %+v", f)
+	}
+
+	s.apply(t, upsert("a1", 1, "100", 5000), upsert("b1", 1, "1000", 5000), upsert("a1", 2, "100.0", 5000), withdraw("a1", 3))
+
+	for i, want := range []struct {
+		cursor int64
+		typ    string
+	}{{1, "signal.upsert.v1"}, {2, "signal.upsert.v1"}, {3, "signal.withdraw.v1"}} {
+		f := readFrame(t, ctx, a)
+		if f.Type != "stream.change.v1" || f.Epoch != "view-epoch-1" || f.Cursor != want.cursor || f.Change.Type != want.typ {
+			t.Fatalf("view A change %d = %+v", i, f)
+		}
+	}
+	if f := readFrame(t, ctx, b); f.Cursor != 1 || f.Change.Signal.EpisodeID != "b1" {
+		t.Fatalf("view B change = %+v", f)
+	}
+
+	waitFor(t, func() bool { f, _ := getSnapshot(t, s.server.URL, ""); return f.Cursor == 3 })
+	if f, _ := getSnapshot(t, s.server.URL, ""); len(f.Signals) != 0 {
+		t.Fatalf("view A after withdrawal = %+v", f)
+	}
+	if f, _ := getSnapshot(t, s.server.URL, "?requested_quote=1000"); f.Cursor != 1 || len(f.Signals) != 1 {
+		t.Fatalf("view B snapshot = %+v", f)
+	}
+}
+
+func TestUnknownPresetOrSizeIsRejected(t *testing.T) {
+	s := newStand(t, 8)
+	for _, q := range []string{"?requested_quote=250", "?preset_version=other", "?requested_quote=abc"} {
+		if _, code := getSnapshot(t, s.server.URL, q); code != http.StatusBadRequest {
+			t.Fatalf("GET %s status %d want 400", q, code)
+		}
+		resp, err := http.Get(s.server.URL + "/v1/stream" + q)
+		if err != nil {
+			t.Fatalf("stream %s: %v", q, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("stream %s status %d want 400", q, resp.StatusCode)
+		}
+	}
+}
+
+func TestExpiredSignalsAreNotServed(t *testing.T) {
+	s := newStand(t, 8)
+	s.apply(t, upsert("a1", 1, "100", 1500), upsert("a2", 1, "100", 9000))
+	waitFor(t, func() bool { f, _ := getSnapshot(t, s.server.URL, ""); return f.Cursor == 2 })
+	if f, _ := getSnapshot(t, s.server.URL, ""); len(f.Signals) != 2 {
+		t.Fatalf("before expiry: %d signals", len(f.Signals))
+	}
+	s.now.Store(1500) // expiry is inclusive
+	if f, _ := getSnapshot(t, s.server.URL, ""); len(f.Signals) != 2 {
+		t.Fatalf("at expiry: %d signals", len(f.Signals))
+	}
+	s.now.Store(1501)
+	if f, _ := getSnapshot(t, s.server.URL, ""); len(f.Signals) != 1 {
+		t.Fatalf("after expiry: %d signals", len(f.Signals))
+	}
+}
+
+func TestNotReadyMirrorRefusesRequests(t *testing.T) {
+	mirror := projection.NewMirror(projection.NewMemory("e", 10), projection.MirrorConfig{SubscriberBuffer: 1})
+	server := httptest.NewServer(NewServer(mirror, resolver, func() int64 { return 0 }).Handler())
+	defer server.Close()
+	if _, code := getSnapshot(t, server.URL, ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d want 503", code)
 	}
 }

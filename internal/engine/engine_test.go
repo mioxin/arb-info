@@ -287,3 +287,44 @@ func TestNewRejectsBadConfigurations(t *testing.T) {
 		})
 	}
 }
+
+func TestRefreshRepublishesActiveEpisodeAsNextRevision(t *testing.T) {
+	now := int64(1000)
+	cfg := testConfig(func() int64 { return now })
+	cfg.EpisodePrefix = "e1.synthetic_BTC.demo-preset-1.100.1"
+	eng, err := New(cfg)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if _, err := eng.Apply(binanceState(1, 1000, []book.Level{{Price: "100", Quantity: "1"}})); err != nil {
+		t.Fatalf("apply binance: %v", err)
+	}
+	muts, err := eng.Apply(bybitState(1, 1000, []book.Level{{Price: "102", Quantity: "2"}}))
+	if err != nil || len(muts) != 1 {
+		t.Fatalf("apply bybit: %v, %d mutations", err, len(muts))
+	}
+	first := muts[0].(Upsert).Signal
+	if want := cfg.EpisodePrefix + "-"; len(first.EpisodeID) <= len(want) || first.EpisodeID[:len(want)] != want {
+		t.Fatalf("episode id %q lacks prefix %q", first.EpisodeID, want)
+	}
+
+	now = 1100
+	muts, err = eng.Refresh()
+	if err != nil || len(muts) != 1 {
+		t.Fatalf("refresh: %v, %d mutations", err, len(muts))
+	}
+	again := muts[0].(Upsert).Signal
+	if again.EpisodeID != first.EpisodeID || again.Revision != first.Revision+1 || again.LastSeenMS != 1100 {
+		t.Fatalf("refresh = %s rev %d seen %d; want %s rev %d seen 1100",
+			again.EpisodeID, again.Revision, again.LastSeenMS, first.EpisodeID, first.Revision+1)
+	}
+
+	now = 2000 // past max_age: refresh withdraws instead of republishing
+	muts, err = eng.Refresh()
+	if err != nil || len(muts) != 1 {
+		t.Fatalf("stale refresh: %v, %d mutations", err, len(muts))
+	}
+	if w, ok := muts[0].(Withdrawal); !ok || w.Reason != ReasonStaleBook {
+		t.Fatalf("stale refresh = %#v, want stale withdrawal", muts[0])
+	}
+}

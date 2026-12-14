@@ -20,7 +20,7 @@ func (f dependencyResponse) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestProbeRoutes(t *testing.T) {
 	drain := newReadinessDrain()
 	defer drain.begin()
-	healthy := routes(drain, dependencies{})
+	healthy := routes(drain, dependencies{}, nil)
 	transport := dependencyResponse(func(r *http.Request) (*http.Response, error) {
 		status := http.StatusOK
 		if r.URL.Path == "/down" {
@@ -36,18 +36,18 @@ func TestProbeRoutes(t *testing.T) {
 	}
 	available := routes(drain, dependencies{
 		checks: []checkFunc{httpCheck("http://dependency/available")},
-	})
+	}, nil)
 	failing := routes(drain, dependencies{
 		checks: []checkFunc{
 			httpCheck("http://dependency/available"),
 			httpCheck("http://dependency/down"),
 		},
-	})
+	}, nil)
 	nativeFailing := routes(drain, dependencies{
 		checks: []checkFunc{func(context.Context) error {
 			return errors.New("dependency unavailable")
 		}},
-	})
+	}, nil)
 	cases := []struct {
 		name    string
 		handler http.Handler
@@ -95,7 +95,7 @@ func TestReadinessStartsIndependentChecksBeforeEitherCompletes(t *testing.T) {
 				return nil
 			})
 		}
-		handler := routes(drain, dependencies{checks: checks})
+		handler := routes(drain, dependencies{checks: checks}, nil)
 		response := httptest.NewRecorder()
 		responded := make(chan struct{})
 		go func() {
@@ -135,7 +135,7 @@ func TestInFlightReadinessFailsDuringDrain(t *testing.T) {
 			<-release
 			close(finished)
 			return nil
-		}}})
+		}}}, nil)
 		response := httptest.NewRecorder()
 		responded := make(chan struct{})
 		go func() {

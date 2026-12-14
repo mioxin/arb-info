@@ -81,9 +81,12 @@ type Market struct {
 // Config binds the preset, the market rules and the clocks. Venues holds
 // exactly two admitted venues; the pair is evaluated in both directions in
 // the listed order. Clock returns the engine's current millisecond
-// counter and is the only time source.
+// counter and is the only time source. EpisodePrefix, when set, is
+// prepended to every episode ID; hosts running several engines (presets,
+// sizes, restarts) set it to keep episode IDs unique system-wide.
 type Config struct {
 	Epoch                string               `json:"epoch"`
+	EpisodePrefix        string               `json:"episode_prefix,omitempty"`
 	Mode                 string               `json:"mode"`
 	ModelVersion         string               `json:"model_version"`
 	PresetVersion        string               `json:"preset_version"`
@@ -183,6 +186,14 @@ func (e *Engine) Apply(st book.State) ([]Mutation, error) {
 			st.Venue, st.BaseAssetID, st.QuoteAssetID, mkt.BaseAssetID, mkt.QuoteAssetID)
 	}
 	e.books[st.Venue] = st
+	return e.evaluate(e.cfg.Clock())
+}
+
+// Refresh re-evaluates every direction at the engine clock's current time
+// without new book input. Active opportunities are republished as new
+// revisions, so a projection that lost its state converges without a
+// replay of the stream.
+func (e *Engine) Refresh() ([]Mutation, error) {
 	return e.evaluate(e.cfg.Clock())
 }
 
@@ -338,10 +349,11 @@ func (e *Engine) upsert(d direction, res pricing.Result, nowMS int64) (Upsert, e
 		if e.episodeCounter >= maxCounter {
 			return Upsert{}, fmt.Errorf("engine: episode counter exhausted")
 		}
-		ep = &episode{
-			id:        fmt.Sprintf("%s-%d-%d", d.key(), nowMS, e.episodeCounter+1),
-			firstSeen: nowMS,
+		id := fmt.Sprintf("%s-%d-%d", d.key(), nowMS, e.episodeCounter+1)
+		if e.cfg.EpisodePrefix != "" {
+			id = e.cfg.EpisodePrefix + "-" + id
 		}
+		ep = &episode{id: id, firstSeen: nowMS}
 		e.episodeCounter++
 		e.episodes[d] = ep
 	}

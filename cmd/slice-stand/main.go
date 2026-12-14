@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/mioxin/arb-info/internal/book"
 	"github.com/mioxin/arb-info/internal/engine"
 	"github.com/mioxin/arb-info/internal/marketdata/bybit"
+	"github.com/mioxin/arb-info/internal/projection"
 )
 
 type config struct {
@@ -102,11 +104,31 @@ func main() {
 		startCh:    make(chan struct{}),
 		verifierCh: make(chan struct{}),
 	}
-	store := api.NewStore("slice-view-1")
+	store := projection.NewMemory("slice-view-1", 4096)
 	cfg.Engine.Clock = func() int64 {
 		state.mu.RLock()
 		defer state.mu.RUnlock()
 		return state.clock
+	}
+	view, err := projection.ViewKey(cfg.Engine.PresetVersion, cfg.Engine.RequestedQuote)
+	if err != nil {
+		log.Fatal(err)
+	}
+	mirror := projection.NewMirror(store, projection.MirrorConfig{
+		Block: 100 * time.Millisecond, Retry: 50 * time.Millisecond, SubscriberBuffer: 1024, Now: cfg.Engine.Clock,
+	})
+	go func() { _ = mirror.Run(context.Background()) }()
+	resolve := func(preset, size string) (string, error) {
+		if preset == "" {
+			preset = cfg.Engine.PresetVersion
+		}
+		if size == "" {
+			size = cfg.Engine.RequestedQuote
+		}
+		if key, err := projection.ViewKey(preset, size); err == nil && key == view {
+			return key, nil
+		}
+		return "", fmt.Errorf("unknown preset %q or size %q", preset, size)
 	}
 	eng, err := engine.New(cfg.Engine)
 	if err != nil {
@@ -114,7 +136,7 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("/v1/", store.Handler())
+	mux.Handle("/v1/", api.NewServer(mirror, resolve, cfg.Engine.Clock).Handler())
 	mux.HandleFunc("GET /v1/state", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, state.snapshot())
 	})
@@ -183,7 +205,7 @@ func mergeEvents(binanceEvents []book.Event, bybitEvents []bybit.Event) []replay
 	return out
 }
 
-func replay(state *runtimeState, store *api.Store, eng *engine.Engine, cfg config, events []replayEvent, delay time.Duration, sweepMS, horizonMS int64, pace float64, waitStart bool) {
+func replay(state *runtimeState, store *projection.Memory, eng *engine.Engine, cfg config, events []replayEvent, delay time.Duration, sweepMS, horizonMS int64, pace float64, waitStart bool) {
 	if waitStart {
 		<-state.startCh
 		<-state.verifierCh
@@ -259,14 +281,18 @@ func changedBookVersion(last map[string]int64, venue string, version int64) bool
 	return true
 }
 
-func applyMutations(state *runtimeState, store *api.Store, mutations []engine.Mutation) {
+func applyMutations(state *runtimeState, store *projection.Memory, mutations []engine.Mutation) {
 	for _, mutation := range mutations {
-		cursor, err := store.Apply(mutation)
+		m, err := projection.FromEngine(mutation)
+		if err == nil {
+			_, err = store.Apply(context.Background(), m)
+		}
 		if err != nil {
 			log.Printf("store mutation: %v", err)
 			continue
 		}
-		state.setCursor(cursor)
+		_, gseq, _ := store.Head(context.Background())
+		state.setCursor(gseq)
 	}
 }
 
