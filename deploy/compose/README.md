@@ -17,7 +17,7 @@ The initializer creates credentials under a new private directory in `/tmp` and 
 | --- | --- | --- |
 | PostgreSQL | `postgres:5432`, database `arb` | Application schema and Goose migration ledger |
 | Goose | One-shot `migrate` service, role `arb_migrate` | Runs numbered SQL files in `/migrations` after PostgreSQL is ready |
-| Redis | `redis:6379` | Local projection and cache |
+| Redis | `redis:6379` | Signal projection; deliberately volatile (no RDB/AOF, `noeviction`, tmpfs) so a restart starts a new projection epoch |
 | NATS | `nats:4222`, monitoring `http://nats:8222/healthz?js-enabled-only=true` | JetStream uses the `nats-data` volume |
 | VictoriaMetrics | `http://victoriametrics:8428`, readiness `/health` | Local numeric time series with 30-day retention |
 | SeaweedFS | `http://s3:8333`, region `us-east-1` | S3 path-style access to bucket `arb-archive`; the probe signs a real bucket request |

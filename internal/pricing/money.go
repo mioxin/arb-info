@@ -299,3 +299,14 @@ func vwap(gross, q *apd.Decimal) (string, error) {
 	}
 	return text(rounded), nil
 }
+
+// CanonicalPositive validates a positive wire decimal and returns its
+// canonical form without trailing fractional zeros, so equal amounts such
+// as "100" and "100.0" compare equal as strings.
+func CanonicalPositive(s string) (string, error) {
+	d, err := parsePositive(s, "amount")
+	if err != nil {
+		return "", err
+	}
+	return text(d), nil
+}

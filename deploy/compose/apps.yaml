@@ -29,9 +29,15 @@ services:
     <<: *service
     build: {context: ., args: {SERVICE: arbitrage-engine}}
     env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
-    environment: *broker
+    environment:
+      <<: *broker
+      NATS_URL: nats://nats:4222
+      REDIS_URL: redis://redis:6379/0
+      TOPOLOGY_FILE: /etc/arb/topology.json
+    volumes: [./deploy/topology/demo.json:/etc/arb/topology.json:ro]
     depends_on:
       nats: {condition: service_healthy}
+      redis: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
 
   api:
@@ -41,10 +47,13 @@ services:
     environment:
       <<: *broker
       REDIS_URL: redis://redis:6379/0
+      TOPOLOGY_FILE: /etc/arb/topology.json
+    volumes: [./deploy/topology/demo.json:/etc/arb/topology.json:ro]
     depends_on:
       nats: {condition: service_healthy}
       redis: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
+      arbitrage-engine: {condition: service_healthy}
 
   notifier:
     <<: *service

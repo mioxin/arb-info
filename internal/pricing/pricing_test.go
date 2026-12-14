@@ -804,3 +804,17 @@ func TestRatEngineStringRejectsNonTerminating(t *testing.T) {
 		t.Fatal("1/2^60 rendered empty")
 	}
 }
+
+func TestCanonicalPositive(t *testing.T) {
+	for in, want := range map[string]string{"100": "100", "100.0": "100", "100.10": "100.1", "0.5": "0.5"} {
+		got, err := CanonicalPositive(in)
+		if err != nil || got != want {
+			t.Errorf("CanonicalPositive(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "0", "0.0", "-1", "1e2", "01", "1.", ".5"} {
+		if got, err := CanonicalPositive(in); err == nil {
+			t.Errorf("CanonicalPositive(%q) = %q, want error", in, got)
+		}
+	}
+}

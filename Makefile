@@ -20,3 +20,14 @@ qa-pricing:
 .PHONY: qa-slice
 qa-slice:
 	bash qa/slice/run.sh
+
+# sqlc runs from its digest-pinned image; the generated code is committed.
+SQLC_IMAGE ?= sqlc/sqlc:1.31.1@sha256:70f53171d27b2424e9358869975455a6e955a5aa8e58a998a270a6e34e525537
+
+.PHONY: sqlc
+sqlc:
+	bash qa/sqlc.sh "$(SQLC_IMAGE)"
+
+.PHONY: qa-lifecycle
+qa-lifecycle:
+	bash qa/lifecycle/run.sh
