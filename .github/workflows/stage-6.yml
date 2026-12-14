@@ -23,7 +23,7 @@ jobs:
       - name: Regenerate sqlc code
         run: make sqlc
       - name: Generated code is committed
-        run: git diff --exit-code -- internal/history/historydb
+        run: git diff --exit-code -- internal/history/historydb internal/access/accessdb
 
   lifecycle:
     name: Stage 6 signal lifecycle

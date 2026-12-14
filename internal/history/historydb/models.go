@@ -8,6 +8,55 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type ArbAccessAudit struct {
+	AuditID     int64
+	At          pgtype.Timestamptz
+	ActorUserID pgtype.UUID
+	Action      string
+	Target      string
+	Detail      []byte
+}
+
+type ArbApiKey struct {
+	KeyID      pgtype.UUID
+	UserID     pgtype.UUID
+	Name       string
+	SecretHash []byte
+	Scopes     []string
+	CreatedAt  pgtype.Timestamptz
+	RevokedAt  pgtype.Timestamptz
+	LastUsedAt pgtype.Timestamptz
+}
+
+type ArbGrant struct {
+	UserID    pgtype.UUID
+	Scope     string
+	GrantedBy pgtype.UUID
+	GrantedAt pgtype.Timestamptz
+}
+
+type ArbInvitation struct {
+	InvitationID pgtype.UUID
+	TokenHash    []byte
+	Role         string
+	Grants       []string
+	CreatedBy    pgtype.UUID
+	CreatedAt    pgtype.Timestamptz
+	ExpiresAt    pgtype.Timestamptz
+	ConsumedBy   pgtype.UUID
+	ConsumedAt   pgtype.Timestamptz
+	RevokedAt    pgtype.Timestamptz
+}
+
+type ArbSession struct {
+	SessionID pgtype.UUID
+	TokenHash []byte
+	UserID    pgtype.UUID
+	CreatedAt pgtype.Timestamptz
+	ExpiresAt pgtype.Timestamptz
+	RevokedAt pgtype.Timestamptz
+}
+
 type ArbSignalConsumerOffset struct {
 	Consumer  string
 	StreamSeq int64
@@ -52,4 +101,20 @@ type ArbSignalHistoryGap struct {
 	ToSeq      pgtype.Int8
 	LostCount  int64
 	DetectedAt pgtype.Timestamptz
+}
+
+type ArbUser struct {
+	UserID       pgtype.UUID
+	Username     string
+	PasswordHash string
+	Role         string
+	DisabledAt   pgtype.Timestamptz
+	CreatedAt    pgtype.Timestamptz
+}
+
+type ArbUserSetting struct {
+	UserID         pgtype.UUID
+	PresetVersion  string
+	RequestedQuote string
+	UpdatedAt      pgtype.Timestamptz
 }

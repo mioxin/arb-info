@@ -7,40 +7,90 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/errgroup"
 
+	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/api"
 	"github.com/mioxin/arb-info/internal/projection"
 	"github.com/mioxin/arb-info/internal/topology"
 )
 
-// API is the running read side of one API replica.
-type API struct {
-	rdb    *redis.Client
-	mirror *projection.Mirror
-	server *api.Server
+// APIConfig configures one API replica.
+type APIConfig struct {
+	RedisURL    string
+	PostgresDSN string
+	Topology    topology.Config
+	// TrustedProxies is a comma-separated CIDR list whose X-Forwarded-For
+	// hops are believed when finding the client address.
+	TrustedProxies string
+	// AuthPerMinute limits login and registration per client address
+	// (default 5 a minute, burst 5).
+	AuthPerMinute   int
+	InsecureCookies bool
+	Logger          *slog.Logger
 }
 
-// NewAPI builds the mirror over Redis and the HTTP surface that validates
-// views against the topology.
-func NewAPI(redisURL string, topo topology.Config, logger *slog.Logger) (*API, error) {
+// API is the running read side of one API replica: the projection mirror
+// behind the access checks.
+type API struct {
+	rdb     *redis.Client
+	pool    *pgxpool.Pool
+	sweep   *pgxpool.Pool
+	mirror  *projection.Mirror
+	streams *access.Streams
+	svc     *access.Service
+	handler http.Handler
+	logger  *slog.Logger
+}
+
+// NewAPI builds the mirror over Redis, the access service over PostgreSQL
+// and the HTTP surface that validates views against the topology.
+func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
+	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	ropts, err := redis.ParseURL(redisURL)
+	clientIP, err := access.NewClientIP(cfg.TrustedProxies)
+	if err != nil {
+		return nil, errors.New("lifecycle: invalid trusted proxy list")
+	}
+	ropts, err := redis.ParseURL(cfg.RedisURL)
 	if err != nil {
 		return nil, errors.New("lifecycle: invalid Redis URL")
+	}
+	pcfg, err := pgxpool.ParseConfig(cfg.PostgresDSN)
+	if err != nil {
+		return nil, errors.New("lifecycle: invalid PostgreSQL DSN")
+	}
+	pcfg.MaxConns = 8
+	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
+	if err != nil {
+		return nil, err
+	}
+	// The stream sweep has its own connection, so request load cannot
+	// starve it into closing healthy streams.
+	scfg := pcfg.Copy()
+	scfg.MaxConns = 1
+	sweep, err := pgxpool.NewWithConfig(ctx, scfg)
+	if err != nil {
+		pool.Close()
+		return nil, err
 	}
 	rdb := redis.NewClient(ropts)
 	store, err := projection.NewRedis(rdb, projection.RedisConfig{FenceTTL: time.Hour, LogLength: 10_000})
 	if err != nil {
 		_ = rdb.Close()
+		pool.Close()
+		sweep.Close()
 		return nil, err
 	}
 	now := func() int64 { return time.Now().UnixMilli() }
 	mirror := projection.NewMirror(store, projection.MirrorConfig{
 		Block: 2 * time.Second, Retry: 500 * time.Millisecond, SubscriberBuffer: 256, Now: now, Logger: logger,
 	})
+	topo := cfg.Topology
 	resolve := func(preset, size string) (string, error) {
 		v, err := topo.Resolve(preset, size)
 		if err != nil {
@@ -48,17 +98,61 @@ func NewAPI(redisURL string, topo topology.Config, logger *slog.Logger) (*API, e
 		}
 		return v.Key(), nil
 	}
-	return &API{rdb: rdb, mirror: mirror, server: api.NewServer(mirror, resolve, now)}, nil
+	authPerMinute := cfg.AuthPerMinute
+	if authPerMinute <= 0 {
+		authPerMinute = 5
+	}
+	svc := access.NewService(pool, access.Config{})
+	streams := access.NewStreams(sweep, access.StreamsConfig{Logger: logger})
+	handler := access.Handler(access.HTTPConfig{
+		Service: svc, Streams: streams, ClientIP: clientIP,
+		AuthLimit: access.NewLimiter(time.Minute/time.Duration(authPerMinute), authPerMinute),
+		KeyLimit:  access.NewLimiter(6*time.Second, 10),
+		// Ten failed logins per username and client, then one more every 90 s.
+		LoginFailures:   access.NewLimiter(90*time.Second, 10),
+		InsecureCookies: cfg.InsecureCookies,
+		ResolveView: func(preset, size string) (string, string, error) {
+			v, err := topo.Resolve(preset, size)
+			return v.PresetVersion, v.RequestedQuote, err
+		},
+		Logger: logger,
+	}, api.NewServer(mirror, resolve, now).Handler())
+	return &API{rdb: rdb, pool: pool, sweep: sweep, mirror: mirror, streams: streams, svc: svc, handler: handler, logger: logger}, nil
 }
 
-// Handler serves /v1/signals and /v1/stream.
-func (a *API) Handler() http.Handler { return a.server.Handler() }
+// Handler serves the access endpoints and the guarded /v1/signals and
+// /v1/stream.
+func (a *API) Handler() http.Handler { return a.handler }
 
 // Ready reports whether the mirror holds a projection epoch.
 func (a *API) Ready() bool { return a.mirror.Ready() }
 
-// Run keeps the mirror synchronized until ctx ends.
-func (a *API) Run(ctx context.Context) error { return a.mirror.Run(ctx) }
+// Run keeps the mirror synchronized, re-validates open streams and purges
+// long-expired sessions and invitations until ctx ends.
+func (a *API) Run(ctx context.Context) error {
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return a.mirror.Run(ctx) })
+	g.Go(func() error { return a.streams.Run(ctx) })
+	g.Go(func() error {
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			if err := a.svc.Housekeep(ctx); err != nil && ctx.Err() == nil {
+				a.logger.Warn("access housekeeping failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-t.C:
+			}
+		}
+	})
+	return g.Wait()
+}
 
-// Close releases the Redis client.
-func (a *API) Close() { _ = a.rdb.Close() }
+// Close releases the Redis client and the PostgreSQL pool.
+func (a *API) Close() {
+	_ = a.rdb.Close()
+	a.pool.Close()
+	a.sweep.Close()
+}

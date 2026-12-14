@@ -118,10 +118,317 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '429': { $ref: '#/components/responses/limited' }
+    put:
+      operationId: putMySettings
+      summary: Save the caller's preset and trade size (a key needs the settings scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/settings' }
+      responses:
+        '200':
+          description: The saved view
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/settings' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/auth/register:
+    post:
+      operationId: register
+      summary: Create an account with a one-time invitation
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invitation, username, password]
+              additionalProperties: false
+              properties:
+                invitation: { type: string, description: 'arbi_ token from the inviting admin' }
+                username: { type: string, pattern: '^[a-zA-Z0-9._-]{3,32}$', description: Stored lower-case }
+                password: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        '201':
+          description: Account created with the invitation's role and grants
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id]
+                properties:
+                  user_id: { type: string, format: uuid }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '403': { $ref: '#/components/responses/crossOrigin' }
+        '409': { description: 'The invitation is unknown, expired, revoked or consumed, or the username is taken' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/auth/login:
+    post:
+      operationId: login
+      summary: Open a web session
+      description: Unknown users and wrong passwords get the same 401. After 10 failures for one username from one client, that client gets 429.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              additionalProperties: false
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        '200':
+          description: Session cookie set (HttpOnly, Secure, SameSite=Strict, Path=/, no Domain)
+          headers:
+            Set-Cookie: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [expires_at]
+                properties:
+                  expires_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/crossOrigin' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/auth/logout:
+    post:
+      operationId: logout
+      summary: Revoke the current web session
+      security: [{ webSession: [] }]
+      responses:
+        '204': { description: Session revoked and cookie cleared }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+  /v1/me:
+    get:
+      operationId: whoAmI
+      summary: Read the caller's identity, role and grants
+      responses:
+        '200':
+          description: The authenticated account
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, username, role, grants]
+                properties:
+                  user_id: { type: string, format: uuid }
+                  username: { type: string }
+                  role: { enum: [admin, member] }
+                  grants: { type: array, items: { $ref: '#/components/schemas/grant' } }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+  /v1/keys:
+    get:
+      operationId: listMyKeys
+      summary: List the caller's platform keys without secrets
+      security: [{ webSession: [] }]
+      responses:
+        '200':
+          description: Keys, revoked ones included
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/key' } }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+    post:
+      operationId: createKey
+      summary: Issue a platform key; the secret is returned only here
+      description: Needs the api grant. At most 10 active keys per user.
+      security: [{ webSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 64 }
+                scopes: { type: array, items: { $ref: '#/components/schemas/scope' }, default: [read] }
+      responses:
+        '201': { $ref: '#/components/responses/issuedKey' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '409': { description: Key limit reached }
+        '429': { $ref: '#/components/responses/limited' }
+  /v1/keys/{key_id}:
+    delete:
+      operationId: revokeKey
+      summary: Revoke one of the caller's keys
+      security: [{ webSession: [] }]
+      parameters: [{ $ref: '#/components/parameters/keyId' }]
+      responses:
+        '204': { description: Revoked }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+  /v1/keys/{key_id}/rotate:
+    post:
+      operationId: rotateKey
+      summary: Revoke one of the caller's keys and issue its replacement with the same name and scopes
+      security: [{ webSession: [] }]
+      parameters: [{ $ref: '#/components/parameters/keyId' }]
+      responses:
+        '201': { $ref: '#/components/responses/issuedKey' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+        '429': { $ref: '#/components/responses/limited' }
+  /v1/admin/invitations:
+    post:
+      operationId: createInvitation
+      summary: Issue a one-time invitation (admin)
+      security: [{ webSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, ttl_seconds]
+              additionalProperties: false
+              properties:
+                role: { enum: [admin, member] }
+                grants: { type: array, items: { $ref: '#/components/schemas/grant' } }
+                ttl_seconds: { type: integer, minimum: 1, maximum: 604800 }
+      responses:
+        '201':
+          description: The invitation token is returned only here
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invitation_id, invitation, expires_at]
+                properties:
+                  invitation_id: { type: string, format: uuid }
+                  invitation: { type: string }
+                  expires_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+  /v1/admin/invitations/{invitation_id}:
+    delete:
+      operationId: revokeInvitation
+      summary: Withdraw an unused invitation (admin)
+      security: [{ webSession: [] }]
+      parameters:
+        - { name: invitation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Revoked }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+  /v1/admin/users:
+    get:
+      operationId: listUsers
+      summary: List accounts with their grants (admin)
+      security: [{ webSession: [] }]
+      responses:
+        '200':
+          description: Accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [user_id, username, role, grants, created_at]
+                  properties:
+                    user_id: { type: string, format: uuid }
+                    username: { type: string }
+                    role: { enum: [admin, member] }
+                    grants: { type: array, items: { $ref: '#/components/schemas/grant' } }
+                    created_at: { type: string, format: date-time }
+                    disabled_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+  /v1/admin/users/{user_id}/grants/{grant}:
+    parameters:
+      - $ref: '#/components/parameters/userId'
+      - { name: grant, in: path, required: true, schema: { $ref: '#/components/schemas/grant' } }
+    put:
+      operationId: addGrant
+      summary: Grant api, bot or channel access (admin)
+      security: [{ webSession: [] }]
+      responses:
+        '204': { description: Granted }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+    delete:
+      operationId: removeGrant
+      summary: Remove a grant (admin); open streams that depended on it close within the revocation bound
+      security: [{ webSession: [] }]
+      responses:
+        '204': { description: Removed }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+  /v1/admin/users/{user_id}/disable:
+    post:
+      operationId: disableUser
+      summary: Disable an account and all its credentials (admin)
+      security: [{ webSession: [] }]
+      parameters: [{ $ref: '#/components/parameters/userId' }]
+      responses:
+        '204': { description: Disabled }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+        '409': { description: The last active admin cannot be disabled }
+  /v1/admin/keys/{key_id}:
+    delete:
+      operationId: adminRevokeKey
+      summary: Revoke any user's key (admin)
+      security: [{ webSession: [] }]
+      parameters: [{ $ref: '#/components/parameters/keyId' }]
+      responses:
+        '204': { description: Revoked }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
 components:
+  schemas:
+    grant: { enum: [api, bot, channel] }
+    scope: { enum: [read, settings] }
+    settings:
+      type: object
+      required: [preset_version, requested_quote]
+      additionalProperties: false
+      properties:
+        preset_version: { type: string, minLength: 1 }
+        requested_quote: { $ref: 'common.schema.json#/$defs/positive' }
+    key:
+      type: object
+      required: [key_id, name, scopes, created_at]
+      properties:
+        key_id: { type: string, format: uuid }
+        name: { type: string }
+        scopes: { type: array, items: { $ref: '#/components/schemas/scope' } }
+        created_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+        secret: { type: string, description: 'arbk_ secret, present only when issued' }
   securitySchemes:
-    platformKey: { type: http, scheme: bearer, description: ArbAnalytics platform credential }
-    webSession: { type: apiKey, in: cookie, name: arb_session }
+    platformKey: { type: http, scheme: bearer, description: 'ArbAnalytics platform key (arbk_...). Needs the api grant; reaches only the data endpoints and /v1/settings.' }
+    webSession: { type: apiKey, in: cookie, name: __Host-arb_session, description: Web session from /v1/auth/login. Unsafe cross-origin browser requests are refused. }
   parameters:
     preset:
       name: preset_version
@@ -142,7 +449,32 @@ components:
       name: limit
       in: query
       schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    keyId:
+      name: key_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    userId:
+      name: user_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
   responses:
+    issuedKey:
+      description: The issued key with its secret, shown once
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/key' }
+    notFound:
+      description: No such resource owned by the caller
+    crossOrigin:
+      description: Cross-origin browser request refused
+    unavailable:
+      description: Access could not be checked (storage unavailable); retry later, the credential is not revoked
+      headers:
+        Retry-After:
+          description: Seconds before another request
+          schema: { type: integer, minimum: 0 }
     badRequest:
       description: Malformed parameters or unknown preset, size or history token
     unauthorized:

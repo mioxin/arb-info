@@ -97,10 +97,21 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 
-	ctx := conn.CloseRead(r.Context())
+	// The request context may end with a closing cause (access revoked).
+	// The peer reader must not share it: a cancelled read tears the
+	// connection down before the close frame could be written.
+	ctx := r.Context()
+	peer := conn.CloseRead(context.WithoutCancel(ctx))
 	for {
 		select {
+		case <-peer.Done():
+			return
 		case <-ctx.Done():
+			var closing interface{ WebSocketClose() (int, string) }
+			if errors.As(context.Cause(ctx), &closing) {
+				code, reason := closing.WebSocketClose()
+				conn.Close(websocket.StatusCode(code), reason)
+			}
 			return
 		case frame, ok := <-sub.Frames():
 			if !ok {
