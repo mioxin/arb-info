@@ -1,6 +1,6 @@
 # Stage 2 local build
 
-Use Go 1.27.4, Node.js 22.22.1 and npm 9.2.0. From a fresh checkout run:
+Use Go 1.27.5, Node.js 22.22.1 and npm 9.2.0. From a fresh checkout run:
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o build/ ./cmd/...

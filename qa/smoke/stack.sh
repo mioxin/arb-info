@@ -26,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 
 dc config --format json | jq '.services | map_values({image, depends_on, build_args: .build.args})' > "$report/compose-graph.json"
-dc build "${services[@]}" frontend
+dc build nats "${services[@]}" frontend
 dc up -d --wait --wait-timeout 180
 declare -A base
 for svc in "${services[@]}" frontend; do

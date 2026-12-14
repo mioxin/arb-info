@@ -1,0 +1,2 @@
+{"kind":"snapshot","epoch":"binance-book-1","lastUpdateId":1,"E":1000,"bids":[["99","1"]],"asks":[["100","1"],["101","1"]],"receivedAtMs":1000}
+{"kind":"delta","epoch":"binance-book-1","U":2,"u":2,"E":1001,"b":[],"a":[],"receivedAtMs":1001}

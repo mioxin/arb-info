@@ -16,3 +16,7 @@ qa-book:
 .PHONY: qa-pricing
 qa-pricing:
 	bash qa/pricing/run.sh
+
+.PHONY: qa-slice
+qa-slice:
+	bash qa/slice/run.sh
