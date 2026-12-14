@@ -111,4 +111,3 @@ Known limits, accepted for the demo:
 - **Redis permissions.** `CheckVolatile` needs `CONFIG GET` (ACL `+config|get`). Managed Redis services that disable `CONFIG` are not supported.
 - **Crash during an outage.** A publish gap that is still open when the process is killed is lost; the gap table then under-reports that interval.
 - **Throughput.** One message in flight per consumer, and the history summary is updated for every mutation. Recovery after a long Redis outage replays the backlog before the refresh. Stage 8 revisits partitioned consumers; stage 11 measures the rates.
-

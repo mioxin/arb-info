@@ -48,8 +48,10 @@ dc up -d --wait --wait-timeout 120 postgres
 test "$(query "SELECT to_regnamespace('arb') IS NULL AND to_regclass('public.goose_db_version') IS NULL")" = t
 printf '%s\n' 'Empty database verified'
 dc run --rm --no-deps migrate
+# Every numbered migration file must be applied, in order.
+expected_versions=$(for f in migrations/[0-9]*.sql; do basename "$f" | sed 's/_.*//; s/^0*//'; done | paste -sd, -)
 test "$(query "SELECT string_agg(version_id::text, ',' ORDER BY version_id)
-    FROM public.goose_db_version WHERE version_id > 0 AND is_applied")" = '1,2'
+    FROM public.goose_db_version WHERE version_id > 0 AND is_applied")" = "$expected_versions"
 login arb_migrate <<'SQL'
 CREATE TABLE arb.persistence_probe (id serial PRIMARY KEY, marker text NOT NULL);
 SQL
