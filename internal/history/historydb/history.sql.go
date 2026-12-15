@@ -159,8 +159,8 @@ const insertEpisode = `-- name: InsertEpisode :exec
 INSERT INTO arb.signal_episodes (
     episode_id, partition, preset_version, requested_quote,
     first_seen_ms, last_seen_ms, last_revision, expires_at_ms,
-    withdrawn_at_ms, withdraw_reason
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    withdrawn_at_ms, withdraw_reason, owner_epoch
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 `
 
 type InsertEpisodeParams struct {
@@ -174,6 +174,7 @@ type InsertEpisodeParams struct {
 	ExpiresAtMs    int64
 	WithdrawnAtMs  pgtype.Int8
 	WithdrawReason pgtype.Text
+	OwnerEpoch     pgtype.Int8
 }
 
 func (q *Queries) InsertEpisode(ctx context.Context, arg InsertEpisodeParams) error {
@@ -188,6 +189,7 @@ func (q *Queries) InsertEpisode(ctx context.Context, arg InsertEpisodeParams) er
 		arg.ExpiresAtMs,
 		arg.WithdrawnAtMs,
 		arg.WithdrawReason,
+		arg.OwnerEpoch,
 	)
 	return err
 }
@@ -281,6 +283,102 @@ func (q *Queries) MarkStored(ctx context.Context, arg MarkStoredParams) error {
 		arg.StoredNetQuote,
 		arg.StoredAtMs,
 	)
+	return err
+}
+
+const openEpisodesBeforeEpoch = `-- name: OpenEpisodesBeforeEpoch :many
+SELECT episode_id, last_revision, expires_at_ms FROM arb.signal_episodes
+WHERE partition = $1
+  AND withdrawn_at_ms IS NULL
+  AND expires_at_ms >= $2
+  AND COALESCE(owner_epoch, 0) < $3::bigint
+ORDER BY episode_id
+FOR UPDATE
+`
+
+type OpenEpisodesBeforeEpochParams struct {
+	Partition string
+	AtMs      int64
+	Epoch     int64
+}
+
+type OpenEpisodesBeforeEpochRow struct {
+	EpisodeID    string
+	LastRevision int64
+	ExpiresAtMs  int64
+}
+
+// The open, unexpired episodes of a partition opened under an older epoch
+// (episodes of earlier releases count as epoch 0); served by the partial
+// index signal_episodes_open_by_partition.
+func (q *Queries) OpenEpisodesBeforeEpoch(ctx context.Context, arg OpenEpisodesBeforeEpochParams) ([]OpenEpisodesBeforeEpochRow, error) {
+	rows, err := q.db.Query(ctx, openEpisodesBeforeEpoch, arg.Partition, arg.AtMs, arg.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OpenEpisodesBeforeEpochRow
+	for rows.Next() {
+		var i OpenEpisodesBeforeEpochRow
+		if err := rows.Scan(&i.EpisodeID, &i.LastRevision, &i.ExpiresAtMs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const partitionEpoch = `-- name: PartitionEpoch :one
+SELECT epoch FROM arb.signal_partition_epochs
+WHERE partition = $1
+`
+
+// The epoch a partition's history is fenced to. Epoch 0 means "no stored
+// epoch", exactly like a missing row: a valid marker never carries 0, and
+// the row may exist only to count fenced mutations (RecordFenced).
+func (q *Queries) PartitionEpoch(ctx context.Context, partition string) (int64, error) {
+	row := q.db.QueryRow(ctx, partitionEpoch, partition)
+	var epoch int64
+	err := row.Scan(&epoch)
+	return epoch, err
+}
+
+const raisePartitionEpoch = `-- name: RaisePartitionEpoch :exec
+INSERT INTO arb.signal_partition_epochs (partition, epoch)
+VALUES ($1, $2)
+ON CONFLICT (partition) DO UPDATE
+SET epoch = EXCLUDED.epoch
+WHERE arb.signal_partition_epochs.epoch <= EXCLUDED.epoch
+`
+
+type RaisePartitionEpochParams struct {
+	Partition string
+	Epoch     int64
+}
+
+func (q *Queries) RaisePartitionEpoch(ctx context.Context, arg RaisePartitionEpochParams) error {
+	_, err := q.db.Exec(ctx, raisePartitionEpoch, arg.Partition, arg.Epoch)
+	return err
+}
+
+const recordFenced = `-- name: RecordFenced :exec
+INSERT INTO arb.signal_partition_epochs (partition, epoch, fenced_count, last_fenced_seq)
+VALUES ($1, 0, 1, $2)
+ON CONFLICT (partition) DO UPDATE
+SET fenced_count    = arb.signal_partition_epochs.fenced_count + 1,
+    last_fenced_seq = EXCLUDED.last_fenced_seq
+`
+
+type RecordFencedParams struct {
+	Partition     string
+	LastFencedSeq pgtype.Int8
+}
+
+func (q *Queries) RecordFenced(ctx context.Context, arg RecordFencedParams) error {
+	_, err := q.db.Exec(ctx, recordFenced, arg.Partition, arg.LastFencedSeq)
 	return err
 }
 

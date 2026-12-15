@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mioxin/arb-info/internal/lifecycle"
+	"github.com/mioxin/arb-info/internal/partition"
 	"github.com/mioxin/arb-info/internal/service"
 	"github.com/mioxin/arb-info/internal/topology"
 )
@@ -22,17 +23,33 @@ func main() {
 			PostgresDSN: os.Getenv("POSTGRES_DSN"),
 			RedisURL:    os.Getenv("REDIS_URL"),
 			Topology:    topo,
+			Instance:    os.Getenv("ENGINE_INSTANCE"),
 			AbandonOnce: os.Getenv("QA_ABANDON_ONCE"),
 		}
-		if raw := os.Getenv("CONSUMER_ACK_WAIT"); raw != "" {
-			if opts.AckWait, err = time.ParseDuration(raw); err != nil {
-				return service.App{}, errors.New("invalid CONSUMER_ACK_WAIT")
+		// Without a partitions file one instance owns every asset and the
+		// consumer role.
+		if path := os.Getenv("PARTITIONS_FILE"); path != "" {
+			if opts.Instance == "" {
+				return service.App{}, errors.New("ENGINE_INSTANCE is required with PARTITIONS_FILE")
+			}
+			if opts.Partitions, err = partition.LoadFile(path); err != nil {
+				return service.App{}, err
+			}
+		}
+		for name, d := range map[string]*time.Duration{
+			"CONSUMER_ACK_WAIT": &opts.AckWait,
+			"OWNERSHIP_GRACE":   &opts.Grace,
+		} {
+			if raw := os.Getenv(name); raw != "" {
+				if *d, err = time.ParseDuration(raw); err != nil || *d <= 0 {
+					return service.App{}, errors.New("invalid " + name)
+				}
 			}
 		}
 		eng, err := lifecycle.NewEngine(ctx, opts)
 		if err != nil {
 			return service.App{}, err
 		}
-		return service.App{Ready: eng.Ready, Run: eng.Run, Close: eng.Close}, nil
+		return service.App{Routes: eng.Routes(), Ready: eng.Ready, Run: eng.Run, Close: eng.Close}, nil
 	})
 }

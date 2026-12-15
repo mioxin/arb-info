@@ -12,32 +12,47 @@ import (
 )
 
 const adoptAssignment = `-- name: AdoptAssignment :one
-UPDATE arb.partition_assignments
-SET session = $3::text,
-    epoch = GREATEST(epoch + 1, (extract(epoch FROM clock_timestamp()) * 1000)::bigint),
+WITH prev AS (
+    SELECT p.partition, NULLIF(p.previous_session, $1::text) AS displaced
+    FROM arb.partition_assignments p
+    WHERE p.partition = $2::text AND p.owner = $3::text AND p.session IS NULL
+    FOR UPDATE
+)
+UPDATE arb.partition_assignments a
+SET session = $1::text, previous_session = prev.displaced,
+    epoch = GREATEST(a.epoch + 1, (extract(epoch FROM clock_timestamp()) * 1000)::bigint),
     updated_at = now()
-WHERE partition = $1 AND owner = $2 AND session IS NULL
-RETURNING epoch
+FROM prev
+WHERE a.partition = prev.partition
+RETURNING a.epoch, COALESCE(prev.displaced, '')::text AS previous_session,
+    clock_timestamp()::timestamptz AS claimed_at
 `
 
 type AdoptAssignmentParams struct {
+	Session   string
 	Partition string
 	Owner     string
-	Session   string
+}
+
+type AdoptAssignmentRow struct {
+	Epoch           int64
+	PreviousSession string
+	ClaimedAt       pgtype.Timestamptz
 }
 
 // A poll takes a row handed to this instance, never one a live foreign
-// session holds.
-func (q *Queries) AdoptAssignment(ctx context.Context, arg AdoptAssignmentParams) (int64, error) {
-	row := q.db.QueryRow(ctx, adoptAssignment, arg.Partition, arg.Owner, arg.Session)
-	var epoch int64
-	err := row.Scan(&epoch)
-	return epoch, err
+// session holds, and reports the oldest session not yet proven stopped
+// (” when none) with the database time of the adoption.
+func (q *Queries) AdoptAssignment(ctx context.Context, arg AdoptAssignmentParams) (AdoptAssignmentRow, error) {
+	row := q.db.QueryRow(ctx, adoptAssignment, arg.Session, arg.Partition, arg.Owner)
+	var i AdoptAssignmentRow
+	err := row.Scan(&i.Epoch, &i.PreviousSession, &i.ClaimedAt)
+	return i, err
 }
 
 const bump = `-- name: Bump :one
 UPDATE arb.partition_assignments
-SET session = NULL,
+SET session = NULL, previous_session = COALESCE(previous_session, session),
     epoch = GREATEST(epoch + 1, (extract(epoch FROM clock_timestamp()) * 1000)::bigint),
     updated_at = now()
 WHERE partition = $1
@@ -59,17 +74,19 @@ func (q *Queries) Bump(ctx context.Context, partition string) (BumpRow, error) {
 
 const claimAssignment = `-- name: ClaimAssignment :one
 WITH prev AS (
-    SELECT p.partition, p.session FROM arb.partition_assignments p
+    SELECT p.partition, NULLIF(COALESCE(p.previous_session, p.session), $1::text) AS displaced
+    FROM arb.partition_assignments p
     WHERE p.partition = $2::text AND p.owner = $3::text
     FOR UPDATE
 )
 UPDATE arb.partition_assignments a
-SET session = $1::text,
+SET session = $1::text, previous_session = prev.displaced,
     epoch = GREATEST(a.epoch + 1, (extract(epoch FROM clock_timestamp()) * 1000)::bigint),
     updated_at = now()
 FROM prev
 WHERE a.partition = prev.partition
-RETURNING a.epoch, COALESCE(NULLIF(prev.session, $1::text), '')::text AS previous_session
+RETURNING a.epoch, COALESCE(prev.displaced, '')::text AS previous_session,
+    clock_timestamp()::timestamptz AS claimed_at
 `
 
 type ClaimAssignmentParams struct {
@@ -81,17 +98,38 @@ type ClaimAssignmentParams struct {
 type ClaimAssignmentRow struct {
 	Epoch           int64
 	PreviousSession string
+	ClaimedAt       pgtype.Timestamptz
 }
 
 // Start of a process: take every row configured for this instance, also
-// from an older process of the same name, and report the session replaced
-// (” when the row was free or already held by this same session, e.g. a
-// retried claim whose commit acknowledgement was lost).
+// from an older process of the same name. previous_session is the oldest
+// session not yet proven stopped: kept when set (a taker that was still
+// waiting for it is displaced in turn), otherwise the session replaced.
+// It is returned (” when none, or when it is this same session, e.g. a
+// retried claim whose commit acknowledgement was lost) with the database
+// time of the claim, and cleared only by ClearDisplaced.
 func (q *Queries) ClaimAssignment(ctx context.Context, arg ClaimAssignmentParams) (ClaimAssignmentRow, error) {
 	row := q.db.QueryRow(ctx, claimAssignment, arg.Session, arg.Partition, arg.Owner)
 	var i ClaimAssignmentRow
-	err := row.Scan(&i.Epoch, &i.PreviousSession)
+	err := row.Scan(&i.Epoch, &i.PreviousSession, &i.ClaimedAt)
 	return i, err
+}
+
+const clearDisplaced = `-- name: ClearDisplaced :exec
+UPDATE arb.partition_assignments SET previous_session = NULL
+WHERE partition = $1 AND session = $2::text
+`
+
+type ClearDisplacedParams struct {
+	Partition string
+	Session   string
+}
+
+// The holder proved the displaced session stopped. Only the consumer role
+// waits on previous_session; partition rows carry it unused.
+func (q *Queries) ClearDisplaced(ctx context.Context, arg ClearDisplacedParams) error {
+	_, err := q.db.Exec(ctx, clearDisplaced, arg.Partition, arg.Session)
+	return err
 }
 
 const confirmOwnership = `-- name: ConfirmOwnership :one
@@ -122,7 +160,7 @@ func (q *Queries) ConfirmOwnership(ctx context.Context, arg ConfirmOwnershipPara
 
 const handOver = `-- name: HandOver :one
 UPDATE arb.partition_assignments
-SET owner = $2::text, session = NULL,
+SET owner = $2::text, session = NULL, previous_session = COALESCE(previous_session, session),
     epoch = GREATEST(epoch + 1, (extract(epoch FROM clock_timestamp()) * 1000)::bigint),
     updated_at = now()
 WHERE partition = $1 AND owner = $3::text
@@ -143,18 +181,22 @@ func (q *Queries) HandOver(ctx context.Context, arg HandOverParams) (int64, erro
 }
 
 const heartbeat = `-- name: Heartbeat :exec
-INSERT INTO arb.engine_sessions (session, instance, last_poll_at)
-VALUES ($1, $2, clock_timestamp())
-ON CONFLICT (session) DO UPDATE SET instance = EXCLUDED.instance, last_poll_at = EXCLUDED.last_poll_at
+INSERT INTO arb.engine_sessions (session, instance, last_poll_at, pulling)
+VALUES ($1, $2, clock_timestamp(), $3::boolean)
+ON CONFLICT (session) DO UPDATE
+SET instance = EXCLUDED.instance, last_poll_at = EXCLUDED.last_poll_at, pulling = EXCLUDED.pulling
 `
 
 type HeartbeatParams struct {
 	Session  string
 	Instance string
+	Pulling  bool
 }
 
+// pulling is whether the session's consumers pulled when the heartbeat was
+// written, after the poll applied its serve rule.
 func (q *Queries) Heartbeat(ctx context.Context, arg HeartbeatParams) error {
-	_, err := q.db.Exec(ctx, heartbeat, arg.Session, arg.Instance)
+	_, err := q.db.Exec(ctx, heartbeat, arg.Session, arg.Instance, arg.Pulling)
 	return err
 }
 
@@ -209,15 +251,23 @@ SELECT partition, owner, session, epoch, updated_at
 FROM arb.partition_assignments ORDER BY partition
 `
 
-func (q *Queries) ListAssignments(ctx context.Context) ([]ArbPartitionAssignment, error) {
+type ListAssignmentsRow struct {
+	Partition string
+	Owner     string
+	Session   pgtype.Text
+	Epoch     int64
+	UpdatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) ListAssignments(ctx context.Context) ([]ListAssignmentsRow, error) {
 	rows, err := q.db.Query(ctx, listAssignments)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ArbPartitionAssignment
+	var items []ListAssignmentsRow
 	for rows.Next() {
-		var i ArbPartitionAssignment
+		var i ListAssignmentsRow
 		if err := rows.Scan(
 			&i.Partition,
 			&i.Owner,
@@ -278,7 +328,9 @@ UPDATE arb.partition_assignments SET session = NULL, updated_at = now()
 WHERE session = $1::text
 `
 
-// A no-op when a newer process already took the rows over.
+// A clean release: the process stopped everything first, so nobody needs
+// to wait for it; a session it was still waiting for stays recorded. A
+// no-op when a newer process already took the rows over.
 func (q *Queries) ReleaseSession(ctx context.Context, session string) (int64, error) {
 	result, err := q.db.Exec(ctx, releaseSession, session)
 	if err != nil {
@@ -312,15 +364,23 @@ func (q *Queries) SeedAssignment(ctx context.Context, arg SeedAssignmentParams) 
 	return result.RowsAffected(), nil
 }
 
-const sessionHeartbeatAgeMS = `-- name: SessionHeartbeatAgeMS :one
-SELECT (extract(epoch FROM clock_timestamp() - last_poll_at) * 1000)::bigint AS age_ms
+const sessionState = `-- name: SessionState :one
+SELECT last_poll_at, pulling,
+    (extract(epoch FROM clock_timestamp() - last_poll_at) * 1000)::bigint AS age_ms
 FROM arb.engine_sessions WHERE session = $1::text
 `
 
-// No row when the session never polled (or was pruned).
-func (q *Queries) SessionHeartbeatAgeMS(ctx context.Context, session string) (int64, error) {
-	row := q.db.QueryRow(ctx, sessionHeartbeatAgeMS, session)
-	var age_ms int64
-	err := row.Scan(&age_ms)
-	return age_ms, err
+type SessionStateRow struct {
+	LastPollAt pgtype.Timestamptz
+	Pulling    bool
+	AgeMs      int64
+}
+
+// The last heartbeat of a session; no row when it never polled (or was
+// pruned).
+func (q *Queries) SessionState(ctx context.Context, session string) (SessionStateRow, error) {
+	row := q.db.QueryRow(ctx, sessionState, session)
+	var i SessionStateRow
+	err := row.Scan(&i.LastPollAt, &i.Pulling, &i.AgeMs)
+	return i, err
 }

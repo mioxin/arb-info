@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Version 1 internal lifecycle messages (never delivered to clients)",
+  "oneOf": [
+    {"$ref": "#/$defs/epoch"}
+  ],
+  "$defs": {
+    "epoch": {
+      "type": "object",
+      "required": ["type", "partition", "epoch", "at_ms"],
+      "properties": {
+        "type": {"const": "signal.epoch.v1"},
+        "partition": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"},
+        "epoch": {"type": "string", "pattern": "^[1-9][0-9]{0,14}$"},
+        "at_ms": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      }
+    }
+  }
+}

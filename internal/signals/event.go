@@ -24,9 +24,10 @@ const (
 // maxCounter is the largest integer the v1 contracts allow on the wire.
 const maxCounter = int64(9007199254740991)
 
-// Event is one decoded lifecycle mutation. Exactly one of Upsert and
-// Withdrawal is set. Raw keeps the published bytes so consumers store and
-// forward the exact payload.
+// Event is one decoded lifecycle message. Exactly one of Upsert,
+// Withdrawal and Marker is set; a marker has no episode or revision. Raw
+// keeps the published bytes so consumers store and forward the exact
+// payload.
 type Event struct {
 	Type       string
 	Epoch      string
@@ -34,6 +35,7 @@ type Event struct {
 	Revision   int64
 	Upsert     *engine.Upsert
 	Withdrawal *engine.Withdrawal
+	Marker     *Marker
 	Raw        json.RawMessage
 }
 
@@ -112,6 +114,16 @@ func Decode(data []byte) (Event, error) {
 			return Event{}, fmt.Errorf("signals: decode withdrawal: %w", err)
 		}
 		ev.Epoch, ev.EpisodeID, ev.Revision, ev.Withdrawal = w.Epoch, w.EpisodeID, w.Revision, &w
+	case TypeEpoch:
+		var m Marker
+		if err := strictUnmarshal(data, &m); err != nil {
+			return Event{}, fmt.Errorf("signals: decode epoch marker: %w", err)
+		}
+		if m.Partition == "" || ParseEpoch(m.Epoch) == 0 || m.AtMS <= 0 || m.AtMS > maxCounter {
+			return Event{}, fmt.Errorf("signals: invalid epoch marker %+v", m)
+		}
+		ev.Epoch, ev.Marker = m.Epoch, &m
+		return ev, nil
 	default:
 		return Event{}, fmt.Errorf("signals: unsupported event type %q", head.Type)
 	}

@@ -32,6 +32,7 @@ type ArbEngineSession struct {
 	Session    string
 	Instance   string
 	LastPollAt pgtype.Timestamptz
+	Pulling    bool
 }
 
 type ArbGrant struct {
@@ -55,11 +56,12 @@ type ArbInvitation struct {
 }
 
 type ArbPartitionAssignment struct {
-	Partition string
-	Owner     string
-	Session   pgtype.Text
-	Epoch     int64
-	UpdatedAt pgtype.Timestamptz
+	Partition       string
+	Owner           string
+	Session         pgtype.Text
+	Epoch           int64
+	UpdatedAt       pgtype.Timestamptz
+	PreviousSession pgtype.Text
 }
 
 type ArbPartitionHandover struct {

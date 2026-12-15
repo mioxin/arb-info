@@ -1,0 +1,5 @@
+{
+  "type": "signal.epoch.v1",
+  "partition": "synthetic_BTC",
+  "epoch": "1765800000000"
+}

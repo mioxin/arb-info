@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/mioxin/arb-info/internal/signals"
@@ -18,6 +19,23 @@ type Writer struct {
 	store   *Redis
 	refresh func()
 	logger  *slog.Logger
+
+	epochFenced  atomic.Int64
+	raiseRetries atomic.Int64
+}
+
+// WriterStats counts the writer's epoch-fence activity since it started.
+type WriterStats struct {
+	// EpochFenced counts messages the epoch fence dropped.
+	EpochFenced int64
+	// RaiseRetries counts marker raises re-read because the maintenance
+	// prune changed a candidate in between.
+	RaiseRetries int64
+}
+
+// Stats returns the counters for the runtime report.
+func (w *Writer) Stats() WriterStats {
+	return WriterStats{EpochFenced: w.epochFenced.Load(), RaiseRetries: w.raiseRetries.Load()}
 }
 
 // NewWriter binds the store and the refresh callback. It does not touch
@@ -69,29 +87,72 @@ func (w *Writer) ensureEpoch(ctx context.Context) error {
 	return nil
 }
 
-// Handle is the signals.Handler of the projection consumer.
+// Handle is the signals.Handler of the projection consumer. Epoch markers
+// raise their partition's epoch; mutations pass the epoch fence first.
 func (w *Writer) Handle(ctx context.Context, ev signals.Event, d signals.Delivery) error {
-	m, err := Prepare(ev, d.StreamSeq)
+	commit, err := prepare(w.store, ev, d)
 	if err != nil {
 		return fmt.Errorf("%w: %v", signals.ErrPermanent, err)
 	}
-	res, err := w.store.Apply(ctx, m)
+	res, err := commit(ctx)
 	if errors.Is(err, ErrNoEpoch) {
 		// Redis restarted and came back empty: start a new epoch, rebuild
 		// from the engines, and apply this event to the new epoch.
 		if err := w.ensureEpoch(ctx); err != nil {
 			return err
 		}
-		res, err = w.store.Apply(ctx, m)
+		res, err = commit(ctx)
 	}
 	if err != nil {
 		return err
+	}
+	if res.Retries > 0 {
+		w.raiseRetries.Add(int64(res.Retries))
+		w.logger.Warn("projection epoch raise re-read changed candidates", "stream_seq", d.StreamSeq, "retries", res.Retries)
+	}
+	switch res.Outcome {
+	case EpochFenced:
+		w.epochFenced.Add(1)
+		w.logger.Debug("projection message dropped by the epoch fence", "subject", d.Subject, "stream_seq", d.StreamSeq, "epoch", ev.Epoch)
+	case Raised:
+		if res.Closed > 0 {
+			w.logger.Info("projection epoch raised; older episodes closed", "subject", d.Subject, "epoch", ev.Epoch, "closed", res.Closed)
+		}
 	}
 	if res.StreamGap {
 		w.logger.Warn("projection stream gap; requesting engine refresh", "stream_seq", d.StreamSeq)
 		w.refresh()
 	}
 	return nil
+}
+
+// committer is the write side of a store: Redis in production, Memory in
+// the shared behaviour test.
+type committer interface {
+	Apply(ctx context.Context, m Mutation) (Result, error)
+	Raise(ctx context.Context, mk EpochMarker) (Result, error)
+}
+
+// prepare turns one consumed event into the store call that commits it.
+// The partition comes from the subject; a marker must name the same one.
+func prepare(st committer, ev signals.Event, d signals.Delivery) (func(context.Context) (Result, error), error) {
+	partition, err := d.Partition()
+	if err != nil {
+		return nil, err
+	}
+	if mk := ev.Marker; mk != nil {
+		if mk.Partition != partition {
+			return nil, fmt.Errorf("projection: marker of partition %q on subject %q", mk.Partition, d.Subject)
+		}
+		em := EpochMarker{StreamSeq: d.StreamSeq, Partition: partition, Epoch: signals.ParseEpoch(mk.Epoch), AtMS: mk.AtMS}
+		return func(ctx context.Context) (Result, error) { return st.Raise(ctx, em) }, nil
+	}
+	m, err := Prepare(ev, d.StreamSeq)
+	if err != nil {
+		return nil, err
+	}
+	m.Partition = partition
+	return func(ctx context.Context) (Result, error) { return st.Apply(ctx, m) }, nil
 }
 
 // RunMaintenance runs every interval until ctx ends. It restores the epoch

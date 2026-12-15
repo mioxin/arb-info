@@ -11,6 +11,7 @@ from openapi_spec_validator import validate
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[2] / "docs/contracts/v1"
+INTERNAL = "internal.schema.json"
 
 
 def references(node: object) -> Iterator[str]:
@@ -54,6 +55,10 @@ def main(outcomes: list[dict] | None = None) -> None:
         for name, schema in schemas.items()
     )
     kinds = {}
+    # Kinds declared in internal.schema.json travel between services only:
+    # they are checked against that union and must stay outside the client
+    # event union.
+    internal_kinds = set()
     for name, schema in schemas.items():
         Draft202012Validator.check_schema(schema)
         uri = (ROOT / name).as_uri()
@@ -67,8 +72,13 @@ def main(outcomes: list[dict] | None = None) -> None:
                 if kind in kinds:
                     raise ValueError(f"Duplicate wire type: {kind}")
                 kinds[kind] = Draft202012Validator({"$ref": ref}, registry=registry)
+                if name == INTERNAL:
+                    internal_kinds.add(kind)
     events = Draft202012Validator(
         {"$ref": (ROOT / "events.schema.json").as_uri()}, registry=registry
+    )
+    internal = Draft202012Validator(
+        {"$ref": (ROOT / INTERNAL).as_uri()}, registry=registry
     )
     for category in ("valid", "invalid"):
         covered = set()
@@ -77,7 +87,12 @@ def main(outcomes: list[dict] | None = None) -> None:
             kind = payload["type"]
             concrete = kinds[kind]
             errors = list(concrete.iter_errors(payload))
-            union_valid = events.is_valid(payload)
+            if kind in internal_kinds:
+                if events.is_valid(payload):
+                    raise ValueError(f"{path}: internal {kind} is accepted by the client union")
+                union_valid = internal.is_valid(payload)
+            else:
+                union_valid = events.is_valid(payload)
             expected = "accepted" if category == "valid" else "rejected_missing_required"
             if not errors and union_valid:
                 observed = "accepted"

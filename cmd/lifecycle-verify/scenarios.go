@@ -319,14 +319,23 @@ func (h *harness) crashBeforeAck(ctx context.Context) (string, error) {
 	if err != nil || gaps != 0 {
 		return strings.Join(obs, "; "), fmt.Errorf("stream gaps %d (%v), want 0", gaps, err)
 	}
-	var dupes int64
-	if err := h.pool.QueryRow(ctx, `SELECT count(*) - count(DISTINCT stream_seq) FROM arb.signal_events`).Scan(&dupes); err != nil || dupes != 0 {
+	// One stream message stores one event row. The exception is an epoch
+	// marker: each restart claims a new epoch, and its marker closes the
+	// open episodes of the older epoch, one withdrawal row each under the
+	// marker's sequence and epoch (an epoch other than the episode's own).
+	var dupes, closes int64
+	if err := h.pool.QueryRow(ctx, `
+		SELECT
+		  count(*) FILTER (WHERE NOT is_close) - count(DISTINCT stream_seq) FILTER (WHERE NOT is_close),
+		  count(*) FILTER (WHERE is_close)
+		FROM (SELECT stream_seq, event_type = 'signal.withdraw.v1' AND split_part(episode_id, '.', 1) <> epoch AS is_close
+		      FROM arb.signal_events) e`).Scan(&dupes, &closes); err != nil || dupes != 0 {
 		return strings.Join(obs, "; "), fmt.Errorf("%d stream messages stored twice (%v)", dupes, err)
 	}
 	if _, err := h.activeSignals(ctx, "", 30*time.Second); err != nil {
 		return strings.Join(obs, "; "), fmt.Errorf("signals not served after restart: %w", err)
 	}
-	obs = append(obs, fmt.Sprintf("history offset %d, no stream gap, one event row per stream message", offset))
+	obs = append(obs, fmt.Sprintf("history offset %d, no stream gap, one event row per stream message besides %d marker closes", offset, closes))
 	return strings.Join(obs, "; "), nil
 }
 

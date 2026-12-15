@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mioxin/arb-info/internal/engine"
 	"github.com/mioxin/arb-info/internal/history/historydb"
 	"github.com/mioxin/arb-info/internal/signals"
 )
@@ -40,6 +41,13 @@ func DefaultMateriality() Materiality {
 
 // Writer applies lifecycle events to PostgreSQL.
 type Writer struct {
+	// RequestRefresh, when set before the first Handle, asks the engines to
+	// re-assert their epoch markers and republish their signals. It is
+	// called after a committed stream gap and after dropping a mutation of
+	// a higher epoch than the stored one: either can mean a lost marker,
+	// which would otherwise fence the new owner's mutations indefinitely.
+	RequestRefresh func()
+
 	pool     *pgxpool.Pool
 	consumer string
 	rule     Materiality
@@ -62,21 +70,31 @@ func NewWriter(pool *pgxpool.Pool, consumer string, rule Materiality, logger *sl
 }
 
 // Handle is the signals.Handler of the history consumer. One transaction
-// covers the stream position, the episode summary and the stored event, so
-// a redelivered message is recognized by its stream sequence.
+// covers the stream position, the partition's epoch fence, the episode
+// summary and the stored event, so a redelivered message is recognized by
+// its stream sequence. The position advances for fenced messages too.
 func (w *Writer) Handle(ctx context.Context, ev signals.Event, d signals.Delivery) error {
-	partition, err := partitionOf(d.Subject)
+	partition, err := d.Partition()
+	if err == nil && ev.Marker != nil && ev.Marker.Partition != partition {
+		err = fmt.Errorf("history: marker of partition %q on subject %q", ev.Marker.Partition, d.Subject)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", signals.ErrPermanent, err)
 	}
+	var refresh bool
 	err = pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		q := historydb.New(tx)
-		dup, err := w.advanceOffset(ctx, q, d.StreamSeq)
+		dup, gap, err := w.advanceOffset(ctx, q, d.StreamSeq)
 		if err != nil || dup {
 			return err
 		}
-		return w.apply(ctx, q, ev, d, partition)
+		higher, err := w.fence(ctx, q, ev, d, partition)
+		refresh = gap || higher
+		return err
 	})
+	if err == nil && refresh && w.RequestRefresh != nil {
+		w.RequestRefresh()
+	}
 	return classify(err)
 }
 
@@ -86,26 +104,87 @@ func (w *Writer) Handle(ctx context.Context, ev signals.Event, d signals.Deliver
 // range. A lower sequence means the stream was recreated: the position is
 // reset and the event applied, which is safe because the episode summary
 // only moves forward and events are unique per (episode, revision).
-func (w *Writer) advanceOffset(ctx context.Context, q *historydb.Queries, seq uint64) (duplicate bool, err error) {
+func (w *Writer) advanceOffset(ctx context.Context, q *historydb.Queries, seq uint64) (duplicate, gap bool, err error) {
 	s := int64(seq)
 	last, err := q.ConsumerOffset(ctx, w.consumer)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
-		return false, err
+		return false, false, err
 	case s == last:
-		return true, nil
+		return true, false, nil
 	case s < last:
 		w.logger.Warn("history stream sequence went back; stream was recreated", "from_seq", last, "to_seq", s)
 	case s > last+1:
 		if err := q.InsertStreamGap(ctx, historydb.InsertStreamGapParams{
 			FromSeq: pgtype.Int8{Int64: last + 1, Valid: true}, ToSeq: pgtype.Int8{Int64: s - 1, Valid: true}, LostCount: s - 1 - last,
 		}); err != nil {
-			return false, err
+			return false, false, err
 		}
-		w.logger.Warn("history stream gap", "from_seq", last+1, "to_seq", s-1)
+		w.logger.Warn("history stream gap; requesting engine refresh", "from_seq", last+1, "to_seq", s-1)
+		gap = true
 	}
-	return false, q.SaveConsumerOffset(ctx, historydb.SaveConsumerOffsetParams{Consumer: w.consumer, StreamSeq: s})
+	return false, gap, q.SaveConsumerOffset(ctx, historydb.SaveConsumerOffsetParams{Consumer: w.consumer, StreamSeq: s})
+}
+
+// fence applies the epoch rule (signals.FenceEpoch) to one message: a
+// mutation of the stored epoch is applied, a marker at or above it raises
+// it and closes the older episodes, and everything else is dropped and
+// counted. It reports a dropped mutation of a higher epoch than the stored
+// one, the sign of a lost marker.
+func (w *Writer) fence(ctx context.Context, q *historydb.Queries, ev signals.Event, d signals.Delivery, partition string) (higher bool, err error) {
+	stored, err := q.PartitionEpoch(ctx, partition)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	epoch := signals.ParseEpoch(ev.Epoch)
+	switch signals.FenceEpoch(stored, stored > 0, epoch, ev.Marker != nil) {
+	case signals.FenceApply:
+		return false, w.apply(ctx, q, ev, d, partition, epoch)
+	case signals.FenceRaise:
+		return false, w.raise(ctx, q, *ev.Marker, epoch, int64(d.StreamSeq), partition)
+	}
+	higher = ev.Marker == nil && epoch > stored
+	if higher {
+		w.logger.Warn("history dropped a mutation above the stored epoch; requesting engine refresh",
+			"partition", partition, "stored_epoch", stored, "epoch", ev.Epoch, "stream_seq", d.StreamSeq)
+	}
+	return higher, q.RecordFenced(ctx, historydb.RecordFencedParams{Partition: partition, LastFencedSeq: pgInt8(int64(d.StreamSeq))})
+}
+
+// raise stores the marker's epoch and withdraws every open, unexpired
+// episode of the partition opened under an older epoch, at the marker's
+// time and the episode's next revision. Each withdrawal is stored as an
+// event of the marker's stream sequence, matching the Redis log entry the
+// projection writes for it.
+func (w *Writer) raise(ctx context.Context, q *historydb.Queries, m signals.Marker, epoch, seq int64, partition string) error {
+	if err := q.RaisePartitionEpoch(ctx, historydb.RaisePartitionEpochParams{Partition: partition, Epoch: epoch}); err != nil {
+		return err
+	}
+	open, err := q.OpenEpisodesBeforeEpoch(ctx, historydb.OpenEpisodesBeforeEpochParams{Partition: partition, AtMs: m.AtMS, Epoch: epoch})
+	if err != nil {
+		return err
+	}
+	for _, ep := range open {
+		rev := ep.LastRevision + 1
+		if err := q.AdvanceEpisode(ctx, historydb.AdvanceEpisodeParams{
+			EpisodeID: ep.EpisodeID, LastRevision: rev, ExpiresAtMs: ep.ExpiresAtMs,
+			WithdrawnAtMs: pgInt8(m.AtMS), WithdrawReason: pgText(engine.ReasonMarketUnavailable),
+		}); err != nil {
+			return err
+		}
+		if err := q.InsertEvent(ctx, historydb.InsertEventParams{
+			EpisodeID: ep.EpisodeID, Revision: rev, EventType: signals.TypeWithdraw, Epoch: m.Epoch,
+			Partition: partition, StreamSeq: seq, EventTimeMs: m.AtMS,
+			Payload: signals.CloseWithdrawal(ep.EpisodeID, rev, m.AtMS, ep.ExpiresAtMs, m.Epoch),
+		}); err != nil {
+			return err
+		}
+	}
+	if len(open) > 0 {
+		w.logger.Info("history epoch raised; older episodes closed", "partition", partition, "epoch", m.Epoch, "closed", len(open))
+	}
+	return nil
 }
 
 // fields are the episode facts carried by one event.
@@ -135,7 +214,9 @@ func eventFields(ev signals.Event) fields {
 	}
 }
 
-func (w *Writer) apply(ctx context.Context, q *historydb.Queries, ev signals.Event, d signals.Delivery, partition string) error {
+// apply advances the episode of a mutation admitted under ownerEpoch, and
+// stores the event when it is the first one of the episode or material.
+func (w *Writer) apply(ctx context.Context, q *historydb.Queries, ev signals.Event, d signals.Delivery, partition string, ownerEpoch int64) error {
 	f := eventFields(ev)
 	ep, err := q.EpisodeForUpdate(ctx, ev.EpisodeID)
 	first := errors.Is(err, pgx.ErrNoRows)
@@ -149,6 +230,7 @@ func (w *Writer) apply(ctx context.Context, q *historydb.Queries, ev signals.Eve
 			FirstSeenMs: f.firstSeen, LastSeenMs: f.lastSeen,
 			LastRevision: ev.Revision, ExpiresAtMs: f.expiresAt,
 			WithdrawnAtMs: f.withdrawnAt, WithdrawReason: f.reason,
+			OwnerEpoch: pgInt8(ownerEpoch),
 		})
 	} else {
 		err = q.AdvanceEpisode(ctx, historydb.AdvanceEpisodeParams{
@@ -272,15 +354,6 @@ func classify(err error) error {
 		return fmt.Errorf("%w: %v", signals.ErrPermanent, err)
 	}
 	return err
-}
-
-func partitionOf(subject string) (string, error) {
-	for _, prefix := range []string{signals.TypeUpsert + ".", signals.TypeWithdraw + "."} {
-		if len(subject) > len(prefix) && subject[:len(prefix)] == prefix {
-			return subject[len(prefix):], nil
-		}
-	}
-	return "", fmt.Errorf("history: subject %q is not a lifecycle subject", subject)
 }
 
 func pgText(s string) pgtype.Text { return pgtype.Text{String: s, Valid: s != ""} }

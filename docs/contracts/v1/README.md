@@ -11,6 +11,8 @@ All frames are UTF-8 JSON objects. Read the `type` discriminator before decoding
 | `book.state.v1` | NATS Core, `book.state.v1.<partition>` | Complete two-sided book or an invalidation with empty sides and a reason. Replace the previous state for the venue/instrument. |
 | `signal.upsert.v1` | JetStream, `signal.upsert.v1.<partition>` | The full active signal creates the episode at revision 1 and replaces it at later revisions. |
 | `signal.withdraw.v1` | JetStream, `signal.withdraw.v1.<partition>` | Terminal revision with episode ID, reason, withdrawal time and the last active expiry. |
+| `signal.epoch.v1` | JetStream, `signal.epoch.v1.<partition>`; internal, never sent to clients | Ownership-epoch marker of a partition ([internal schema](internal.schema.json)). See [Ownership epochs](#ownership-epochs-and-the-consumer-fence). |
+| `engine.refresh.v1` | NATS Core broadcast; internal | Asks every engine to re-assert its markers and republish its active signals. The payload is the empty JSON object `{}`; receivers ignore it. |
 | `stream.snapshot.v1` | `GET /v1/signals` or initial WebSocket frame | Complete active set, projection epoch and view cursor. An empty array clears the view. |
 | `stream.change.v1` | WebSocket `/v1/stream` | One committed signal mutation with the next cursor in this authorized view. |
 
@@ -19,6 +21,21 @@ All frames are UTF-8 JSON objects. Read the `type` discriminator before decoding
 The WebSocket upgrade accepts the same credentials and preset/size query parameters as the REST snapshot. The server checks permission on connection and enforces revocation on active subscriptions. Credentials travel only in the `Authorization: Bearer` header or the session cookie, never in the query string; a cross-origin upgrade is refused. A request made after a revocation commits (key, session, grant or account) is refused on every API replica. An open stream whose access ended closes within **5 s** with close code `4401` (`access revoked`); one whose access cannot be re-checked closes with `1011` (`access unverifiable`). If the revocation interrupts a frame being written, the connection ends without a close frame (`1006`); the client treats it like any disconnect. A client reconnects with a valid credential and starts again from a snapshot; after `1011`, `1006` or a `503` it waits with jittered exponential backoff, so a database failover does not turn into a synchronized reconnect storm. A storage failure during a credential check answers `503` with `Retry-After`, never `401`. The access model is in [docs/decisions/access.md](../../decisions/access.md); production connection and request limits follow with the load profile. A change of filters, authorization, or selected preset starts a new snapshot. A projection atomically commits its state and cursor before it announces a change. The server buffers changes while acquiring a consistent snapshot, drops buffered cursors at or below the snapshot and sends subsequent changes in order. If an active signal leaves the filtered view without a global withdrawal, send a replacement snapshot for the view.
 
 Epochs are opaque generation IDs: book connection, calculation owner and authorized projection have separate scopes. Clients compare a cursor only within its projection epoch and identical view. Process the next integer cursor, ignore repeated/older cursors and replace the view from a full snapshot on a skipped cursor, epoch change, reconnect or buffer overflow. Periodic cursor reconciliation uses the current REST snapshot, so loss of the last notification also converges. Durable consumers deduplicate by `(episode_id, revision)`. Withdrawals are terminal. A recurrence starts a new episode at revision 1. A revoked writer cannot issue changes in a new epoch. The signal's inclusive expiry bounds local visibility during silence or a delivery outage.
+
+## Ownership epochs and the consumer fence
+
+Since stage 8 the `epoch` of a signal mutation is the partition's ownership epoch: a canonical decimal string matching `^[1-9][0-9]{0,14}$`, issued by the ownership store and only increasing. Clients treat it as opaque, as before. Any other value, including the 16-character hex epochs of earlier releases, reads as epoch 0. The owner of a partition publishes `signal.epoch.v1` (`partition`, `epoch`, `at_ms`) before its first mutation, and again on every refresh.
+
+Every lifecycle consumer (history, the projection and later notifiers) applies one rule per partition, in stream order:
+
+| Message | Condition | Effect |
+| --- | --- | --- |
+| marker | no stored epoch, or `epoch` ≥ stored | store `epoch`; withdraw every open episode of the partition opened under an older epoch whose `expires_at_ms` ≥ `at_ms` |
+| marker | `epoch` < stored | drop |
+| mutation | stored epoch exists and equals `epoch` | apply |
+| mutation | anything else | drop (counted as epoch-fenced) |
+
+A raise withdraws each older episode at `at_ms` with reason `market_unavailable`, the consumer's next revision and the marker's `epoch`, so clients see an ordinary `signal.withdraw.v1`. Episodes that already expired stay expired. A consumer that lost its stored epoch (a projection restart) drops mutations until the owner re-asserts its marker. A consumer that sees a stream gap, or drops a mutation above its stored epoch, broadcasts `engine.refresh.v1`; the owners then confirm ownership, re-assert their markers and republish. Upgrades are all-at-once: a stage 8 consumer drops every mutation of an older engine (epoch 0), so engines and consumers are upgraded together.
 
 ## Books, time and identity
 
@@ -47,6 +64,7 @@ Under `examples/valid` and `examples/invalid`, the filename matching each wire t
 | book.state.v1 | book_version |
 | signal.upsert.v1 | signal.episode_id |
 | signal.withdraw.v1 | reason |
+| signal.epoch.v1 | at_ms |
 | stream.snapshot.v1 | cursor |
 | stream.change.v1 | change |
 
