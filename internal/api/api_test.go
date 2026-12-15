@@ -277,3 +277,37 @@ func TestCancelledStreamClosesWithCause(t *testing.T) {
 		t.Fatalf("close status %d (%v), want 4401", got, err)
 	}
 }
+
+// Frames already queued when access is revoked do not cost the close
+// frame: the stream ends with the cause's code, never a bare drop.
+func TestRevokedStreamWithQueuedFramesClosesWithCause(t *testing.T) {
+	s := newStand(t, 16)
+	cancels := make(chan context.CancelCauseFunc, 1)
+	inner := NewServer(s.mirror, resolver, func() int64 { return s.now.Load() }).Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancelCause(r.Context())
+		defer cancel(nil)
+		cancels <- cancel
+		inner.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	t.Cleanup(server.Close)
+
+	conn := dial(t, server.URL, "")
+	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
+	defer done()
+	if f := readFrame(t, ctx, conn); f.Type != "stream.snapshot.v1" {
+		t.Fatalf("first frame %q", f.Type)
+	}
+	s.apply(t, upsert("q1", 1, "100", 5000), upsert("q2", 1, "100", 5000), upsert("q3", 1, "100", 5000))
+	(<-cancels)(closing{})
+	for {
+		_, _, err := conn.Read(ctx)
+		if err == nil {
+			continue
+		}
+		if got := websocket.CloseStatus(err); got != 4401 {
+			t.Fatalf("close status %d (%v), want 4401", got, err)
+		}
+		return
+	}
+}
