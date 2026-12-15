@@ -92,6 +92,20 @@ const MaxInvitationTTL = 7 * 24 * time.Hour
 
 var usernamePattern = regexp.MustCompile(`^[a-z0-9._-]{3,32}$`)
 
+// Password length bounds in bytes.
+const (
+	minPassword = 12
+	maxPassword = 128
+)
+
+// loginShaped reports whether a login attempt can match any account: the
+// lowercased username fits the pattern and the password is not over
+// maxPassword. Other attempts are refused before hashing or rate-limit
+// bookkeeping, so they cost neither CPU nor limiter memory.
+func loginShaped(username, password string) bool {
+	return usernamePattern.MatchString(strings.ToLower(username)) && len(password) <= maxPassword
+}
+
 // Service is the access domain over PostgreSQL.
 type Service struct {
 	pool  *pgxpool.Pool
@@ -192,7 +206,7 @@ func (s *Service) Authenticate(ctx context.Context, kind Kind, token string) (Pr
 // invitation's role and grants in one transaction.
 func (s *Service) Register(ctx context.Context, invitation, username, password string) (pgtype.UUID, error) {
 	username = strings.ToLower(username)
-	if !usernamePattern.MatchString(username) || len(password) < 12 || len(password) > 128 {
+	if !usernamePattern.MatchString(username) || len(password) < minPassword || len(password) > maxPassword {
 		return pgtype.UUID{}, ErrInvalid
 	}
 	h, ok := secretHash(InvitationPrefix, invitation)
@@ -248,6 +262,9 @@ type Session struct {
 // username and client by the caller, not per account, so nobody can lock
 // another user out.
 func (s *Service) Login(ctx context.Context, username, password string) (Session, error) {
+	if !loginShaped(username, password) {
+		return Session{}, ErrUnauthorized // no account can match: nothing to hide
+	}
 	username = strings.ToLower(username)
 	var row accessdb.UserForLoginRow
 	err := s.op(ctx, func(ctx context.Context) error {
@@ -362,7 +379,7 @@ func (s *Service) CreateKey(ctx context.Context, p Principal, name string, scope
 	scopes = normalize(scopes)
 	var key Key
 	err := s.tx(ctx, func(ctx context.Context, q *accessdb.Queries) error {
-		if _, err := q.LockUser(ctx, p.UserID); err != nil {
+		if err := lockKeyIssuer(ctx, q, p.UserID); err != nil {
 			return err
 		}
 		n, err := q.CountActiveKeys(ctx, p.UserID)
@@ -389,6 +406,9 @@ func (s *Service) RotateKey(ctx context.Context, p Principal, id pgtype.UUID) (K
 	}
 	var key Key
 	err := s.tx(ctx, func(ctx context.Context, q *accessdb.Queries) error {
+		if err := lockKeyIssuer(ctx, q, p.UserID); err != nil {
+			return err
+		}
 		old, err := q.RevokeOwnKey(ctx, accessdb.RevokeOwnKeyParams{KeyID: id, UserID: p.UserID})
 		if err != nil {
 			return notFoundAs(err, ErrNotFound)
@@ -400,6 +420,24 @@ func (s *Service) RotateKey(ctx context.Context, p Principal, id pgtype.UUID) (K
 		return audit(ctx, q, p.UserID, "key.rotate", id.String(), map[string]any{"replacement": key.ID.String()})
 	})
 	return key, err
+}
+
+// lockKeyIssuer locks the user row and re-checks the api grant inside the
+// transaction. SetGrant takes the same lock, so a key is never issued
+// concurrently with the grant's removal and left behind unrevoked; the
+// Principal's grants alone could be stale.
+func lockKeyIssuer(ctx context.Context, q *accessdb.Queries, user pgtype.UUID) error {
+	if _, err := q.LockUser(ctx, user); err != nil {
+		return notFoundAs(err, ErrUnauthorized)
+	}
+	ok, err := q.HoldsGrant(ctx, accessdb.HoldsGrantParams{UserID: user, Scope: GrantAPI})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrForbidden
+	}
+	return nil
 }
 
 func insertKey(ctx context.Context, q *accessdb.Queries, user pgtype.UUID, name string, scopes []string) (Key, error) {
@@ -514,21 +552,21 @@ func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
 	return users, nil
 }
 
-// SetGrant adds or removes one grant.
+// SetGrant adds or removes one grant; a no-op change writes no audit row.
+// Removing the api grant also revokes every key of the user, so granting
+// it again cannot revive a forgotten or leaked key.
 func (s *Service) SetGrant(ctx context.Context, actor, user pgtype.UUID, scope string, on bool) error {
 	if !validGrants([]string{scope}) {
 		return ErrInvalid
 	}
 	return s.tx(ctx, func(ctx context.Context, q *accessdb.Queries) error {
-		exists, err := q.UserExists(ctx, user)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			return ErrNotFound
+		// The user lock orders this change against key issuance.
+		if _, err := q.LockUser(ctx, user); err != nil {
+			return notFoundAs(err, ErrNotFound)
 		}
 		if on {
-			if err := q.InsertGrants(ctx, accessdb.InsertGrantsParams{UserID: user, Scopes: []string{scope}, GrantedBy: actor}); err != nil {
+			n, err := q.InsertGrant(ctx, accessdb.InsertGrantParams{UserID: user, Scope: scope, GrantedBy: actor})
+			if err != nil || n == 0 {
 				return err
 			}
 			return audit(ctx, q, actor, "grant.add", user.String(), map[string]any{"scope": scope})
@@ -537,7 +575,15 @@ func (s *Service) SetGrant(ctx context.Context, actor, user pgtype.UUID, scope s
 		if err != nil || n == 0 {
 			return err
 		}
-		return audit(ctx, q, actor, "grant.remove", user.String(), map[string]any{"scope": scope})
+		detail := map[string]any{"scope": scope}
+		if scope == GrantAPI {
+			revoked, err := q.RevokeUserKeys(ctx, user)
+			if err != nil {
+				return err
+			}
+			detail["keys_revoked"] = revoked
+		}
+		return audit(ctx, q, actor, "grant.remove", user.String(), detail)
 	})
 }
 

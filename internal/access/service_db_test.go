@@ -144,7 +144,7 @@ func TestLoginAndLogout(t *testing.T) {
 }
 
 func TestKeysGrantsAndOwnership(t *testing.T) {
-	s, _ := testService(t)
+	s, pool := testService(t)
 	_, a := member(t, s, GrantAPI)
 	_, b := member(t, s, GrantAPI)
 	_, c := member(t, s)
@@ -200,6 +200,25 @@ func TestKeysGrantsAndOwnership(t *testing.T) {
 	valid, err = s.StillValid(t.Context(), []pgtype.UUID{a.Credential}, []pgtype.UUID{pf.Credential})
 	if err != nil || valid[pf.Credential] || !valid[a.Credential] {
 		t.Fatalf("after grant removal: %v %v", valid, err)
+	}
+	// Granting api again does not revive the keys: removal revoked them.
+	for range 2 { // the second grant is a no-op and writes no audit row
+		if err := s.SetGrant(t.Context(), pgtype.UUID{}, a.UserID, GrantAPI, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Authenticate(t.Context(), KindKey, fresh.Secret); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("key revived by a new api grant: %v", err)
+	}
+	var adds int
+	if err := pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM arb.access_audit WHERE action = 'grant.add' AND target = $1`, a.UserID.String()).Scan(&adds); err != nil || adds != 1 {
+		t.Fatalf("grant.add audit rows: %d %v", adds, err)
+	}
+	var revoked string
+	if err := pool.QueryRow(t.Context(),
+		`SELECT detail->>'keys_revoked' FROM arb.access_audit WHERE action = 'grant.remove' AND target = $1`, a.UserID.String()).Scan(&revoked); err != nil || revoked != "1" {
+		t.Fatalf("grant.remove audit keys_revoked: %q %v", revoked, err)
 	}
 	if err := s.SetGrant(t.Context(), pgtype.UUID{}, a.UserID, "root", true); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unknown grant: %v", err)
@@ -274,5 +293,37 @@ func TestAuditIsAppendOnly(t *testing.T) {
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 			t.Errorf("%s: %v, want insufficient privilege", stmt, err)
 		}
+	}
+}
+
+// TestKeyIssuanceRacesGrantRemoval checks that a key request waiting behind
+// a concurrent removal of the api grant sees the removal: it must not issue
+// a key that the removal's revocation missed and a later grant would revive.
+func TestKeyIssuanceRacesGrantRemoval(t *testing.T) {
+	s, pool := testService(t)
+	_, a := member(t, s, GrantAPI)
+
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), `SELECT 1 FROM arb.users WHERE user_id = $1 FOR UPDATE`, a.UserID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.CreateKey(t.Context(), a, "late", []string{ScopeRead}) // a's Principal still holds api
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond) // CreateKey now waits for the user lock
+	if _, err := tx.Exec(t.Context(), `DELETE FROM arb.grants WHERE user_id = $1 AND scope = 'api'`, a.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrForbidden) {
+		t.Fatalf("key issued after the grant was removed: %v", err)
 	}
 }

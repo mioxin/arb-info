@@ -1,11 +1,13 @@
 package access
 
 import (
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -14,13 +16,23 @@ import (
 // ClientIP finds the caller's address behind trusted proxies: when the
 // direct peer is trusted, the rightmost X-Forwarded-For hop that is not
 // trusted; otherwise the direct peer. Untrusted peers cannot spoof it.
+// Hops may carry a port (`1.2.3.4:5678`, `[2001:db8::1]:5678`), as some
+// proxies write them; the port is dropped.
 type ClientIP struct {
 	trusted []netip.Prefix
+	logger  *slog.Logger
+	warned  *atomic.Int64 // unix seconds of the last malformed-chain warning
 }
 
-// NewClientIP parses a comma-separated CIDR list.
-func NewClientIP(cidrs string) (ClientIP, error) {
-	var c ClientIP
+// NewClientIP parses a comma-separated CIDR list. logger receives at most
+// one warning a minute about malformed X-Forwarded-For chains from a
+// trusted proxy: they fall back to the proxy's own address, so every
+// client behind it would share one rate-limit bucket.
+func NewClientIP(cidrs string, logger *slog.Logger) (ClientIP, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	c := ClientIP{logger: logger, warned: new(atomic.Int64)}
 	for f := range strings.SplitSeq(cidrs, ",") {
 		f = strings.TrimSpace(f)
 		if f == "" {
@@ -64,10 +76,15 @@ func (c ClientIP) addr(r *http.Request) string {
 	if err != nil || !c.isTrusted(peer) {
 		return host
 	}
-	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	values := r.Header.Values("X-Forwarded-For")
+	if len(values) == 0 {
+		return host // the proxy's own request, such as a health check
+	}
+	hops := strings.Split(strings.Join(values, ","), ",")
 	for i := len(hops) - 1; i >= 0; i-- {
-		a, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
-		if err != nil {
+		a, ok := parseHop(strings.TrimSpace(hops[i]))
+		if !ok {
+			c.warnMalformed(hops[i])
 			return host // a malformed chain is not trusted
 		}
 		if !c.isTrusted(a) {
@@ -75,6 +92,33 @@ func (c ClientIP) addr(r *http.Request) string {
 		}
 	}
 	return host
+}
+
+// parseHop reads one X-Forwarded-For hop: an address, optionally with a port.
+func parseHop(s string) (netip.Addr, bool) {
+	if a, err := netip.ParseAddr(s); err == nil {
+		return a, true
+	}
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.Addr(), true
+	}
+	return netip.Addr{}, false
+}
+
+func (c ClientIP) warnMalformed(hop string) {
+	if c.warned == nil {
+		return
+	}
+	now := time.Now().Unix()
+	last := c.warned.Load()
+	if now-last < 60 || !c.warned.CompareAndSwap(last, now) {
+		return
+	}
+	if len(hop) > 64 {
+		hop = hop[:64]
+	}
+	c.logger.Warn("malformed X-Forwarded-For hop from a trusted proxy; using the proxy address for rate limits",
+		"hop", hop)
 }
 
 // Limiter is a set of token buckets keyed by client or user, in memory and

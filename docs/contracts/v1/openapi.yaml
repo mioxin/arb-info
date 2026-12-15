@@ -374,6 +374,7 @@ paths:
     delete:
       operationId: removeGrant
       summary: Remove a grant (admin); open streams that depended on it close within the revocation bound
+      description: Removing `api` also revokes every API key of the user; granting it again does not revive them.
       security: [{ webSession: [] }]
       responses:
         '204': { description: Removed }

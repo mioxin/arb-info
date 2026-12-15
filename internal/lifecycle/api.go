@@ -52,7 +52,7 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	clientIP, err := access.NewClientIP(cfg.TrustedProxies)
+	clientIP, err := access.NewClientIP(cfg.TrustedProxies, logger)
 	if err != nil {
 		return nil, errors.New("lifecycle: invalid trusted proxy list")
 	}
@@ -60,8 +60,10 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 	if err != nil {
 		return nil, errors.New("lifecycle: invalid Redis URL")
 	}
+	// An empty DSN would parse and fall back to libpq defaults; the API
+	// cannot authenticate anyone without its database, so fail at start.
 	pcfg, err := pgxpool.ParseConfig(cfg.PostgresDSN)
-	if err != nil {
+	if cfg.PostgresDSN == "" || err != nil {
 		return nil, errors.New("lifecycle: invalid PostgreSQL DSN")
 	}
 	pcfg.MaxConns = 8

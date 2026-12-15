@@ -36,7 +36,12 @@ func run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	pool, err := pgxpool.New(ctx, os.Getenv("POSTGRES_DSN"))
+	// An empty DSN would fall back to libpq defaults and PG* variables.
+	dsn := os.Getenv("POSTGRES_DSN")
+	if dsn == "" {
+		return errors.New("POSTGRES_DSN is missing or invalid")
+	}
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return errors.New("POSTGRES_DSN is missing or invalid")
 	}

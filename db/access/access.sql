@@ -89,7 +89,14 @@ WHERE k.key_id = ANY(sqlc.arg(ids)::uuid[])
   AND k.revoked_at IS NULL AND u.disabled_at IS NULL AND 'read' = ANY(k.scopes);
 
 -- name: LockUser :one
+-- Serializes key issuance with grant changes of the same user.
 SELECT user_id FROM arb.users WHERE user_id = $1 FOR UPDATE;
+
+-- name: HoldsGrant :one
+-- Run after LockUser as its own statement: under READ COMMITTED it then
+-- takes a snapshot after the lock wait and sees a grant removal that
+-- committed meanwhile.
+SELECT EXISTS (SELECT 1 FROM arb.grants WHERE user_id = $1 AND scope = $2)::boolean;
 
 -- name: CountActiveKeys :one
 SELECT count(*) FROM arb.api_keys WHERE user_id = $1 AND revoked_at IS NULL;
@@ -131,8 +138,19 @@ SELECT u.user_id, u.username, u.role, u.disabled_at, u.created_at,
 FROM arb.users u
 ORDER BY u.created_at, u.user_id;
 
+-- name: InsertGrant :execrows
+INSERT INTO arb.grants (user_id, scope, granted_by)
+VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING;
+
 -- name: DeleteGrant :execrows
 DELETE FROM arb.grants WHERE user_id = $1 AND scope = $2;
+
+-- name: RevokeUserKeys :execrows
+-- Removing the api grant ends every key of the user, so granting it again
+-- cannot revive a forgotten or leaked key.
+UPDATE arb.api_keys SET revoked_at = now()
+WHERE user_id = $1 AND revoked_at IS NULL;
 
 -- name: UserExists :one
 SELECT EXISTS (SELECT 1 FROM arb.users WHERE user_id = $1)::boolean;

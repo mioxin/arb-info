@@ -38,7 +38,7 @@ Secrets are 32 random bytes from `crypto/rand`, base64url, with a type prefix so
 - **Keys** (web session only): `GET/POST /v1/keys`, `DELETE /v1/keys/{id}`, `POST /v1/keys/{id}/rotate` (revoke and issue in one transaction). Creating needs the `api` grant; at most 10 active keys per user. The secret appears only in the creation response. Another user's key id is 404.
 - **Settings** `GET/PUT /v1/settings` for the caller only, validated against the topology views. A key needs scope `read` to read and `settings` to write. A row exists only after the first `PUT`; until then `GET` returns the topology default.
 - **Identity** `GET /v1/me` returns the caller's id, name, role and grants.
-- **Admin** (role `admin`, web session only): `POST /v1/admin/invitations`, `DELETE /v1/admin/invitations/{id}`, `GET /v1/admin/users`, `PUT/DELETE /v1/admin/users/{id}/grants/{scope}`, `POST /v1/admin/users/{id}/disable`, `DELETE /v1/admin/keys/{id}`. The last active admin cannot be disabled. Every change writes `access_audit` in the same transaction.
+- **Admin** (role `admin`, web session only): `POST /v1/admin/invitations`, `DELETE /v1/admin/invitations/{id}`, `GET /v1/admin/users`, `PUT/DELETE /v1/admin/users/{id}/grants/{scope}`, `POST /v1/admin/users/{id}/disable`, `DELETE /v1/admin/keys/{id}`. Removing the `api` grant also revokes every key of that user in the same transaction (owner decision), so granting it again cannot revive a forgotten or leaked key; a grant change that changes nothing writes no audit row. The last active admin cannot be disabled. Every change writes `access_audit` in the same transaction.
 - **Housekeeping.** Each replica deletes sessions and invitations expired, and keys revoked, more than 7 days ago once an hour (idempotent). Key lists show the newest 100.
 
 ## Authorization at the API boundary
@@ -62,8 +62,9 @@ Secrets are 32 random bytes from `crypto/rand`, base64url, with a type prefix so
 
 ## Rate limits and failed logins
 
-- Client IP: `API_TRUSTED_PROXIES` (CIDR list, default empty). The client IP is the rightmost `X-Forwarded-For` hop not in that list when `RemoteAddr` is trusted; otherwise `RemoteAddr`.
+- Client IP: `API_TRUSTED_PROXIES` (CIDR list, default empty). The client IP is the rightmost `X-Forwarded-For` hop not in that list when `RemoteAddr` is trusted; otherwise `RemoteAddr`. A hop may carry a port (`1.2.3.4:5678`, `[2001:db8::1]:5678`, as some proxies write it); the port is dropped (owner decision). A malformed chain falls back to the proxy's own address, which would put every client behind it in one bucket, so it is logged (at most once a minute). The ingress must append the client address to `X-Forwarded-For`; which ingress is chosen at the deployment stage.
 - Token buckets (`golang.org/x/time/rate`), in memory, per replica (the effective limit is N replicas × the limit), in maps capped at 10,000 entries with idle eviction: login and register per client (`API_RATE_AUTH_PER_MINUTE`, default 5 a minute, burst 5; an invalid value fails startup); key issuance, creation and rotation alike, per user (burst 10, then one every 6 s). 429 with `Retry-After`. IPv6 clients are keyed by their /64.
+- A login that no account can match (username outside the pattern, or a password over 128 bytes) gets 401 before any hashing or limiter bookkeeping, so limiter keys stay bounded by the username pattern.
 - Failed logins per username **and** client: after 10 failures that pair gets 429 until a token refills (one every 90 s); a success clears it. Nothing is stored per account, so a guesser cannot lock the owner out from another address, and the answer does not depend on whether the account exists. (The first draft throttled the whole account; code review showed one wrong guess a minute would keep it locked indefinitely, so the account-wide throttle was dropped.) Accepted trade-off: a guesser spread over many addresses is limited per address (10, then one every 90 s, per replica) and by the Argon2 cost, the hashing semaphore and the 12-byte password minimum, not per account.
 - Argon2 runs under a semaphore of 2 per replica, acquired with a 2 s deadline (below the server's 3 s write timeout); on timeout 503 with `Retry-After`. It covers login, the dummy verification and registration.
 
@@ -95,7 +96,7 @@ A disposable PostgreSQL, Redis and NATS stack; the real engine plus two `api` re
 2. **token replay**: a logged-out session, a revoked key and a rotated-away key are 401; an invitation cannot be reused;
 3. **cross-user**: member B gets 404 on A's key, cannot change A's settings, cannot reach admin endpoints or grant itself scopes (403); a key cannot manage keys;
 4. **expiry**: a session whose `expires_at` the harness moves into the past (superuser SQL by token hash) is 401;
-5. **second-replica revocation**: a key revoked through replica 1 fails the next request on replica 2; an open WS on replica 2 with that key closes with 4401 within 5 s; the same for a removed `api` grant, a disabled user and a direct SQL revocation (no API involvement);
+5. **second-replica revocation**: a key revoked through replica 1 fails the next request on replica 2; an open WS on replica 2 with that key closes with 4401 within 5 s; the same for a removed `api` grant (whose keys stay 401 after the grant is restored), a disabled user and a direct SQL revocation (no API involvement);
 6. **fail closed**: with PostgreSQL frozen (`docker compose pause`), REST answers 503 (not 401) and open streams close within 5 s; after `unpause` the key works again;
 7. **rate limit and failed logins**: with the limit set to 30 a minute, logins beyond the burst from one address get 429 with `Retry-After` (a token or two may refill while slow hashing spends the burst); after 10 failed logins for one username from one client that client gets 429 even with the right password, while the owner logs in from another address;
 8. **CSRF**: a cross-origin `Sec-Fetch-Site: cross-site` POST with a valid cookie is refused; a cross-origin WS upgrade is refused;
@@ -116,8 +117,9 @@ Architect and critic both returned REVISE; all findings are adopted:
 | `API_AUTH=disabled` bypass | Removed; lifecycle harness authenticates |
 | Code review: account throttle was an indefinite lockout; no DB timeouts outside auth; sweep shared the request pool; rotation bypassed the key limit; stale saved view broke reads; fail-closed test accepted any close code | Per-client failure limit; 1 s/2 s timeouts on every query; own sweep connection; rotation limited and needs the api grant; fallback to the default view; qa asserts 1011 |
 | Hashing before invitation check, hot-path writes, key format, audit mutability, TTL caps, last admin, housekeeping, contract | All adopted as written above |
+| Second code review: failed-login limiter keys held unvalidated usernames up to 16 KiB (about 160 MB per replica, unauthenticated); an empty `POSTGRES_DSN` started the API; `grant.add` audited no-op changes; re-granting `api` revived old keys; `ip:port` hops collapsed every client into one bucket | Impossible logins refused before the limiter (test); empty DSN fails startup in `api` and `accessctl`; single-grant insert audited only when it changes a row; removing `api` revokes the user's keys (owner decision, test), and grant changes and key issuance lock the user row, with the grant re-checked after the lock, so a concurrent key request cannot slip past the revocation (test); hops with a port parsed, malformed chains logged (tests); contract asks clients to reconnect with jittered backoff |
 
-Owner decision recorded (reversible): fail closed — streams close when access cannot be verified (two failed sweeps, about 3 s).
+Owner decisions recorded (reversible): removing the `api` grant revokes the user's keys; `X-Forwarded-For` hops with a port are accepted. Fail closed — streams close when access cannot be verified (two failed sweeps, about 3 s).
 
 ## Measured results
 

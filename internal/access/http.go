@@ -227,6 +227,12 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	if !loginShaped(req.Username, req.Password) {
+		// No account can match, so there is nothing to count: limiter keys
+		// stay bounded by the username pattern.
+		h.fail(w, r, ErrUnauthorized)
+		return
+	}
 	failures := strings.ToLower(req.Username) + "|" + h.ClientIP.Of(r)
 	if blocked, wait := h.LoginFailures.Blocked(failures); blocked {
 		limited(w, wait)

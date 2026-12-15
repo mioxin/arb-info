@@ -275,7 +275,7 @@ func (h *harness) scenarios(ctx context.Context) {
 		"a key revoked on replica 1 fails the next request on replica 2 (401) and its open stream on replica 2 closes with 4401 within 5 s",
 		func() (string, error) { return h.revokeKey(ctx) })
 	h.scenario("5b grant removal",
-		"removing the api grant closes the owner's key stream on replica 2 with 4401 within 5 s; the key then gets 403",
+		"removing the api grant revokes the owner's keys: the key stream on replica 2 closes with 4401 within 5 s, the key then gets 401, and granting api again does not revive it",
 		func() (string, error) { return h.removeGrant(ctx) })
 	h.scenario("5c disabled user",
 		"disabling a user closes their session stream on replica 2 with 4401 within 5 s; the session then gets 401",
@@ -524,10 +524,16 @@ func (h *harness) removeGrant(ctx context.Context) (string, error) {
 	if err != nil {
 		return obs, err
 	}
-	if _, err := h.expect(ctx, 1, call{method: "GET", path: "/v1/signals", key: k.secret}, http.StatusForbidden); err != nil {
+	if _, err := h.expect(ctx, 1, call{method: "GET", path: "/v1/signals", key: k.secret}, http.StatusUnauthorized); err != nil {
 		return obs, err
 	}
-	return "stream " + obs + "; key 403", nil
+	if _, err := h.expect(ctx, 0, call{method: "PUT", path: "/v1/admin/users/" + m.id + "/grants/api", cookie: h.adminCookie}, http.StatusNoContent); err != nil {
+		return obs, err
+	}
+	if _, err := h.expect(ctx, 1, call{method: "GET", path: "/v1/signals", key: k.secret}, http.StatusUnauthorized); err != nil {
+		return obs, fmt.Errorf("key after re-grant: %w", err)
+	}
+	return "stream " + obs + "; key 401, still 401 after re-grant", nil
 }
 
 func (h *harness) disableUser(ctx context.Context) (string, error) {

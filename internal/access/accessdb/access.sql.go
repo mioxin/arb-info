@@ -124,6 +124,25 @@ func (q *Queries) GetSettings(ctx context.Context, userID pgtype.UUID) (GetSetti
 	return i, err
 }
 
+const holdsGrant = `-- name: HoldsGrant :one
+SELECT EXISTS (SELECT 1 FROM arb.grants WHERE user_id = $1 AND scope = $2)::boolean
+`
+
+type HoldsGrantParams struct {
+	UserID pgtype.UUID
+	Scope  string
+}
+
+// Run after LockUser as its own statement: under READ COMMITTED it then
+// takes a snapshot after the lock wait and sees a grant removal that
+// committed meanwhile.
+func (q *Queries) HoldsGrant(ctx context.Context, arg HoldsGrantParams) (bool, error) {
+	row := q.db.QueryRow(ctx, holdsGrant, arg.UserID, arg.Scope)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertAudit = `-- name: InsertAudit :exec
 INSERT INTO arb.access_audit (actor_user_id, action, target, detail)
 VALUES ($1, $2, $3, $4)
@@ -144,6 +163,26 @@ func (q *Queries) InsertAudit(ctx context.Context, arg InsertAuditParams) error 
 		arg.Detail,
 	)
 	return err
+}
+
+const insertGrant = `-- name: InsertGrant :execrows
+INSERT INTO arb.grants (user_id, scope, granted_by)
+VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING
+`
+
+type InsertGrantParams struct {
+	UserID    pgtype.UUID
+	Scope     string
+	GrantedBy pgtype.UUID
+}
+
+func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertGrant, arg.UserID, arg.Scope, arg.GrantedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertGrants = `-- name: InsertGrants :exec
@@ -398,6 +437,7 @@ const lockUser = `-- name: LockUser :one
 SELECT user_id FROM arb.users WHERE user_id = $1 FOR UPDATE
 `
 
+// Serializes key issuance with grant changes of the same user.
 func (q *Queries) LockUser(ctx context.Context, userID pgtype.UUID) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, lockUser, userID)
 	var user_id pgtype.UUID
@@ -560,6 +600,21 @@ UPDATE arb.sessions SET revoked_at = now() WHERE session_id = $1 AND revoked_at 
 func (q *Queries) RevokeSession(ctx context.Context, sessionID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, revokeSession, sessionID)
 	return err
+}
+
+const revokeUserKeys = `-- name: RevokeUserKeys :execrows
+UPDATE arb.api_keys SET revoked_at = now()
+WHERE user_id = $1 AND revoked_at IS NULL
+`
+
+// Removing the api grant ends every key of the user, so granting it again
+// cannot revive a forgotten or leaked key.
+func (q *Queries) RevokeUserKeys(ctx context.Context, userID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeUserKeys, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setInvitationConsumer = `-- name: SetInvitationConsumer :exec

@@ -63,7 +63,7 @@ func TestSecrets(t *testing.T) {
 }
 
 func TestClientIP(t *testing.T) {
-	c, err := NewClientIP("10.0.0.0/8, 127.0.0.1/32")
+	c, err := NewClientIP("10.0.0.0/8, 127.0.0.1/32", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +75,11 @@ func TestClientIP(t *testing.T) {
 		{"10.1.2.3:1000", "198.51.100.1", "198.51.100.1"},                     // one proxy
 		{"127.0.0.1:1000", "1.1.1.1, 198.51.100.1, 10.9.9.9", "198.51.100.1"}, // spoofed head ignored
 		{"10.1.2.3:1000", "10.0.0.1, 10.0.0.2", "10.1.2.3"},                   // all trusted
-		{"10.1.2.3:1000", "garbage", "10.1.2.3"},
-		{"[2001:db8:1:2:3:4:5:6]:1000", "", "2001:db8:1:2::/64"}, // malformed chain
+		{"10.1.2.3:1000", "garbage", "10.1.2.3"},                              // malformed chain
+		{"10.1.2.3:1000", "198.51.100.1:5678", "198.51.100.1"},                // hop with a port
+		{"10.1.2.3:1000", "[2001:db8::1]:5678", "2001:db8::/64"},              // IPv6 hop with a port
+		{"10.1.2.3:1000", "198.51.100.1:5678, 10.0.0.2:80", "198.51.100.1"},   // trusted hop with a port
+		{"[2001:db8:1:2:3:4:5:6]:1000", "", "2001:db8:1:2::/64"},              // IPv6 peer keyed by /64
 	}
 	for _, tc := range cases {
 		r := httptest.NewRequest("GET", "/", nil)
@@ -88,7 +91,7 @@ func TestClientIP(t *testing.T) {
 			t.Errorf("peer %s xff %q: got %s, want %s", tc.peer, tc.xff, got, tc.want)
 		}
 	}
-	if _, err := NewClientIP("10.0.0.0/33"); err == nil {
+	if _, err := NewClientIP("10.0.0.0/33", nil); err == nil {
 		t.Error("invalid CIDR accepted")
 	}
 }
@@ -236,5 +239,36 @@ func TestStreamsRevokeAndFailClosed(t *testing.T) {
 func BenchmarkArgon2Default(b *testing.B) {
 	for b.Loop() {
 		HashPassword("correct horse battery staple", DefaultArgon2)
+	}
+}
+
+// TestLoginOfImpossibleShapeLeavesNoLimiterState checks that a login no
+// account can match is refused before the failure limiter: an
+// unauthenticated caller cannot fill limiter memory with large keys.
+func TestLoginOfImpossibleShapeLeavesNoLimiterState(t *testing.T) {
+	ip, err := NewClientIP("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := NewLimiter(time.Minute, 10)
+	h := Handler(HTTPConfig{ClientIP: ip, AuthLimit: NewLimiter(time.Millisecond, 100), LoginFailures: failures}, nil)
+	for _, body := range []string{
+		`{"username":"` + strings.Repeat("a", 10_000) + `","password":"correct horse battery"}`,
+		`{"username":"Not Valid!","password":"correct horse battery"}`,
+		`{"username":"alice","password":"` + strings.Repeat("p", maxPassword+1) + `"}`,
+	} {
+		r := httptest.NewRequest("POST", "/v1/auth/login", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 401 {
+			t.Fatalf("status %d for %.40s", w.Code, body)
+		}
+	}
+	if n := len(failures.buckets); n != 0 {
+		t.Fatalf("limiter holds %d buckets", n)
+	}
+	if !loginShaped("Alice.B", "x") || loginShaped("al", "x") {
+		t.Fatal("loginShaped disagrees with the username pattern")
 	}
 }
