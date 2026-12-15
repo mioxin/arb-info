@@ -16,7 +16,8 @@ import (
 	"github.com/mioxin/arb-info/internal/projection"
 )
 
-// writeTimeout bounds one frame write to a stream client.
+// writeTimeout bounds one frame write to a stream client. A revoked
+// stream finishes at most one in-flight write before its close frame.
 const writeTimeout = 5 * time.Second
 
 // Feed is the projection the server reads.
@@ -98,8 +99,9 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 	defer conn.CloseNow()
 
 	// The request context may end with a closing cause (access revoked).
-	// The peer reader must not share it: a cancelled read tears the
-	// connection down before the close frame could be written.
+	// Nothing on the connection may share it: the library closes the
+	// connection on a cancelled read or write, before the close frame
+	// could be written. The loop observes it instead.
 	ctx := r.Context()
 	peer := conn.CloseRead(context.WithoutCancel(ctx))
 	for {
@@ -107,27 +109,38 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 		case <-peer.Done():
 			return
 		case <-ctx.Done():
-			var closing interface{ WebSocketClose() (int, string) }
-			if errors.As(context.Cause(ctx), &closing) {
-				code, reason := closing.WebSocketClose()
-				conn.Close(websocket.StatusCode(code), reason)
-			}
+			closeWithCause(ctx, conn)
 			return
 		case frame, ok := <-sub.Frames():
 			if !ok {
 				conn.Close(websocket.StatusPolicyViolation, "subscriber too slow")
 				return
 			}
+			// select picks at random among ready cases: a revoked stream
+			// gets no further frame.
+			if ctx.Err() != nil {
+				closeWithCause(ctx, conn)
+				return
+			}
 			// A client that stops reading must not pin the handler.
-			wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+			wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 			err := conn.Write(wctx, websocket.MessageText, frame)
 			cancel()
 			if err != nil {
-				if !errors.Is(err, context.Canceled) {
-					conn.Close(websocket.StatusInternalError, "write failed")
-				}
+				conn.Close(websocket.StatusInternalError, "write failed")
 				return
 			}
 		}
+	}
+}
+
+// closeWithCause ends a stream whose request context is done with the
+// close frame its cause carries (access revoked); other causes just drop
+// the connection.
+func closeWithCause(ctx context.Context, conn *websocket.Conn) {
+	var closing interface{ WebSocketClose() (int, string) }
+	if errors.As(context.Cause(ctx), &closing) {
+		code, reason := closing.WebSocketClose()
+		conn.Close(websocket.StatusCode(code), reason)
 	}
 }

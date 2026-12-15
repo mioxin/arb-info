@@ -57,7 +57,8 @@ type stream struct {
 // started more than Staleness (default 2.5s) ago is closed even when the
 // check itself fails: one failed sweep is tolerated, the second closes the
 // stream. With the 1s query timeout a revocation reaches open streams
-// within about 2s and an unverifiable stream closes within about 3s.
+// within about 2s and an unverifiable stream closes within about 3s, plus
+// at most one in-flight frame write to a slow client (api writeTimeout).
 type StreamsConfig struct {
 	MaxPerUser   int           // open streams per account, default 5
 	QueryTimeout time.Duration // default 1s
