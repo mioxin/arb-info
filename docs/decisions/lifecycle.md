@@ -19,7 +19,7 @@ arbitrage-engine process                                              api replic
 └──────────────────────────────────────────────────────────┘
 ```
 
-Out of scope: the book transport from `market-data` (stage 8 adds partitions; until then the engine host takes books through an in-process interface, and the command subscribes to `book.state.v1.*` on NATS Core), the notifier consumer (stage 10), `GET /v1/history` (stage 10), Prometheus metrics (stage 7). The plan card placed the projection consumer in `api`. It runs in `arbitrage-engine` instead: the plan starts with one engine process, spec §5.2 warns against sharing state through replicas on one queue, and the refresh becomes an in-process call. API replicas only read. Stage 8 revisits this when several engine processes own partitions.
+Out of scope: the book transport from `market-data` (stage 8 adds partitions; until then the engine host takes books through an in-process interface, and the command subscribes to `book.state.v1.*` on NATS Core), the notifier consumer (stage 10), `GET /v1/history` (stage 10), the services' Prometheus metrics endpoints (stage 11 operations; stage 7 pushes only market series and archive counters, see `archive.md`). The plan card placed the projection consumer in `api`. It runs in `arbitrage-engine` instead: the plan starts with one engine process, spec §5.2 warns against sharing state through replicas on one queue, and the refresh becomes an in-process call. API replicas only read. Stage 8 revisits this when several engine processes own partitions.
 
 ## Libraries
 
@@ -103,7 +103,7 @@ The pre-push review (critic and architect subagents) found and this change fixed
 - **Acks.** Consumers wait for the server to confirm each ack (`DoubleAck`), so a lost ack does not stall a consumer for the whole `AckWait`.
 - **Stream clients.** Each WebSocket frame write has a timeout, so a client that stops reading cannot pin a handler.
 - **Partitions.** Two assets that map to the same subject partition are rejected when the topology loads.
-- **Visibility.** Until stage 7 exports metrics, the engine logs publisher counters, dropped books and both consumers' backlogs every 30 s, at warning level when a backlog exceeds 100 messages.
+- **Visibility.** Until the services export Prometheus metrics (stage 11), the engine logs publisher counters, dropped books and both consumers' backlogs every 30 s, at warning level when a backlog exceeds 100 messages.
 
 Known limits, accepted for the demo:
 
