@@ -34,10 +34,6 @@ import (
 // states on NATS Core: book.state.v1.<partition>.
 const BookSubjectPrefix = "book.state.v1."
 
-// RefreshSubject is the NATS Core broadcast that asks every engine to
-// re-assert its markers and republish its active signals.
-const RefreshSubject = "engine.refresh.v1"
-
 // Durable consumer names.
 const (
 	HistoryConsumer    = "history"
@@ -165,9 +161,7 @@ type Engine struct {
 	books     map[string]*nats.Subscription
 	consumers consumerGate
 
-	refreshMu      sync.Mutex
-	refreshLast    time.Time
-	refreshPending bool
+	refresh *signals.Refresher
 
 	lossMu     sync.Mutex
 	losses     chan signals.LossInterval
@@ -206,6 +200,9 @@ func NewEngine(ctx context.Context, opts EngineOptions) (_ *Engine, err error) {
 	if e.subConn, err = nats.Connect(opts.NATSURL, nats.Name("arbitrage-engine"), nats.MaxReconnects(-1)); err != nil {
 		return nil, fmt.Errorf("lifecycle: connect consumers: %w", err)
 	}
+	if e.refresh, err = signals.NewRefresher(e.subConn, e.running.Load, log); err != nil {
+		return nil, err
+	}
 	pubJS, err := jetstream.New(e.pubConn, jetstream.WithPublishAsyncMaxPending(256))
 	if err != nil {
 		return nil, err
@@ -234,7 +231,7 @@ func NewEngine(ctx context.Context, opts EngineOptions) (_ *Engine, err error) {
 	}
 	// A history gap or a dropped newer-epoch mutation means a lost marker:
 	// every owner re-asserts.
-	e.history.RequestRefresh = e.broadcastRefresh
+	e.history.RequestRefresh = e.refresh.Request
 
 	ropts, err := redis.ParseURL(opts.RedisURL)
 	if err != nil {
@@ -266,7 +263,7 @@ func NewEngine(ctx context.Context, opts EngineOptions) (_ *Engine, err error) {
 	}
 	// A projection gap or a new projection epoch concerns every engine,
 	// not only the consumer host's own partitions.
-	if e.proj, err = projection.NewWriter(e.store, e.broadcastRefresh, log); err != nil {
+	if e.proj, err = projection.NewWriter(e.store, e.refresh.Request, log); err != nil {
 		return nil, err
 	}
 	session, err := partition.NewSession()
@@ -326,11 +323,11 @@ func (e *Engine) Routes() http.Handler {
 // publisher sends what is still queued, the open publish gap is written
 // to history, and the rows of this session are freed.
 func (e *Engine) Run(ctx context.Context) error {
-	refresh, err := e.subConn.Subscribe(RefreshSubject, func(*nats.Msg) { e.super.RequestRefresh() })
+	refreshSub, err := e.subConn.Subscribe(signals.RefreshSubject, func(*nats.Msg) { e.super.RequestRefresh() })
 	if err != nil {
 		return fmt.Errorf("lifecycle: subscribe refresh: %w", err)
 	}
-	defer func() { _ = refresh.Unsubscribe() }()
+	defer func() { _ = refreshSub.Unsubscribe() }()
 
 	lossesDone := make(chan struct{})
 	go func() { defer close(lossesDone); e.recordLosses() }()
@@ -441,39 +438,6 @@ func (e *Engine) publishMarker(ctx context.Context, p string, epoch int64) error
 	}
 	return nil
 }
-
-// broadcastRefresh asks every engine, this one included, to re-assert its
-// markers and republish its signals. A refresh republishes every active
-// signal of every partition, so requests are throttled to one per
-// refreshEvery; a request inside the window is sent once at its end, never
-// dropped.
-func (e *Engine) broadcastRefresh() {
-	e.refreshMu.Lock()
-	defer e.refreshMu.Unlock()
-	if e.refreshPending {
-		return
-	}
-	if wait := refreshEvery - time.Since(e.refreshLast); wait > 0 {
-		e.refreshPending = true
-		time.AfterFunc(wait, func() {
-			e.refreshMu.Lock()
-			e.refreshPending = false
-			e.refreshMu.Unlock()
-			e.broadcastRefresh()
-		})
-		return
-	}
-	if !e.running.Load() {
-		return // a trailing send after shutdown
-	}
-	e.refreshLast = time.Now()
-	if err := e.subConn.Publish(RefreshSubject, []byte("{}")); err != nil {
-		e.opts.Logger.Warn("refresh broadcast failed", "error", err)
-	}
-}
-
-// refreshEvery bounds the refresh broadcasts of one process.
-const refreshEvery = 2 * time.Second
 
 // watchProjection refreshes this engine's partitions when the projection
 // epoch changes (a Redis restart), independently of NATS Core.
