@@ -126,7 +126,7 @@ func (q *Queries) DeleteGapsBefore(ctx context.Context, arg DeleteGapsBeforePara
 }
 
 const episodeForUpdate = `-- name: EpisodeForUpdate :one
-SELECT episode_id, partition, preset_version, requested_quote, first_seen_ms, last_seen_ms, last_revision, expires_at_ms, withdrawn_at_ms, withdraw_reason, stored_revision, stored_fill, stored_net_quote, stored_at_ms, updated_at FROM arb.signal_episodes
+SELECT episode_id, partition, preset_version, requested_quote, first_seen_ms, last_seen_ms, last_revision, expires_at_ms, withdrawn_at_ms, withdraw_reason, stored_revision, stored_fill, stored_net_quote, stored_at_ms, updated_at, owner_epoch FROM arb.signal_episodes
 WHERE episode_id = $1
 FOR UPDATE
 `
@@ -150,6 +150,7 @@ func (q *Queries) EpisodeForUpdate(ctx context.Context, episodeID string) (ArbSi
 		&i.StoredNetQuote,
 		&i.StoredAtMs,
 		&i.UpdatedAt,
+		&i.OwnerEpoch,
 	)
 	return i, err
 }

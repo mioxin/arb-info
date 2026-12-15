@@ -43,7 +43,7 @@ echo "== store integration tests =="
 # They truncate the signal tables and flush Redis, so they run before the
 # scenarios on the same disposable stack.
 ARB_TEST_POSTGRES_DSN="$postgres_dsn" ARB_TEST_REDIS_URL="$redis_url" \
-    go test -race -count=1 ./internal/history/ ./internal/projection/ 2>&1 | tee "$report/integration-tests.log"
+    go test -race -count=1 ./internal/history/ ./internal/projection/ ./internal/partition/ 2>&1 | tee "$report/integration-tests.log"
 test "${PIPESTATUS[0]}" -eq 0
 echo "PASS store integration tests"
 

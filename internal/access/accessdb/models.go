@@ -28,6 +28,12 @@ type ArbApiKey struct {
 	LastUsedAt pgtype.Timestamptz
 }
 
+type ArbEngineSession struct {
+	Session    string
+	Instance   string
+	LastPollAt pgtype.Timestamptz
+}
+
 type ArbGrant struct {
 	UserID    pgtype.UUID
 	Scope     string
@@ -46,6 +52,26 @@ type ArbInvitation struct {
 	ConsumedBy   pgtype.UUID
 	ConsumedAt   pgtype.Timestamptz
 	RevokedAt    pgtype.Timestamptz
+}
+
+type ArbPartitionAssignment struct {
+	Partition string
+	Owner     string
+	Session   pgtype.Text
+	Epoch     int64
+	UpdatedAt pgtype.Timestamptz
+}
+
+type ArbPartitionHandover struct {
+	ID         int64
+	Partition  string
+	Action     string
+	FromOwner  string
+	ToOwner    string
+	Epoch      int64
+	Forced     bool
+	RecordedBy string
+	RecordedAt pgtype.Timestamptz
 }
 
 type ArbSession struct {
@@ -78,6 +104,7 @@ type ArbSignalEpisode struct {
 	StoredNetQuote pgtype.Text
 	StoredAtMs     pgtype.Int8
 	UpdatedAt      pgtype.Timestamptz
+	OwnerEpoch     pgtype.Int8
 }
 
 type ArbSignalEvent struct {
@@ -101,6 +128,13 @@ type ArbSignalHistoryGap struct {
 	ToSeq      pgtype.Int8
 	LostCount  int64
 	DetectedAt pgtype.Timestamptz
+}
+
+type ArbSignalPartitionEpoch struct {
+	Partition     string
+	Epoch         int64
+	FencedCount   int64
+	LastFencedSeq pgtype.Int8
 }
 
 type ArbUser struct {
