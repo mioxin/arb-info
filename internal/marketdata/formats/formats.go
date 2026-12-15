@@ -5,10 +5,12 @@ package formats
 
 import (
 	"github.com/mioxin/arb-info/internal/archive"
+	"github.com/mioxin/arb-info/internal/marketdata/bitget"
 	"github.com/mioxin/arb-info/internal/marketdata/bybit"
+	"github.com/mioxin/arb-info/internal/marketdata/okx"
 )
 
 // Registry returns the archive formats this build can restore.
 func Registry() archive.Formats {
-	return archive.NewFormats(archive.BinanceDepth, bybit.OrderbookFormat)
+	return archive.NewFormats(archive.BinanceDepth, bybit.OrderbookFormat, okx.BooksFormat, bitget.BooksFormat)
 }

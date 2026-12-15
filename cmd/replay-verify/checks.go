@@ -200,19 +200,21 @@ func (c *checker) structureChecks(m archive.Market) error {
 	if err != nil {
 		return err
 	}
-	start, ok := saved.Value.(book.Saved)
-	if !ok {
-		return fmt.Errorf("segment %s: checkpoint format %s is not %s", first.SegmentKey(), saved.Format, archive.FormatBinanceDepth)
+	start, err := shapeOf(saved)
+	if err != nil {
+		return fmt.Errorf("segment %s: %w", first.SegmentKey(), err)
 	}
 	res, err := c.replay(m, first.OpenMS)
 	if err != nil {
 		return err
 	}
-	empty := start.BookVersion == 1 && !start.Snapshotted && len(start.Bids) == 0 && len(start.Asks) == 0 && len(start.Buffer) == 0
+	// A Binance book waits for the bridging delta; a native venue book is
+	// ready exactly when its opening snapshot was applied.
+	readyOK := res.Ready == (start.readyOnSnapshot && res.Applied == 1)
 	c.h.record(fmt.Sprintf("3 replay from empty state (%s)", m),
-		"the run's first segment (index 0, gap) starts from the empty syncing book; replay at its open (only the opening snapshot applied) is exact and not ready",
-		fmt.Sprintf("index=%d gap=%v empty checkpoint=%v; replay exact=%v ready=%v applied=%d", first.Index, first.Gap, empty, res.Exact, res.Ready, res.Applied),
-		first.Index == 0 && first.Gap && empty && res.Exact && !res.Ready && res.Applied <= 1)
+		"the run's first segment (index 0, gap) starts from the empty book; replay at its open (only the opening snapshot applied) is exact, and not ready where the format needs a bridging delta",
+		fmt.Sprintf("format=%s index=%d gap=%v empty checkpoint=%v; replay exact=%v ready=%v applied=%d", saved.Format, first.Index, first.Gap, start.empty, res.Exact, res.Ready, res.Applied),
+		first.Index == 0 && first.Gap && start.empty && res.Exact && readyOK && res.Applied <= 1)
 
 	pairs, agreeing, syncing := 0, 0, 0
 	var firstBad string
@@ -232,13 +234,15 @@ func (c *checker) structureChecks(m archive.Market) error {
 		} else if firstBad == "" {
 			firstBad = fmt.Sprintf("index %d", a.Index)
 		}
-		if next, ok := nextSaved.Value.(book.Saved); ok && len(next.Buffer) > 0 && !next.Snapshotted {
+		if next, err := shapeOf(nextSaved); err != nil {
+			return fmt.Errorf("segment %s: %w", b.SegmentKey(), err)
+		} else if next.recovering {
 			syncing++
 		}
 	}
 	c.h.record(fmt.Sprintf("4 segment boundaries (%s)", m),
-		"replaying all of segment k equals segment k+1's checkpoint for every adjacent pair; >= 1 checkpoint taken while syncing with buffered deltas",
-		fmt.Sprintf("%d pairs, %d agree (%s), %d syncing checkpoints with buffered deltas", pairs, agreeing, orNone(firstBad), syncing),
+		"replaying all of segment k equals segment k+1's checkpoint for every adjacent pair; >= 1 checkpoint taken mid-recovery (Binance: syncing with buffered deltas; native venues: invalid, waiting for a snapshot)",
+		fmt.Sprintf("%d pairs, %d agree (%s), %d checkpoints taken mid-recovery", pairs, agreeing, orNone(firstBad), syncing),
 		pairs > 0 && agreeing == pairs && syncing >= 1)
 
 	var carried *archive.Manifest
@@ -539,4 +543,40 @@ func (c *checker) metricChecks() error {
 			fmt.Sprintf("%d compared, %d equal", compared, equal), compared >= 20 && equal == compared)
 	}
 	return nil
+}
+
+// checkpointShape is what the structure checks need to know about a
+// checkpoint, whatever its format.
+type checkpointShape struct {
+	empty           bool // no levels, nothing buffered, never snapshotted
+	recovering      bool // taken while the book waits to recover
+	readyOnSnapshot bool // the format needs no bridging delta
+}
+
+func shapeOf(saved archive.Saved) (checkpointShape, error) {
+	if s, ok := saved.Value.(book.Saved); ok {
+		return checkpointShape{
+			empty:      s.BookVersion == 1 && !s.Snapshotted && len(s.Bids) == 0 && len(s.Asks) == 0 && len(s.Buffer) == 0,
+			recovering: len(s.Buffer) > 0 && !s.Snapshotted,
+		}, nil
+	}
+	// Native venue formats: inspect the restored book, not its fields.
+	raw, err := json.Marshal(saved.Value)
+	if err != nil {
+		return checkpointShape{}, err
+	}
+	f, ok := registry[saved.Format]
+	if !ok {
+		return checkpointShape{}, fmt.Errorf("checkpoint format %q is not registered", saved.Format)
+	}
+	r, err := f.Restore(raw)
+	if err != nil {
+		return checkpointShape{}, err
+	}
+	st := r.State()
+	return checkpointShape{
+		empty:           r.Version() == 0 && len(st.Bids) == 0 && len(st.Asks) == 0,
+		recovering:      r.Version() > 0 && saved.Info.Quality != "ready",
+		readyOnSnapshot: true,
+	}, nil
 }

@@ -22,9 +22,12 @@ import (
 func TestLoopArchivesWhatItPublishes(t *testing.T) {
 	store := archive.NewMemStore()
 	market := archive.Market{Exchange: "binance", Instrument: "BTC/USDT"}
-	feed := synthetic.New(synthetic.Config{Venue: "binance", Seed: 9, Rate: 200,
+	feed, err := synthetic.New(synthetic.Config{Venue: "binance", Seed: 9, Rate: 200,
 		Reconnect: synthetic.Dur{Duration: 700 * time.Millisecond}, SyncFor: synthetic.Dur{Duration: 400 * time.Millisecond},
 	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var mu sync.Mutex
 	var published []book.State
 	var samples []marketmetrics.Sample

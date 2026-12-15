@@ -16,10 +16,9 @@ printf '{"revision":"%s","run_at":"%s","cases":[' "$revision" "$run_at" >> "$rep
 
 status=0
 first=1
-for case in testdata/book-replay/*/case.json; do
-  name=$(basename "$(dirname "$case")")
-  passed=true
-  if ! go run ./cmd/book-verify -case "$case" > "$out/$name.json" 2> "$out/$name.err"; then
+run_case() {
+  local venue=$1 case=$2 name=$3 passed=true
+  if ! go run ./cmd/book-verify -venue "$venue" -case "$case" > "$out/$name.json" 2> "$out/$name.err"; then
     status=1
     passed=false
     echo "FAIL $name"
@@ -28,7 +27,18 @@ for case in testdata/book-replay/*/case.json; do
     echo "PASS $name"
   fi
   if [ $first -eq 1 ]; then first=0; else printf ',' >> "$report"; fi
-  printf '{"name":"%s","passed":%s}' "$name" "$passed" >> "$report"
+  printf '{"name":"%s","venue":"%s","passed":%s}' "$name" "$venue" "$passed" >> "$report"
+}
+
+# Binance cases sit directly under the root; native venue cases under
+# testdata/book-replay/<venue>/<case>/.
+for case in testdata/book-replay/*/case.json; do
+  run_case binance "$case" "$(basename "$(dirname "$case")")"
+done
+for venue in okx bitget; do
+  for case in testdata/book-replay/"$venue"/*/case.json; do
+    run_case "$venue" "$case" "$venue-$(basename "$(dirname "$case")")"
+  done
 done
 printf ']}\n' >> "$report"
 

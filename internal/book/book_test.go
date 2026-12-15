@@ -97,7 +97,7 @@ func TestBridgeAfterSnapshot(t *testing.T) {
 	want := readyState(4,
 		levels(lvl("99", "1"), lvl("90", "2")),
 		levels(lvl("100", "1"), lvl("101", "7")), "104", 1100, 1105)
-	if diff, ok := stateDiff(st, want); !ok {
+	if diff, ok := StateDiff(st, want); !ok {
 		t.Fatalf("%s", diff)
 	}
 }
@@ -429,7 +429,7 @@ func TestComparatorRejectsWrongIdentity(t *testing.T) {
 	}
 	m["instrument"] = "ETH/USDT"
 	wrong, _ := json.Marshal(m)
-	if diff, ok := stateDiff(got, wrong); ok {
+	if diff, ok := StateDiff(got, wrong); ok {
 		t.Fatalf("wrong instrument passed: %s", diff)
 	} else if !strings.Contains(diff, "instrument") {
 		t.Fatalf("diff lacks identity field: %s", diff)
@@ -511,7 +511,7 @@ func TestComparatorRejectsForbiddenMemberOnReady(t *testing.T) {
 	_ = json.Unmarshal(gotJSON, &m)
 	m["reason"] = nil
 	tainted, _ := json.Marshal(m)
-	if diff, ok := stateDiff(got, tainted); ok {
+	if diff, ok := StateDiff(got, tainted); ok {
 		t.Fatalf("ready state with reason:null passed: %s", diff)
 	} else if !strings.Contains(diff, "reason") {
 		t.Fatalf("diff lacks the forbidden member: %s", diff)
@@ -629,7 +629,7 @@ func TestComparatorNumericExactness(t *testing.T) {
 	}
 	m["book_version"] = json.Number("3.0000000000000001")
 	tainted, _ := json.Marshal(m)
-	if diff, ok := stateDiff(got, tainted); ok {
+	if diff, ok := StateDiff(got, tainted); ok {
 		t.Fatalf("fractional revision matched an integer: %s", diff)
 	} else if !strings.Contains(diff, "book_version") {
 		t.Fatalf("diff lacks the numeric field: %s", diff)
@@ -640,7 +640,7 @@ func TestComparatorNumericExactness(t *testing.T) {
 	}
 	m2["catalog_version"] = json.Number("9007199254740991.1")
 	tainted2, _ := json.Marshal(m2)
-	if diff, ok := stateDiff(got, tainted2); ok {
+	if diff, ok := StateDiff(got, tainted2); ok {
 		t.Fatalf("counter beyond the integer range matched: %s", diff)
 	} else if !strings.Contains(diff, "catalog_version") {
 		t.Fatalf("diff lacks the counter field: %s", diff)

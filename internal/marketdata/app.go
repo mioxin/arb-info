@@ -1,14 +1,17 @@
 package marketdata
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +22,7 @@ import (
 	"github.com/mioxin/arb-info/internal/archive"
 	"github.com/mioxin/arb-info/internal/book"
 	"github.com/mioxin/arb-info/internal/marketdata/formats"
+	"github.com/mioxin/arb-info/internal/marketdata/l2"
 	"github.com/mioxin/arb-info/internal/marketdata/synthetic"
 	"github.com/mioxin/arb-info/internal/marketmetrics"
 	"github.com/mioxin/arb-info/internal/service"
@@ -42,9 +46,10 @@ type MarketConfig struct {
 	BaseAssetID  string `json:"base_asset_id"`
 	QuoteAssetID string `json:"quote_asset_id"`
 	// Format is the archive record format (default binance-depth-v1). It
-	// is validated but not yet used to pick the reducer: the synthetic feed
-	// writes binance-depth-v1 only until the per-venue encoders land.
+	// picks both the synthetic encoder and the reducer; Symbol is the
+	// venue's wire symbol, required by the native venue formats.
 	Format    string           `json:"format,omitempty"`
+	Symbol    string           `json:"symbol,omitempty"`
 	Synthetic synthetic.Config `json:"synthetic"`
 }
 
@@ -70,8 +75,11 @@ func LoadFeeds(path string) (FeedsFile, error) {
 		if m.Exchange == "" || m.Instrument == "" || m.AssetID == "" || seen[key] {
 			return FeedsFile{}, fmt.Errorf("feeds %s: market %q is incomplete or repeated", path, key)
 		}
-		if m.Format != "" && m.Format != archive.FormatBinanceDepth {
+		if !slices.Contains(synthetic.Formats(), cmp.Or(m.Format, archive.FormatBinanceDepth)) {
 			return FeedsFile{}, fmt.Errorf("feeds %s: market %q: the synthetic feed cannot write format %q", path, key, m.Format)
+		}
+		if native := m.Format != "" && m.Format != archive.FormatBinanceDepth; native != (m.Symbol != "") {
+			return FeedsFile{}, fmt.Errorf("feeds %s: market %q: symbol is required by, and only by, a native venue format", path, key)
 		}
 		seen[key] = true
 	}
@@ -174,23 +182,27 @@ func New(opts Options) (service.App, error) {
 			controls = append(controls, control)
 		}
 		scfg := m.Synthetic
-		scfg.Venue = m.Exchange
-		var feed *synthetic.Feed
+		scfg.Venue, scfg.Format, scfg.Symbol = m.Exchange, m.Format, m.Symbol
+		var sink io.Writer
 		if control != nil {
-			feed = synthetic.New(scfg, control, nil)
-		} else {
-			feed = synthetic.New(scfg, nil, nil)
+			sink = control
+		}
+		feed, err := synthetic.New(scfg, sink, nil)
+		if err != nil {
+			closeAll()
+			return service.App{}, err
+		}
+		reducer, err := newReducer(opts.Feeds, m, feed.Epoch())
+		if err != nil {
+			closeAll()
+			return service.App{}, err
 		}
 		market := archive.Market{Exchange: m.Exchange, Instrument: m.Instrument}
 		loops = append(loops, &Loop{
-			Market:  market,
-			Subject: "book.state.v1." + partition,
-			Feed:    feed,
-			Reducer: archive.NewBinanceReducer(book.New(book.Config{
-				Mode: opts.Feeds.Mode, Venue: m.Exchange, Instrument: m.Instrument,
-				BaseAssetID: m.BaseAssetID, QuoteAssetID: m.QuoteAssetID,
-				CatalogVersion: opts.Feeds.CatalogVersion, Epoch: feed.Epoch(), MaxAgeMS: opts.Feeds.MaxAgeMS,
-			})),
+			Market:     market,
+			Subject:    "book.state.v1." + partition,
+			Feed:       feed,
+			Reducer:    reducer,
 			Reannounce: opts.Reannounce,
 			Writer: archive.NewWriter(archive.WriterConfig{
 				Store: opts.Store, Market: market, RunID: runID,
@@ -291,4 +303,20 @@ func counters(loops []*Loop) []marketmetrics.Counter {
 		)
 	}
 	return out
+}
+
+// newReducer builds the market's reducer for its archive format.
+func newReducer(feeds FeedsFile, m MarketConfig, epoch string) (archive.Reducer, error) {
+	if m.Format == "" || m.Format == archive.FormatBinanceDepth {
+		return archive.NewBinanceReducer(book.New(book.Config{
+			Mode: feeds.Mode, Venue: m.Exchange, Instrument: m.Instrument,
+			BaseAssetID: m.BaseAssetID, QuoteAssetID: m.QuoteAssetID,
+			CatalogVersion: feeds.CatalogVersion, Epoch: epoch, MaxAgeMS: feeds.MaxAgeMS,
+		})), nil
+	}
+	return formats.NewReducer(m.Format, l2.Config{
+		Mode: feeds.Mode, Venue: m.Exchange, Symbol: m.Symbol, Instrument: m.Instrument,
+		BaseAssetID: m.BaseAssetID, QuoteAssetID: m.QuoteAssetID,
+		CatalogVersion: feeds.CatalogVersion, Epoch: epoch, MaxAgeMS: feeds.MaxAgeMS,
+	})
 }

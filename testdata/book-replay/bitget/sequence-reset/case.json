@@ -1,0 +1,79 @@
+{
+ "name": "bitget-sequence-reset",
+ "description": "A delta with pseq 0 after the bridge is a sequence reset: the book is invalid until a fresh snapshot, whose lower seq is accepted.",
+ "format": "bitget-books-v1",
+ "config": {
+  "mode": "synthetic",
+  "venue": "bitget",
+  "symbol": "BTCUSDT",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-bitget-1",
+  "max_age_ms": 500
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 3,
+   "nowMs": 1205,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bitget",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-bitget-1",
+    "book_version": 3,
+    "source_sequence": {
+     "seq": "101"
+    },
+    "source_time_ms": 1100,
+    "received_at_ms": 1205,
+    "quality": "invalid",
+    "bids": [],
+    "asks": [],
+    "reason": "sequence_reset"
+   }
+  },
+  {
+   "afterEvent": 4,
+   "nowMs": 1305,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bitget",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-bitget-1",
+    "book_version": 4,
+    "source_sequence": {
+     "seq": "7"
+    },
+    "source_time_ms": 1300,
+    "received_at_ms": 1305,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "100",
+      "quantity": "2"
+     }
+    ],
+    "asks": [
+     {
+      "price": "101",
+      "quantity": "5"
+     }
+    ]
+   }
+  }
+ ]
+}

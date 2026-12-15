@@ -1,11 +1,13 @@
-// Package synthetic generates a deterministic Binance-style diff-depth
-// feed (binance-depth-v1 envelopes) for one market while no venue feed is
-// admitted. It keeps its own true book, independent of internal/book, and
-// can write it as control data for the replay acceptance.
+// Package synthetic generates a deterministic depth feed for one market
+// while no venue feed is admitted, in the market's archive format: Binance
+// diff-depth envelopes (binance-depth-v1) or the native Bybit, OKX or
+// Bitget pushes (encode.go). It keeps its own true book, independent of the
+// reducers, and can write it as control data for the replay acceptance.
 package synthetic
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	crand "crypto/rand"
 	"encoding/hex"
@@ -20,7 +22,12 @@ import (
 // Config shapes the generated stream. Prices are integer cents around
 // MidCents; quantities are integer thousandths.
 type Config struct {
-	Venue     string `json:"venue"`
+	Venue string `json:"venue"`
+	// Format is the archive format written (default binance-depth-v1);
+	// Symbol is the venue's wire symbol the native formats carry. Both
+	// come from the market, not from the synthetic block.
+	Format    string `json:"-"`
+	Symbol    string `json:"-"`
 	Seed      uint64 `json:"seed"`
 	Rate      int    `json:"rate_per_second"`
 	MidCents  int64  `json:"mid_cents"`
@@ -60,6 +67,7 @@ type Control struct {
 // Feed is one market's generator.
 type Feed struct {
 	cfg     Config
+	enc     encoder
 	r       *rand.Rand
 	now     func() time.Time
 	control *bufio.Writer
@@ -84,7 +92,15 @@ type Feed struct {
 }
 
 // New builds a generator. control may be nil; now defaults to time.Now.
-func New(cfg Config, control io.Writer, now func() time.Time) *Feed {
+// An unknown format is a configuration error.
+func New(cfg Config, control io.Writer, now func() time.Time) (*Feed, error) {
+	enc, err := newEncoder(cfg.Format)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Format != "" && cfg.Format != FormatBinanceDepth && cfg.Symbol == "" {
+		return nil, fmt.Errorf("synthetic: format %s needs the wire symbol", cfg.Format)
+	}
 	if cfg.Rate <= 0 {
 		cfg.Rate = 20
 	}
@@ -108,7 +124,7 @@ func New(cfg Config, control io.Writer, now func() time.Time) *Feed {
 	_, _ = crand.Read(id[:])
 	base := cfg.Venue + "-" + hex.EncodeToString(id[:])
 	f := &Feed{
-		cfg: cfg, r: rand.New(rand.NewPCG(cfg.Seed, 1)), now: now,
+		cfg: cfg, enc: enc, r: rand.New(rand.NewPCG(cfg.Seed, 1)), now: now,
 		base: base, epoch: base,
 		seq: 1000, mid: cfg.MidCents,
 		bids: map[int64]int64{}, asks: map[int64]int64{},
@@ -120,7 +136,7 @@ func New(cfg Config, control io.Writer, now func() time.Time) *Feed {
 		f.bids[f.mid-int64(i)*cfg.TickCents] = f.qty()
 		f.asks[f.mid+int64(i)*cfg.TickCents] = f.qty()
 	}
-	return f
+	return f, nil
 }
 
 // Run emits records at the configured rate until ctx ends.
@@ -198,8 +214,8 @@ func (f *Feed) Step() [][]byte {
 		// the feed runs.
 		f.epoch = fmt.Sprintf("%s-r%d", f.base, f.epochN)
 		return [][]byte{
-			f.line(map[string]any{"kind": "interrupt", "epoch": old, "reason": "disconnect"}),
-			f.line(map[string]any{"kind": "epoch", "reason": f.epoch}),
+			f.line(func(int64) map[string]any { return f.enc.interrupt(old, "disconnect") }),
+			f.line(func(int64) map[string]any { return f.enc.newEpoch(f.epoch) }),
 		}
 	case f.disrupt == "" && !f.nextGap.IsZero() && !now.Before(f.nextGap):
 		// One delta is lost on the wire: the true book changes, the
@@ -209,6 +225,12 @@ func (f *Feed) Step() [][]byte {
 		f.bridged = false
 		f.mutate()
 		f.seq++
+		if !f.enc.lossVisible() {
+			// The venue's sequence cannot show the hole: the recorder
+			// reports the capture loss it saw.
+			loss := f.line(func(int64) map[string]any { return f.enc.interrupt(f.epoch, "gap") })
+			return [][]byte{loss, f.delta()}
+		}
 		return [][]byte{f.delta()}
 	}
 	if f.records%f.cfg.Duplicate == 0 && f.prev != nil && f.disrupt == "" {
@@ -222,17 +244,23 @@ func (f *Feed) Step() [][]byte {
 func (f *Feed) Snapshot() []byte { return f.snapshot() }
 
 func (f *Feed) snapshot() []byte {
-	f.bridged = false
-	return f.line(map[string]any{
-		"kind": "snapshot", "epoch": f.epoch, "lastUpdateId": f.seq,
-		"bids": pairs(f.bids, true), "asks": pairs(f.asks, false),
+	f.bridged = f.enc.readyOnSnapshot()
+	// A duplicate repeats the last message of the current stream; a delta
+	// from before the snapshot would be a stale straggler instead, which
+	// OKX's link rule rightly reads as a gap.
+	f.prev = nil
+	return f.line(func(eventMS int64) map[string]any {
+		return f.enc.snapshot(f.epoch, f.cfg.Symbol, f.seq, pairs(f.bids, true), pairs(f.asks, false), eventMS)
 	})
 }
 
 func (f *Feed) delta() []byte {
 	b, a, deleted := f.mutate()
+	prev := f.seq
 	f.seq++
-	line := f.line(map[string]any{"kind": "delta", "epoch": f.epoch, "U": f.seq, "u": f.seq, "b": b, "a": a})
+	line := f.line(func(eventMS int64) map[string]any {
+		return f.enc.delta(f.epoch, f.cfg.Symbol, prev, f.seq, b, a, eventMS)
+	})
 	f.prev = line
 	if f.disrupt == "" {
 		f.bridged = true
@@ -297,23 +325,32 @@ func (f *Feed) stamp() int64 {
 	return at
 }
 
-func (f *Feed) line(m map[string]any) []byte {
+// line stamps the next receive time, builds the record with the venue
+// time one millisecond before it, and records its pending control line.
+func (f *Feed) line(build func(eventMS int64) map[string]any) []byte {
 	at := f.stamp()
+	m := build(at - 1)
 	m["receivedAtMs"] = at
-	if m["kind"] == "snapshot" || m["kind"] == "delta" {
-		m["E"] = at - 1
-	}
+	return f.record(m, at)
+}
+
+func (f *Feed) record(m map[string]any, at int64) []byte {
 	raw, _ := json.Marshal(m)
 	f.records++
 	f.pending = append(f.pending, Control{Venue: f.cfg.Venue, AtMS: at})
 	return raw
 }
 
-// restamp resends a previous delta with a fresh receive time.
+// restamp resends a previous delta unchanged apart from a fresh receive
+// time. Numbers keep their tokens, so large sequences stay exact.
 func (f *Feed) restamp(prev []byte) []byte {
 	var m map[string]any
-	_ = json.Unmarshal(prev, &m)
-	return f.line(m)
+	dec := json.NewDecoder(bytes.NewReader(prev))
+	dec.UseNumber()
+	_ = dec.Decode(&m)
+	at := f.stamp()
+	m["receivedAtMs"] = at
+	return f.record(m, at)
 }
 
 func (f *Feed) writeControl() error {

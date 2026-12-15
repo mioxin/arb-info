@@ -1,0 +1,5 @@
+{"arg":{"instType":"spot","topic":"books","symbol":"BTCUSDT"},"action":"snapshot","data":[{"a":[["101","2"]],"b":[["100","1"]],"pseq":0,"seq":"1304314508780744705","maxDepth":"50","ts":"1000"}],"ts":1004,"receivedAtMs":1005}
+{"arg":{"instType":"spot","topic":"books","symbol":"BTCUSDT"},"action":"update","data":[{"a":[],"b":[["100","9"]],"pseq":1304314508780744700,"seq":1304314508780744704,"maxDepth":"50","ts":"1001"}],"ts":1005,"receivedAtMs":1006}
+{"arg":{"instType":"spot","topic":"books","symbol":"BTCUSDT"},"action":"update","data":[{"a":[],"b":[["100","0"],["99.5","3"]],"pseq":1304314508780744703,"seq":1304314508780744710,"maxDepth":"50","ts":"1100"}],"ts":1104,"receivedAtMs":1105}
+{"arg":{"instType":"spot","topic":"books","symbol":"BTCUSDT"},"action":"update","data":[{"a":[["101.5","1"]],"b":[],"pseq":"1304314508780744710","seq":"1304314508780744712","maxDepth":"50","ts":"1200"}],"ts":1204,"receivedAtMs":1205}
+{"arg":{"instType":"spot","topic":"books","symbol":"BTCUSDT"},"action":"update","data":[{"a":[["101.5","1"]],"b":[],"pseq":1304314508780744710,"seq":1304314508780744712,"maxDepth":"50","ts":"1200"}],"ts":1209,"receivedAtMs":1210}

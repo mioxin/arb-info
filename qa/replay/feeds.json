@@ -3,21 +3,9 @@
   "catalog_version": 1,
   "max_age_ms": 2000,
   "markets": [
-    {
-      "exchange": "binance",
-      "instrument": "BTC/USDT",
-      "asset_id": "synthetic:BTC",
-      "base_asset_id": "synthetic:BTC",
-      "quote_asset_id": "synthetic:USDT",
-      "synthetic": {"seed": 11, "rate_per_second": 20, "mid_cents": 10000, "levels": 20, "reconnect_every": "14s", "sync_for": "6s", "gap_every": "17s", "duplicate_every": 25}
-    },
-    {
-      "exchange": "bybit",
-      "instrument": "BTC/USDT",
-      "asset_id": "synthetic:BTC",
-      "base_asset_id": "synthetic:BTC",
-      "quote_asset_id": "synthetic:USDT",
-      "synthetic": {"seed": 12, "rate_per_second": 20, "mid_cents": 10030, "tick_cents": 10, "levels": 20, "reconnect_every": "16s", "sync_for": "6s", "gap_every": "19s", "duplicate_every": 25}
-    }
+    {"exchange": "binance", "instrument": "BTC/USDT", "asset_id": "synthetic:BTC", "base_asset_id": "synthetic:BTC", "quote_asset_id": "synthetic:USDT", "synthetic": {"seed": 11, "rate_per_second": 20, "mid_cents": 10000, "levels": 20, "reconnect_every": "14s", "sync_for": "6s", "gap_every": "17s", "duplicate_every": 25}},
+    {"exchange": "bybit", "instrument": "BTC/USDT", "asset_id": "synthetic:BTC", "base_asset_id": "synthetic:BTC", "quote_asset_id": "synthetic:USDT", "format": "bybit-orderbook-v1", "symbol": "BTCUSDT", "synthetic": {"seed": 12, "rate_per_second": 20, "mid_cents": 10030, "tick_cents": 10, "levels": 20, "reconnect_every": "16s", "sync_for": "6s", "gap_every": "19s", "duplicate_every": 25}},
+    {"exchange": "okx", "instrument": "BTC/USDT", "asset_id": "synthetic:BTC", "base_asset_id": "synthetic:BTC", "quote_asset_id": "synthetic:USDT", "format": "okx-books-v1", "symbol": "BTC-USDT", "synthetic": {"seed": 13, "rate_per_second": 20, "mid_cents": 10015, "tick_cents": 10, "levels": 20, "reconnect_every": "15s", "sync_for": "6s", "gap_every": "18s", "duplicate_every": 25}},
+    {"exchange": "bitget", "instrument": "BTC/USDT", "asset_id": "synthetic:BTC", "base_asset_id": "synthetic:BTC", "quote_asset_id": "synthetic:USDT", "format": "bitget-books-v1", "symbol": "BTCUSDT", "synthetic": {"seed": 14, "rate_per_second": 20, "mid_cents": 10045, "tick_cents": 10, "levels": 20, "reconnect_every": "18s", "sync_for": "6s", "gap_every": "21s", "duplicate_every": 25}}
   ]
 }

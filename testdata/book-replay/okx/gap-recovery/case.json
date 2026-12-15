@@ -1,0 +1,105 @@
+{
+ "name": "okx-gap-recovery",
+ "description": "An update whose prevSeqId does not link invalidates the book; later updates are dropped until a fresh snapshot recovers it.",
+ "format": "okx-books-v1",
+ "config": {
+  "mode": "synthetic",
+  "venue": "okx",
+  "symbol": "BTC-USDT",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-okx-1",
+  "max_age_ms": 500
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 2,
+   "nowMs": 1105,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "okx",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-okx-1",
+    "book_version": 2,
+    "source_sequence": {
+     "seqId": "10"
+    },
+    "source_time_ms": 1000,
+    "received_at_ms": 1105,
+    "quality": "invalid",
+    "bids": [],
+    "asks": [],
+    "reason": "gap"
+   }
+  },
+  {
+   "afterEvent": 3,
+   "nowMs": 1205,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "okx",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-okx-1",
+    "book_version": 2,
+    "source_sequence": {
+     "seqId": "10"
+    },
+    "source_time_ms": 1000,
+    "received_at_ms": 1105,
+    "quality": "invalid",
+    "bids": [],
+    "asks": [],
+    "reason": "gap"
+   }
+  },
+  {
+   "afterEvent": 4,
+   "nowMs": 1305,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "okx",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-okx-1",
+    "book_version": 3,
+    "source_sequence": {
+     "seqId": "20"
+    },
+    "source_time_ms": 1300,
+    "received_at_ms": 1305,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "100",
+      "quantity": "3"
+     }
+    ],
+    "asks": [
+     {
+      "price": "101",
+      "quantity": "2"
+     }
+    ]
+   }
+  }
+ ]
+}
