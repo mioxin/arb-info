@@ -25,6 +25,8 @@ func main() {
 			Topology:    topo,
 			Instance:    os.Getenv("ENGINE_INSTANCE"),
 			AbandonOnce: os.Getenv("QA_ABANDON_ONCE"),
+			// QA only: holds one partition's mutations back (qa-coverage).
+			DelayPartition: os.Getenv("QA_DELAY_PARTITION"),
 		}
 		// Without a partitions file one instance owns every asset and the
 		// consumer role.

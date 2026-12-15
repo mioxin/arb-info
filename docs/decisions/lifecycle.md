@@ -19,7 +19,7 @@ arbitrage-engine process                                              api replic
 └──────────────────────────────────────────────────────────┘
 ```
 
-Out of scope: the book transport from `market-data` (stage 8 adds partitions; until then the engine host takes books through an in-process interface, and the command subscribes to `book.state.v1.*` on NATS Core), the notifier consumer (stage 10), `GET /v1/history` (stage 10), the services' Prometheus metrics endpoints (stage 11 operations; stage 7 pushes only market series and archive counters, see `archive.md`). The plan card placed the projection consumer in `api`. It runs in `arbitrage-engine` instead: the plan starts with one engine process, spec §5.2 warns against sharing state through replicas on one queue, and the refresh becomes an in-process call. API replicas only read. Stage 8 revisits this when several engine processes own partitions.
+Out of scope: the book transport from `market-data` (since stage 8 an engine subscribes to `book.state.v1.<partition>` on NATS Core for each partition it serves, see [partitions.md](partitions.md)), the notifier consumer (stage 10), `GET /v1/history` (stage 10), the services' Prometheus metrics endpoints (stage 11 operations; stage 7 pushes only market series and archive counters, see `archive.md`). The plan card placed the projection consumer in `api`. It runs in `arbitrage-engine` instead: the plan starts with one engine process, spec §5.2 warns against sharing state through replicas on one queue, and the refresh becomes an in-process call. API replicas only read. Stage 8 keeps it there: several engine processes own partitions, and exactly one of them holds the consumer role (`__consumers__`, [partitions.md](partitions.md)).
 
 ## Libraries
 
@@ -107,7 +107,7 @@ The pre-push review (critic and architect subagents) found and this change fixed
 
 Known limits, accepted for the demo:
 
-- **One engine process.** Nothing enforces it; a second replica would publish duplicate signals under its own epoch. Run `arbitrage-engine` with one replica until stage 8 adds partition ownership.
+- **Engine processes.** Since stage 8 several processes split the partitions under PostgreSQL ownership, and a second process of the same instance takes its rows over instead of duplicating signals. Assignment is static: a dead instance's partitions wait for its restart or a handover ([partitions.md](partitions.md)).
 - **Redis permissions.** `CheckVolatile` needs `CONFIG GET` (ACL `+config|get`). Managed Redis services that disable `CONFIG` are not supported.
 - **Crash during an outage.** A publish gap that is still open when the process is killed is lost; the gap table then under-reports that interval.
-- **Throughput.** One message in flight per consumer, and the history summary is updated for every mutation. Recovery after a long Redis outage replays the backlog before the refresh. Stage 8 revisits partitioned consumers; stage 11 measures the rates.
+- **Throughput.** One message in flight per consumer, and the history summary is updated for every mutation. Recovery after a long Redis outage replays the backlog before the refresh. Stage 8 keeps one consumer host for all partitions (`make qa-coverage` records its rates); per-partition consumers and measured production rates follow in stage 11.

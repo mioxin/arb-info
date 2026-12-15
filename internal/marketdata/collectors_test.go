@@ -43,19 +43,13 @@ func TestDuplicateMarketsFindsASharedMarket(t *testing.T) {
 // deployments and are checked separately. Runtime detection of duplicate
 // collection writers is deferred to stage 11.
 func TestNoMarketHasTwoCollectors(t *testing.T) {
-	for _, set := range []struct {
-		pattern  string
-		required bool
-	}{
-		{"../../deploy/feeds/*.json", true},
-		{"../../qa/coverage/feeds-*.json", false}, // added with qa-coverage
-	} {
-		paths, err := filepath.Glob(set.pattern)
+	for _, pattern := range []string{"../../deploy/feeds/*.json", "../../qa/coverage/feeds-*.json"} {
+		paths, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if set.required && len(paths) == 0 {
-			t.Fatalf("no feeds files match %s", set.pattern)
+		if len(paths) == 0 {
+			t.Fatalf("no feeds files match %s", pattern)
 		}
 		files := map[string]FeedsFile{}
 		for _, path := range paths {
@@ -64,7 +58,7 @@ func TestNoMarketHasTwoCollectors(t *testing.T) {
 			}
 		}
 		if d := duplicateMarkets(files); len(d) != 0 {
-			t.Errorf("%s: markets collected twice: %v", set.pattern, d)
+			t.Errorf("%s: markets collected twice: %v", pattern, d)
 		}
 	}
 }
