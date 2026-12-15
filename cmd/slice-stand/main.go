@@ -213,7 +213,6 @@ func replay(state *runtimeState, store *projection.Memory, eng *engine.Engine, c
 	time.Sleep(delay)
 	state.setPhase("running")
 	var last int64
-	lastBookVersions := map[string]int64{"binance": -1, "bybit": -1}
 	binanceBook := book.New(cfg.Binance)
 	bybitBook := bybit.New(cfg.Bybit)
 	for _, ev := range events {
@@ -250,9 +249,6 @@ func replay(state *runtimeState, store *projection.Memory, eng *engine.Engine, c
 				continue
 			}
 		}
-		if !changedBookVersion(lastBookVersions, ev.Venue, st.BookVersion) {
-			continue
-		}
 		if mutations, err := eng.Apply(st); err != nil {
 			log.Printf("engine at %d: %v", ev.At, err)
 		} else {
@@ -270,15 +266,6 @@ func replay(state *runtimeState, store *projection.Memory, eng *engine.Engine, c
 	state.setClock(end)
 	applyMutations(state, store, eng.Sweep(end))
 	state.setPhase("done")
-}
-
-func changedBookVersion(last map[string]int64, venue string, version int64) bool {
-	previous, ok := last[venue]
-	if ok && previous == version {
-		return false
-	}
-	last[venue] = version
-	return true
 }
 
 func applyMutations(state *runtimeState, store *projection.Memory, mutations []engine.Mutation) {

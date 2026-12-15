@@ -3,6 +3,7 @@ package marketdata
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"reflect"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/mioxin/arb-info/internal/archive"
 	"github.com/mioxin/arb-info/internal/book"
+	"github.com/mioxin/arb-info/internal/marketdata/formats"
 	"github.com/mioxin/arb-info/internal/marketdata/synthetic"
 	"github.com/mioxin/arb-info/internal/marketmetrics"
 )
@@ -28,8 +30,8 @@ func TestLoopArchivesWhatItPublishes(t *testing.T) {
 	var samples []marketmetrics.Sample
 	l := &Loop{
 		Market: market, Subject: "book.state.v1.x", Feed: feed,
-		Book:   book.New(book.Config{Venue: "binance", Instrument: "BTC/USDT", Epoch: feed.Epoch(), MaxAgeMS: 2000}),
-		Writer: archive.NewWriter(archive.WriterConfig{Store: store, Market: market, SegmentDuration: 300 * time.Millisecond}),
+		Reducer: archive.NewBinanceReducer(book.New(book.Config{Venue: "binance", Instrument: "BTC/USDT", Epoch: feed.Epoch(), MaxAgeMS: 2000})),
+		Writer:  archive.NewWriter(archive.WriterConfig{Store: store, Market: market, SegmentDuration: 300 * time.Millisecond}),
 		Publish: func(_ string, data []byte) error {
 			var st book.State
 			if err := json.Unmarshal(data, &st); err != nil {
@@ -67,7 +69,7 @@ func TestLoopArchivesWhatItPublishes(t *testing.T) {
 			continue
 		}
 		compared++
-		res, err := archive.Replay(context.Background(), store, market, want.ReceivedAtMS, want.ReceivedAtMS)
+		res, err := archive.Replay(context.Background(), store, formats.Registry(), market, want.ReceivedAtMS, want.ReceivedAtMS)
 		if err != nil || !res.Exact || !reflect.DeepEqual(*res.State, want) {
 			t.Fatalf("state %d at %d not reproduced: err=%v res=%+v", i, want.ReceivedAtMS, err, res)
 		}
@@ -76,7 +78,7 @@ func TestLoopArchivesWhatItPublishes(t *testing.T) {
 		t.Fatalf("only %d ready states compared", compared)
 	}
 	for _, s := range samples {
-		res, err := archive.Replay(context.Background(), store, market, s.AtMS, s.AtMS)
+		res, err := archive.Replay(context.Background(), store, formats.Registry(), market, s.AtMS, s.AtMS)
 		if err != nil || !res.Exact {
 			t.Fatalf("sample at %d: %v %+v", s.AtMS, err, res)
 		}
@@ -86,6 +88,44 @@ func TestLoopArchivesWhatItPublishes(t *testing.T) {
 		}
 		if want := marketmetrics.NewSample("binance", "BTC/USDT", s.AtMS, res.Ready, st); want != s {
 			t.Fatalf("sample at %d differs from replay:\n got  %+v\n want %+v", s.AtMS, s, want)
+		}
+	}
+}
+
+// TestQuietBookIsReannouncedUnchanged checks that a book with no new
+// records is republished byte for byte, original timestamps and
+// book_version included, once per period, and that 0 disables it.
+func TestQuietBookIsReannouncedUnchanged(t *testing.T) {
+	snapshot := []byte(`{"kind":"snapshot","epoch":"e1","lastUpdateId":100,"E":1005,"bids":[["90","2"]],"asks":[["100","1"]],"receivedAtMs":1006}`)
+	for _, every := range []time.Duration{time.Second, 0} {
+		market := archive.Market{Exchange: "binance", Instrument: "BTC/USDT"}
+		now := int64(10_000)
+		var sent [][]byte
+		l := &Loop{
+			Market: market, Subject: "book.state.v1.x", NowMS: func() int64 { return now },
+			Reducer:    archive.NewBinanceReducer(book.New(book.Config{Venue: "binance", Instrument: "BTC/USDT", Epoch: "e1", MaxAgeMS: 2000})),
+			Writer:     archive.NewWriter(archive.WriterConfig{Store: archive.NewMemStore(), Market: market, NowMS: func() int64 { return now }}),
+			Reannounce: every,
+			Publish:    func(_ string, data []byte) error { sent = append(sent, data); return nil },
+		}
+		l.Logger = slog.New(slog.DiscardHandler)
+		l.Writer.Start(l.Reducer.Save())
+		l.handle(snapshot)
+		for _, step := range []int64{999, 1, 500, 500} { // re-announces at +1000 and +2000
+			now += step
+			l.reannounce()
+		}
+		want := 3
+		if every == 0 {
+			want = 1
+		}
+		if len(sent) != want || l.Published() != 1 || l.Reannounced() != int64(want-1) {
+			t.Fatalf("every %v: %d sends, %d published, %d re-announced; want %d sends", every, len(sent), l.Published(), l.Reannounced(), want)
+		}
+		for i, data := range sent {
+			if string(data) != string(sent[0]) {
+				t.Fatalf("every %v: send %d differs from the original:\n%s\n%s", every, i, data, sent[0])
+			}
 		}
 	}
 }

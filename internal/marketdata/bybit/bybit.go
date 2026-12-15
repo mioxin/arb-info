@@ -16,6 +16,7 @@ package bybit
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -51,8 +52,6 @@ type Book struct {
 	bookVersion     int64
 	lastEventMS     int64
 	lastReceivedMS  int64
-	lastSnapshot    Frame
-	hasSnapshot     bool
 	snapshotHistory []Frame
 	invalidatedAtMS int64
 	requireEpoch    bool
@@ -132,8 +131,6 @@ func (b *Book) ApplySnapshot(f Frame, receivedAtMS int64) error {
 	b.applySeq(f, receivedAtMS)
 	b.snapshotted = true
 	b.invalidCause = ""
-	b.lastSnapshot = f
-	b.hasSnapshot = true
 	b.snapshotHistory = append(b.snapshotHistory, f)
 	b.bookVersion++
 	return nil
@@ -239,17 +236,20 @@ func (b *Book) NewEpoch(epoch string, receivedAtMS int64) error {
 	b.invalidatedAtMS = 0
 	b.lastReceivedMS = receivedAtMS
 	b.lastU, b.lastSeq, b.lastEventMS = 0, 0, 0
-	b.hasSnapshot = false
 	b.snapshotHistory = nil
 	b.bids, b.asks = map[string]book.Level{}, map[string]book.Level{}
 	b.bookVersion++
 	return nil
 }
 
-// applySeq records the frame's native sequence and clocks.
+// applySeq records the frame's native sequence and clocks. lastSeq never
+// decreases inside an epoch, and a snapshot below it returns before the
+// history comparison, so history frames below it can never match again:
+// dropping them keeps the checkpoint bounded without changing a decision.
 func (b *Book) applySeq(f Frame, receivedAtMS int64) {
 	b.lastU = f.Data.U
 	b.lastSeq = f.Data.Seq
+	b.snapshotHistory = slices.DeleteFunc(b.snapshotHistory, func(prior Frame) bool { return prior.Data.Seq < b.lastSeq })
 	b.lastEventMS = f.CTS
 	b.lastReceivedMS = receivedAtMS
 	if b.invalidatedAtMS > 0 && f.CTS > b.invalidatedAtMS {

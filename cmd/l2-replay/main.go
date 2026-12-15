@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mioxin/arb-info/internal/archive"
+	"github.com/mioxin/arb-info/internal/marketdata/formats"
 )
 
 func main() {
@@ -41,11 +42,11 @@ func run(exchange, instrument, at, segment string) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if segment != "" {
-		saved, err := archive.ReplaySegment(ctx, store, segment)
+		saved, err := archive.ReplaySegment(ctx, store, formats.Registry(), segment)
 		if err != nil {
 			return err
 		}
-		return enc.Encode(saved)
+		return enc.Encode(saved.Value)
 	}
 	if exchange == "" || instrument == "" || at == "" {
 		return fmt.Errorf("-exchange, -instrument and -at are required")
@@ -54,7 +55,7 @@ func run(exchange, instrument, at, segment string) error {
 	if err != nil {
 		return err
 	}
-	res, err := archive.Replay(ctx, store, archive.Market{Exchange: exchange, Instrument: instrument}, atMS, time.Now().UnixMilli())
+	res, err := archive.Replay(ctx, store, formats.Registry(), archive.Market{Exchange: exchange, Instrument: instrument}, atMS, time.Now().UnixMilli())
 	if err != nil {
 		return err
 	}

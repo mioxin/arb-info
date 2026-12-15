@@ -61,7 +61,7 @@ type entry struct {
 
 // Replay rebuilds the market's book as of atMS (all records with
 // receivedAtMs <= atMS applied) from the segment that covers atMS.
-func Replay(ctx context.Context, store Store, m Market, atMS, nowMS int64) (Result, error) {
+func Replay(ctx context.Context, store Store, fs Formats, m Market, atMS, nowMS int64) (Result, error) {
 	res := Result{Market: m, AtMS: atMS}
 	entries, err := listEntries(ctx, store, m)
 	if err != nil {
@@ -84,14 +84,14 @@ func Replay(ctx context.Context, store Store, m Market, atMS, nowMS int64) (Resu
 	// The covering segment is the last one opened at or before T; the
 	// index chain decides between a missing segment and an archive gap.
 	if before < 0 {
-		return notExact(ctx, store, res, entries, atMS, absentReason(atMS, nowMS, ReasonArchiveGap), "no segment opens at or before T")
+		return notExact(ctx, store, fs, res, entries, atMS, absentReason(atMS, nowMS, ReasonArchiveGap), "no segment opens at or before T")
 	}
 	cover := entries[before]
 	if cover.bad {
-		return notExact(ctx, store, res, entries, atMS, ReasonCorruptSegment, "manifest does not parse")
+		return notExact(ctx, store, fs, res, entries, atMS, ReasonCorruptSegment, "manifest does not parse")
 	}
 	if cover.manifest == nil {
-		return notExact(ctx, store, res, entries, atMS, ReasonMissingSegment, "segment object has no manifest")
+		return notExact(ctx, store, fs, res, entries, atMS, ReasonMissingSegment, "segment object has no manifest")
 	}
 	mf := cover.manifest
 	if atMS >= mf.CloseMS {
@@ -101,7 +101,7 @@ func Replay(ctx context.Context, store Store, m Market, atMS, nowMS int64) (Resu
 				reason, detail = ReasonMissingSegment, fmt.Sprintf("indexes %d..%d of run %s are missing", mf.Index+1, next.Index-1, mf.RunID)
 			}
 		}
-		return notExact(ctx, store, res, entries, atMS, absentReason(atMS, nowMS, reason), detail)
+		return notExact(ctx, store, fs, res, entries, atMS, absentReason(atMS, nowMS, reason), detail)
 	}
 	// T lies in a written segment; a record stamped inside it may still
 	// have reached the archive only in a later segment (a late record),
@@ -112,40 +112,40 @@ func Replay(ctx context.Context, store Store, m Market, atMS, nowMS int64) (Resu
 		}
 		for _, iv := range e.manifest.Incomplete {
 			if iv.FromMS <= atMS && atMS < iv.ToMS {
-				return notExact(ctx, store, res, entries, atMS, ReasonArchiveGap,
+				return notExact(ctx, store, fs, res, entries, atMS, ReasonArchiveGap,
 					fmt.Sprintf("interval [%d,%d) reported incomplete by %s", iv.FromMS, iv.ToMS, e.segment))
 			}
 		}
 	}
 	res.Segment = cover.segment
-	return replaySegment(ctx, store, res, entries, *mf, atMS)
+	return replaySegment(ctx, store, fs, res, entries, *mf, atMS)
 }
 
 // ReplaySegment applies a whole segment from its checkpoint and returns the
-// book's saved state after its last record, used to prove that adjacent
+// reducer's saved state after its last record, used to prove that adjacent
 // checkpoints agree.
-func ReplaySegment(ctx context.Context, store Store, segment string) (book.Saved, error) {
-	b, lines, err := loadKey(ctx, store, segment)
+func ReplaySegment(ctx context.Context, store Store, fs Formats, segment string) (Saved, error) {
+	r, lines, err := loadKey(ctx, store, fs, segment)
 	if err != nil {
-		return book.Saved{}, err
+		return Saved{}, err
 	}
 	for _, line := range lines {
-		_ = applyLine(b, line)
+		_ = applyLine(r, line)
 	}
-	return b.Save(), nil
+	return r.Save(), nil
 }
 
 // Checkpoint returns the saved state a segment starts from.
-func Checkpoint(ctx context.Context, store Store, segment string) (book.Saved, error) {
-	b, _, err := loadKey(ctx, store, segment)
+func Checkpoint(ctx context.Context, store Store, fs Formats, segment string) (Saved, error) {
+	r, _, err := loadKey(ctx, store, fs, segment)
 	if err != nil {
-		return book.Saved{}, err
+		return Saved{}, err
 	}
-	return b.Save(), nil
+	return r.Save(), nil
 }
 
 // loadKey reads, verifies and restores a segment named by its key.
-func loadKey(ctx context.Context, store Store, segment string) (*book.Book, [][]byte, error) {
+func loadKey(ctx context.Context, store Store, fs Formats, segment string) (Reducer, [][]byte, error) {
 	e := entry{segment: segment}
 	if err := readManifest(ctx, store, &e); err != nil {
 		return nil, nil, err
@@ -156,7 +156,7 @@ func loadKey(ctx context.Context, store Store, segment string) (*book.Book, [][]
 	case e.manifest == nil:
 		return nil, nil, fmt.Errorf("manifest of %s: %w", segment, ErrNotFound)
 	}
-	return load(ctx, store, *e.manifest)
+	return load(ctx, store, fs, *e.manifest)
 }
 
 // ListManifests returns the market's readable manifests in key order.
@@ -177,62 +177,66 @@ func ListManifests(ctx context.Context, store Store, m Market) ([]Manifest, erro
 	return out, nil
 }
 
-func replaySegment(ctx context.Context, store Store, res Result, entries []entry, mf Manifest, atMS int64) (Result, error) {
-	b, lines, err := load(ctx, store, mf)
+func replaySegment(ctx context.Context, store Store, fs Formats, res Result, entries []entry, mf Manifest, atMS int64) (Result, error) {
+	r, lines, err := load(ctx, store, fs, mf)
 	if err != nil {
 		reason, ok := loadReason(err)
 		if !ok {
 			return res, err
 		}
 		res.Segment = ""
-		return notExact(ctx, store, res, entries, atMS, reason, err.Error())
+		return notExact(ctx, store, fs, res, entries, atMS, reason, err.Error())
 	}
 	for _, line := range lines {
-		var head struct {
-			At *int64 `json:"receivedAtMs"`
-		}
-		if json.Unmarshal(line, &head) == nil && head.At != nil && *head.At > atMS {
+		// The live loop's rule: a line that does not decode moves no
+		// clock and leaves the book unchanged; a decoded one past T ends
+		// the prefix.
+		rec, err := r.Decode(line)
+		if err == nil && rec.AtMS > atMS {
 			break
 		}
-		if applyLine(b, line) != nil {
+		if err == nil {
+			err = r.Apply(rec)
+		}
+		if err != nil {
 			res.Rejected++
 		}
 		res.Applied++
 	}
-	st := b.State()
+	st := r.State()
 	res.Exact = true
 	res.State = &st
-	res.Ready, res.ReadyReason = b.Readiness(atMS)
+	res.Ready, res.ReadyReason = r.Readiness(atMS)
 	return res, nil
 }
 
 // applyLine is the live market loop's rule: a line that does not decode
 // or that the reducer rejects leaves the book unchanged.
-func applyLine(b *book.Book, line []byte) error {
-	var e book.Event
-	if err := json.Unmarshal(line, &e); err != nil {
+func applyLine(r Reducer, line []byte) error {
+	rec, err := r.Decode(line)
+	if err != nil {
 		return err
 	}
-	return b.Apply(e)
+	return r.Apply(rec)
 }
 
-func load(ctx context.Context, store Store, mf Manifest) (*book.Book, [][]byte, error) {
-	if mf.Format != FormatBinanceDepth {
+func load(ctx context.Context, store Store, fs Formats, mf Manifest) (Reducer, [][]byte, error) {
+	if _, ok := fs[mf.Format]; !ok {
 		return nil, nil, fmt.Errorf("%w: %q", errFormat, mf.Format)
 	}
 	blob, err := store.Get(ctx, mf.SegmentKey())
 	if err != nil {
 		return nil, nil, err
 	}
-	saved, lines, err := decodeSegment(mf, blob)
+	head, lines, err := decodeSegment(mf, blob)
 	if err != nil {
 		return nil, nil, err
 	}
-	b, err := book.Restore(saved)
+	r, err := fs.restore(head.Format, head.Checkpoint)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: checkpoint: %v", errCorrupt, err)
+		return nil, nil, err
 	}
-	return b, lines, nil
+	return r, lines, nil
 }
 
 func loadReason(err error) (string, bool) {
@@ -256,7 +260,7 @@ func absentReason(atMS, nowMS int64, otherwise string) string {
 
 // notExact fills a non-exact result and finds where exact replay resumes:
 // the first later segment whose object verifies against its manifest.
-func notExact(ctx context.Context, store Store, res Result, entries []entry, atMS int64, reason, detail string) (Result, error) {
+func notExact(ctx context.Context, store Store, fs Formats, res Result, entries []entry, atMS int64, reason, detail string) (Result, error) {
 	res.Exact, res.Reason, res.Detail = false, reason, detail
 	probed := 0
 	for i := range entries {
@@ -273,7 +277,7 @@ func notExact(ctx context.Context, store Store, res Result, entries []entry, atM
 		if entries[i].manifest == nil {
 			continue
 		}
-		_, _, err := load(ctx, store, *entries[i].manifest)
+		_, _, err := load(ctx, store, fs, *entries[i].manifest)
 		if err == nil {
 			res.ResumeAtMS = entries[i].openMS
 			break

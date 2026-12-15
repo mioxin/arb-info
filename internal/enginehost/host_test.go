@@ -132,3 +132,47 @@ func TestBookBufferOverflowIsCounted(t *testing.T) {
 		t.Fatalf("dropped %d", h.DroppedBooks())
 	}
 }
+
+// TestReannouncedBookIsSkipped checks that an already-applied book state
+// (same venue, epoch and book_version) gives no new revision, while the
+// next version, or the same version under a new epoch, is applied.
+func TestReannouncedBookIsSkipped(t *testing.T) {
+	topo, err := topology.Load("../../deploy/topology/demo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	instances, err := topo.Instances("ep", func() int64 { return 10_000 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &sink{}
+	h, err := New(Config{Instances: instances, Sink: out, Sweep: time.Hour, BookBuffer: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binance, bybit := bookState("binance", 10_000, "98", "100"), bookState("bybit", 10_000, "103", "104")
+	expect := func(step string, total int, revision int64) {
+		t.Helper()
+		muts, _ := out.snapshot()
+		if len(muts) != total {
+			t.Fatalf("%s: %d mutations, want %d", step, len(muts), total)
+		}
+		for _, m := range muts[total-3:] {
+			if up, ok := m.(engine.Upsert); !ok || up.Signal.Revision != revision {
+				t.Fatalf("%s produced %+v, want revision %d upserts", step, m, revision)
+			}
+		}
+	}
+	h.apply(binance)
+	h.apply(bybit)
+	expect("first announce", 3, 1)
+	h.apply(binance)
+	h.apply(bybit)
+	expect("re-announce", 3, 1)
+	h.apply(bookState("binance", 10_001, "98", "100"))
+	expect("new version", 6, 2)
+	reconnected := bookState("binance", 10_001, "98", "100")
+	reconnected.Epoch = "binance-r1"
+	h.apply(reconnected)
+	expect("same version, new epoch", 9, 3)
+}

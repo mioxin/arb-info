@@ -1,6 +1,7 @@
 // Package marketdata runs market-data's feeds: one market loop per feed
-// reduces raw records into a book, publishes book states for the engine,
-// archives every record and samples the book once a second.
+// reduces raw records into a book, publishes book states for the engine
+// (re-announcing the current one periodically), archives every record and
+// samples the book once a second.
 package marketdata
 
 import (
@@ -33,7 +34,9 @@ type Loop struct {
 	Market  archive.Market
 	Subject string
 	Feed    Feed
-	Book    *book.Book
+	// Reducer is the venue's book reducer; its format decides how the
+	// records are decoded and checkpointed.
+	Reducer archive.Reducer
 	Writer  *archive.Writer
 	// Publish sends a book state; it must not block (NATS Core buffers).
 	Publish func(subject string, data []byte) error
@@ -41,15 +44,24 @@ type Loop struct {
 	Offer  func(marketmetrics.Sample)
 	Logger *slog.Logger
 	NowMS  func() int64
+	// Reannounce republishes the last book state unchanged once it is
+	// this old, so a consumer that missed it or starts late converges
+	// (docs/contracts/v1/README.md). Zero disables it.
+	Reannounce time.Duration
 
-	rejected   atomic.Int64
-	published  atomic.Int64
-	nextSample int64
+	rejected      atomic.Int64
+	published     atomic.Int64
+	reannounced   atomic.Int64
+	nextSample    int64
+	lastState     []byte
+	lastPublishMS int64
 }
 
-// Rejected counts records the reducer refused; Published book states.
-func (l *Loop) Rejected() int64  { return l.rejected.Load() }
-func (l *Loop) Published() int64 { return l.published.Load() }
+// Rejected counts records the reducer refused; Published new book states;
+// Reannounced republished unchanged ones.
+func (l *Loop) Rejected() int64    { return l.rejected.Load() }
+func (l *Loop) Published() int64   { return l.published.Load() }
+func (l *Loop) Reannounced() int64 { return l.reannounced.Load() }
 
 // Run drives the loop until ctx ends; the feed stops with it. The open
 // segment is closed on the way out, and the writer's uploader drains it.
@@ -62,7 +74,7 @@ func (l *Loop) Run(ctx context.Context) error {
 	}
 	// The first segment opens before the feed starts, so its first record
 	// cannot predate the segment.
-	l.Writer.Start(l.Book.Save())
+	l.Writer.Start(l.Reducer.Save())
 	l.nextSample = (l.NowMS()/1000 + 1) * 1000
 	in := make(chan []byte, 1024)
 	feedErr := make(chan error, 1)
@@ -76,7 +88,8 @@ func (l *Loop) Run(ctx context.Context) error {
 			l.handle(line)
 		case <-tick.C:
 			l.sampleThrough(l.NowMS() - sampleLag.Milliseconds())
-			l.Writer.Tick(l.Book.Save)
+			l.Writer.Tick(l.Reducer.Save)
+			l.reannounce()
 		case err := <-feedErr:
 			if ctx.Err() != nil {
 				return nil
@@ -101,9 +114,8 @@ func (l *Loop) handle(line []byte) {
 		l.Logger.Warn("record over the line cap dropped", "market", l.Market.String(), "bytes", len(line))
 		return
 	}
-	var e book.Event
-	decodeErr := json.Unmarshal(line, &e)
-	at := e.ReceivedAtMS
+	rec, decodeErr := l.Reducer.Decode(line)
+	at := rec.AtMS
 	if decodeErr != nil {
 		// A line without a usable receive time is archived in place and
 		// moves no clock: replay skips it by the same rule.
@@ -113,47 +125,61 @@ func (l *Loop) handle(line []byte) {
 		// second t covers records stamped at or before t.
 		l.sampleThrough(at - 1)
 		if l.Writer.Due(at, len(line)) {
-			l.Writer.Rotate(at, l.Book.Save())
+			l.Writer.Rotate(at, l.Reducer.Save())
 		}
 	}
-	before := l.Book.Version()
+	before := l.Reducer.Version()
 	err := decodeErr
 	if err == nil {
-		err = l.Book.Apply(e)
+		err = l.Reducer.Apply(rec)
 	}
 	if err != nil {
 		l.rejected.Add(1)
 		l.Logger.Warn("record rejected", "market", l.Market.String(), "error", err)
 	}
-	epoch := e.Epoch
+	epoch := rec.Epoch
 	if epoch == "" {
-		epoch = l.Book.Epoch()
+		epoch = l.Reducer.Epoch()
 	}
-	switch {
-	case decodeErr != nil:
-		l.Writer.Append(line, at, epoch, 0, 0, false)
-	case e.Kind == book.KindDelta:
-		l.Writer.Append(line, at, epoch, e.U, e.UEnd, true)
-	case e.Kind == book.KindSnapshot:
-		l.Writer.Append(line, at, epoch, e.LastUpdateID, e.LastUpdateID, true)
-	default:
-		l.Writer.Append(line, at, epoch, 0, 0, false)
-	}
-	if l.Book.Version() != before {
+	l.Writer.Append(line, at, epoch, rec.FirstSeq, rec.LastSeq, decodeErr == nil && rec.HasSeq)
+	if l.Reducer.Version() != before {
 		l.publish()
 	}
 }
 
 func (l *Loop) publish() {
-	data, err := json.Marshal(l.Book.State())
-	if err == nil {
-		err = l.Publish(l.Subject, data)
-	}
+	data, err := json.Marshal(l.Reducer.State())
 	if err != nil {
-		l.Logger.Warn("book state not published", "market", l.Market.String(), "error", err)
+		// Never re-announce a state older than the book.
+		l.lastState = nil
+		l.Logger.Warn("book state not encoded", "market", l.Market.String(), "error", err)
 		return
 	}
-	l.published.Add(1)
+	l.lastState = data
+	if l.send(data) {
+		l.published.Add(1)
+	}
+}
+
+// reannounce republishes the last state byte for byte, original timestamps
+// and book_version included: consumers that already applied it skip it.
+// It runs on the sample tick, so the period is rounded up to sampleLag.
+func (l *Loop) reannounce() {
+	if l.Reannounce <= 0 || l.lastState == nil || l.NowMS()-l.lastPublishMS < l.Reannounce.Milliseconds() {
+		return
+	}
+	if l.send(l.lastState) {
+		l.reannounced.Add(1)
+	}
+}
+
+func (l *Loop) send(data []byte) bool {
+	l.lastPublishMS = l.NowMS()
+	if err := l.Publish(l.Subject, data); err != nil {
+		l.Logger.Warn("book state not published", "market", l.Market.String(), "error", err)
+		return false
+	}
+	return true
 }
 
 // sampleThrough emits the sample of every whole second up to limitMS.
@@ -164,10 +190,10 @@ func (l *Loop) sampleThrough(limitMS int64) {
 		if l.Offer == nil {
 			continue
 		}
-		ready, _ := l.Book.Readiness(t)
+		ready, _ := l.Reducer.Readiness(t)
 		var st book.State
 		if ready {
-			st = l.Book.State()
+			st = l.Reducer.State()
 		}
 		l.Offer(marketmetrics.NewSample(l.Market.Exchange, l.Market.Instrument, t, ready, st))
 	}

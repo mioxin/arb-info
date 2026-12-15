@@ -21,12 +21,10 @@ import (
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
-
-	"github.com/mioxin/arb-info/internal/book"
 )
 
-// FormatBinanceDepth is the only record format so far: Binance-style
-// diff-depth envelopes reduced by internal/book.
+// FormatBinanceDepth is the Binance-style diff-depth format reduced by
+// internal/book (see BinanceDepth); other venues register their own.
 const FormatBinanceDepth = "binance-depth-v1"
 
 const (
@@ -109,9 +107,16 @@ type Manifest struct {
 }
 
 // header is the first line of every segment.
+// The checkpoint is the reducer's saved state in the segment's format.
 type header struct {
-	Format     string     `json:"format"`
-	Checkpoint book.Saved `json:"checkpoint"`
+	Format     string `json:"format"`
+	Checkpoint any    `json:"checkpoint"`
+}
+
+// rawHeader is header as read back, before the format is resolved.
+type rawHeader struct {
+	Format     string          `json:"format"`
+	Checkpoint json.RawMessage `json:"checkpoint"`
 }
 
 // segmentKey orders keys of one market by open time, then run and index.
@@ -167,8 +172,8 @@ var errOversize = errors.New("archive: segment exceeds the replay size limits")
 
 // encodeSegment compresses the header line and the raw record lines. It
 // refuses a segment outside the limits decodeSegment and S3Store.Get accept.
-func encodeSegment(saved book.Saved, raw []byte) ([]byte, string, error) {
-	head, err := json.Marshal(header{Format: FormatBinanceDepth, Checkpoint: saved})
+func encodeSegment(saved Saved, raw []byte) ([]byte, string, error) {
+	head, err := json.Marshal(header{Format: saved.Format, Checkpoint: saved.Value})
 	if err != nil {
 		return nil, "", err
 	}
@@ -193,39 +198,40 @@ var (
 )
 
 // decodeSegment verifies the object against its manifest before touching
-// its content, then returns the checkpoint and the raw record lines.
-func decodeSegment(mf Manifest, blob []byte) (book.Saved, [][]byte, error) {
+// its content, then returns the header and the raw record lines. The header
+// format must match the manifest; resolving it is the caller's.
+func decodeSegment(mf Manifest, blob []byte) (rawHeader, [][]byte, error) {
 	sum := sha256.Sum256(blob)
 	if int64(len(blob)) != mf.Bytes || hex.EncodeToString(sum[:]) != mf.SHA256 {
-		return book.Saved{}, nil, fmt.Errorf("%w: size or SHA-256 mismatch", errCorrupt)
+		return rawHeader{}, nil, fmt.Errorf("%w: size or SHA-256 mismatch", errCorrupt)
 	}
 	plain, err := zstdDecoder().DecodeAll(blob, nil)
 	if err != nil {
-		return book.Saved{}, nil, fmt.Errorf("%w: %v", errCorrupt, err)
+		return rawHeader{}, nil, fmt.Errorf("%w: %v", errCorrupt, err)
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(plain))
 	scanner.Buffer(make([]byte, 0, 64<<10), maxSegmentBytes)
 	if !scanner.Scan() {
-		return book.Saved{}, nil, fmt.Errorf("%w: missing header", errCorrupt)
+		return rawHeader{}, nil, fmt.Errorf("%w: missing header", errCorrupt)
 	}
-	var h header
+	var h rawHeader
 	if err := json.Unmarshal(scanner.Bytes(), &h); err != nil {
-		return book.Saved{}, nil, fmt.Errorf("%w: header: %v", errCorrupt, err)
+		return rawHeader{}, nil, fmt.Errorf("%w: header: %v", errCorrupt, err)
 	}
-	if h.Format != FormatBinanceDepth {
-		return book.Saved{}, nil, fmt.Errorf("%w: %q", errFormat, h.Format)
+	if h.Format != mf.Format {
+		return rawHeader{}, nil, fmt.Errorf("%w: header format %q, manifest says %q", errCorrupt, h.Format, mf.Format)
 	}
 	var lines [][]byte
 	for scanner.Scan() {
 		lines = append(lines, bytes.Clone(scanner.Bytes()))
 	}
 	if err := scanner.Err(); err != nil {
-		return book.Saved{}, nil, fmt.Errorf("%w: %v", errCorrupt, err)
+		return rawHeader{}, nil, fmt.Errorf("%w: %v", errCorrupt, err)
 	}
 	if len(lines) != mf.Records {
-		return book.Saved{}, nil, fmt.Errorf("%w: %d records, manifest says %d", errCorrupt, len(lines), mf.Records)
+		return rawHeader{}, nil, fmt.Errorf("%w: %d records, manifest says %d", errCorrupt, len(lines), mf.Records)
 	}
-	return h.Checkpoint, lines, nil
+	return h, lines, nil
 }
 
 // mergeIncomplete inserts an interval in time order and merges it with

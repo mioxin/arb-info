@@ -185,6 +185,12 @@ func (e *Engine) Apply(st book.State) ([]Mutation, error) {
 		return nil, fmt.Errorf("engine: venue %q book trades %s/%s, catalog says %s/%s",
 			st.Venue, st.BaseAssetID, st.QuoteAssetID, mkt.BaseAssetID, mkt.QuoteAssetID)
 	}
+	// A re-announced state (same epoch and book_version) carries nothing
+	// new: market-data republishes quiet books unchanged, and evaluating
+	// it again would only bump every active signal's revision.
+	if last, ok := e.books[st.Venue]; ok && last.Epoch == st.Epoch && last.BookVersion == st.BookVersion {
+		return nil, nil
+	}
 	e.books[st.Venue] = st
 	return e.evaluate(e.cfg.Clock())
 }

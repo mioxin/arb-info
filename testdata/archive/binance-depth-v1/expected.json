@@ -1,0 +1,65 @@
+{
+  "at_ms": 1011,
+  "mid_at_ms": 1006,
+  "mid_state": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "e1",
+    "book_version": 4,
+    "source_sequence": {
+      "u": "103"
+    },
+    "source_time_ms": 1005,
+    "received_at_ms": 1006,
+    "quality": "ready",
+    "bids": [
+      {
+        "price": "99.5",
+        "quantity": "1"
+      },
+      {
+        "price": "98.5",
+        "quantity": "1"
+      }
+    ],
+    "asks": [
+      {
+        "price": "100",
+        "quantity": "1"
+      },
+      {
+        "price": "100.5",
+        "quantity": "2"
+      },
+      {
+        "price": "101",
+        "quantity": "3"
+      }
+    ]
+  },
+  "state": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "binance",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "e1",
+    "book_version": 5,
+    "source_sequence": {
+      "u": "103"
+    },
+    "source_time_ms": 1005,
+    "received_at_ms": 1006,
+    "quality": "invalid",
+    "bids": [],
+    "asks": [],
+    "reason": "reconnect"
+  }
+}
