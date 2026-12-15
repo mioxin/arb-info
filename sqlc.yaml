@@ -16,3 +16,11 @@ sql:
         package: accessdb
         out: internal/access/accessdb
         sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: db/partitions
+    gen:
+      go:
+        package: partitiondb
+        out: internal/partition/partitiondb
+        sql_package: pgx/v5

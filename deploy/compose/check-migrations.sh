@@ -52,6 +52,18 @@ dc run --rm --no-deps migrate
 expected_versions=$(for f in migrations/[0-9]*.sql; do basename "$f" | sed 's/_.*//; s/^0*//'; done | paste -sd, -)
 test "$(query "SELECT string_agg(version_id::text, ',' ORDER BY version_id)
     FROM public.goose_db_version WHERE version_id > 0 AND is_applied")" = "$expected_versions"
+# The newest migration must roll back and re-apply cleanly, also over
+# existing application rows.
+query "INSERT INTO arb.signal_episodes (episode_id, partition, last_revision, expires_at_ms)
+    VALUES ('migration-probe', 'probe', 1, 1)" >/dev/null
+dc run --rm --no-deps migrate down
+dc run --rm --no-deps migrate up
+test "$(query "SELECT count(*) FROM arb.signal_episodes WHERE episode_id = 'migration-probe'")" = 1
+query "DELETE FROM arb.signal_episodes WHERE episode_id = 'migration-probe'" >/dev/null
+test "$(query "SELECT string_agg(version_id::text, ',' ORDER BY version_id)
+    FROM (SELECT DISTINCT ON (version_id) version_id, is_applied FROM public.goose_db_version
+          WHERE version_id > 0 ORDER BY version_id, id DESC) v WHERE is_applied")" = "$expected_versions"
+printf '%s\n' 'Newest migration rolled back and re-applied'
 login arb_migrate <<'SQL'
 CREATE TABLE arb.persistence_probe (id serial PRIMARY KEY, marker text NOT NULL);
 SQL
