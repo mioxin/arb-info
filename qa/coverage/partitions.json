@@ -1,0 +1,16 @@
+{
+  "consumers": "engine-a",
+  "assets": {
+    "synthetic:BTC": "engine-a",
+    "synthetic:ETH": "engine-a",
+    "synthetic:SOL": "engine-a",
+    "synthetic:XRP": "engine-a",
+    "synthetic:ADA": "engine-a",
+    "synthetic:GHOST": "engine-a",
+    "synthetic:DOGE": "engine-b",
+    "synthetic:DOT": "engine-b",
+    "synthetic:LTC": "engine-b",
+    "synthetic:LINK": "engine-b",
+    "synthetic:AVAX": "engine-b"
+  }
+}

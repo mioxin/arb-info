@@ -75,7 +75,16 @@ type EngineOptions struct {
 	// right after committing its first message: the crash-before-ack hook
 	// of the lifecycle acceptance. Never set in production.
 	AbandonOnce string
-	Logger      *slog.Logger
+	// DelayPartition, "<partition>:<duration>", holds that partition's
+	// mutations back before publishing them: the reordering hook of the
+	// coverage acceptance (enginehost.DelayPartition). Never set in
+	// production.
+	DelayPartition string
+	Logger         *slog.Logger
+
+	// delayed and delay are DelayPartition, parsed by defaults.
+	delayed string
+	delay   time.Duration
 }
 
 func (o *EngineOptions) defaults() error {
@@ -105,7 +114,27 @@ func (o *EngineOptions) defaults() error {
 	if o.AbandonOnce != "" {
 		o.Logger.Warn("QA hook active: the consumer will stop once without acknowledging", "consumer", o.AbandonOnce)
 	}
+	if o.DelayPartition != "" {
+		var err error
+		if o.delayed, o.delay, err = enginehost.ParseDelay(o.DelayPartition); err != nil {
+			return fmt.Errorf("lifecycle: %w", err)
+		}
+		if !o.inTopology(o.delayed) {
+			return fmt.Errorf("lifecycle: delay partition %q is not in the topology", o.delayed)
+		}
+		o.Logger.Warn("QA hook active: the partition's mutations are published late", "partition", o.delayed, "delay", o.delay)
+	}
 	return nil
+}
+
+// inTopology reports whether a partition token belongs to a topology asset.
+func (o *EngineOptions) inTopology(p string) bool {
+	for _, a := range o.Topology.Assets {
+		if q, err := signals.Partition(a.AssetID); err == nil && q == p {
+			return true
+		}
+	}
+	return false
 }
 
 func setDefault(d *time.Duration, v time.Duration) {
@@ -224,8 +253,14 @@ func NewEngine(ctx context.Context, opts EngineOptions) (_ *Engine, err error) {
 	}); err != nil {
 		return nil, err
 	}
+	var sink enginehost.Sink = e.publisher
+	if opts.delayed != "" {
+		if sink, err = enginehost.DelayPartition(sink, opts.delayed, opts.delay, log); err != nil {
+			return nil, err
+		}
+	}
 	if e.host, err = enginehost.New(enginehost.Config{
-		Sink: e.publisher, Sweep: opts.Sweep, BookBuffer: 1024, Logger: log,
+		Sink: sink, Sweep: opts.Sweep, BookBuffer: 1024, Logger: log,
 	}); err != nil {
 		return nil, err
 	}

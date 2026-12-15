@@ -1,0 +1,581 @@
+{
+  "mode": "synthetic",
+  "model_version": "prefunded-1",
+  "catalog_version": 1,
+  "max_age_ms": 8000,
+  "max_leg_difference_ms": 1500,
+  "assets": [
+    {
+      "asset_id": "synthetic:BTC",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "BTC/USDT",
+          "base_asset_id": "synthetic:BTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "BTC/USDT",
+          "base_asset_id": "synthetic:BTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "BTC/USDT",
+          "base_asset_id": "synthetic:BTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "BTC/USDT",
+          "base_asset_id": "synthetic:BTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:ETH",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "ETH/USDT",
+          "base_asset_id": "synthetic:ETH",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "ETH/USDT",
+          "base_asset_id": "synthetic:ETH",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "ETH/USDT",
+          "base_asset_id": "synthetic:ETH",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "ETH/USDT",
+          "base_asset_id": "synthetic:ETH",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:SOL",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "SOL/USDT",
+          "base_asset_id": "synthetic:SOL",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "SOL/USDT",
+          "base_asset_id": "synthetic:SOL",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "SOL/USDT",
+          "base_asset_id": "synthetic:SOL",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "SOL/USDT",
+          "base_asset_id": "synthetic:SOL",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:XRP",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "XRP/USDT",
+          "base_asset_id": "synthetic:XRP",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "XRP/USDT",
+          "base_asset_id": "synthetic:XRP",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "XRP/USDT",
+          "base_asset_id": "synthetic:XRP",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "XRP/USDT",
+          "base_asset_id": "synthetic:XRP",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:ADA",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "ADA/USDT",
+          "base_asset_id": "synthetic:ADA",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "ADA/USDT",
+          "base_asset_id": "synthetic:ADA",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "ADA/USDT",
+          "base_asset_id": "synthetic:ADA",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "ADA/USDT",
+          "base_asset_id": "synthetic:ADA",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:DOGE",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "DOGE/USDT",
+          "base_asset_id": "synthetic:DOGE",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "DOGE/USDT",
+          "base_asset_id": "synthetic:DOGE",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "DOGE/USDT",
+          "base_asset_id": "synthetic:DOGE",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "DOGE/USDT",
+          "base_asset_id": "synthetic:DOGE",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:DOT",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "DOT/USDT",
+          "base_asset_id": "synthetic:DOT",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "DOT/USDT",
+          "base_asset_id": "synthetic:DOT",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "DOT/USDT",
+          "base_asset_id": "synthetic:DOT",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "DOT/USDT",
+          "base_asset_id": "synthetic:DOT",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:LTC",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "LTC/USDT",
+          "base_asset_id": "synthetic:LTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "LTC/USDT",
+          "base_asset_id": "synthetic:LTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "LTC/USDT",
+          "base_asset_id": "synthetic:LTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "LTC/USDT",
+          "base_asset_id": "synthetic:LTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:LINK",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "LINK/USDT",
+          "base_asset_id": "synthetic:LINK",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "LINK/USDT",
+          "base_asset_id": "synthetic:LINK",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "LINK/USDT",
+          "base_asset_id": "synthetic:LINK",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "LINK/USDT",
+          "base_asset_id": "synthetic:LINK",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:AVAX",
+      "venues": [
+        "binance",
+        "bybit",
+        "okx",
+        "bitget"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "AVAX/USDT",
+          "base_asset_id": "synthetic:AVAX",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "AVAX/USDT",
+          "base_asset_id": "synthetic:AVAX",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "AVAX/USDT",
+          "base_asset_id": "synthetic:AVAX",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bitget": {
+          "instrument": "AVAX/USDT",
+          "base_asset_id": "synthetic:AVAX",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    },
+    {
+      "asset_id": "synthetic:GHOST",
+      "venues": [
+        "binance",
+        "okx"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "GHOST/USDT",
+          "base_asset_id": "synthetic:GHOST",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "GHOST/USDT",
+          "base_asset_id": "synthetic:GHOST",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "20"
+    }
+  ],
+  "presets": [
+    {
+      "preset_version": "coverage-preset-1",
+      "sizes": [
+        "100"
+      ],
+      "fees": {
+        "binance": {
+          "buy": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        },
+        "bybit": {
+          "buy": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        },
+        "okx": {
+          "buy": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        },
+        "bitget": {
+          "buy": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.001",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        }
+      },
+      "execution_buffer_quote": "0",
+      "rebalancing_quote": "0"
+    }
+  ],
+  "default_view": {
+    "preset_version": "coverage-preset-1",
+    "requested_quote": "100"
+  }
+}

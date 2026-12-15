@@ -39,3 +39,7 @@ qa-replay:
 .PHONY: qa-access
 qa-access:
 	bash qa/access/run.sh
+
+.PHONY: qa-coverage
+qa-coverage:
+	bash qa/coverage/run.sh

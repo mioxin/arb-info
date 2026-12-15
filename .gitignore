@@ -12,4 +12,5 @@
 /build/qa-lifecycle/
 /build/qa-replay/
 /build/qa-access/
+/build/qa-coverage/
 /.omo/
