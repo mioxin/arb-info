@@ -1,0 +1,4 @@
+{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","1","0","1"]],"bids":[["100","1","0","1"]],"ts":"1000","checksum":0,"prevSeqId":-1,"seqId":10}],"receivedAtMs":1005}
+{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[["100","2","0","1"]],"ts":"1100","checksum":0,"prevSeqId":12,"seqId":14}],"receivedAtMs":1105}
+{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"update","data":[{"asks":[],"bids":[["100","5","0","1"]],"ts":"1200","checksum":0,"prevSeqId":14,"seqId":16}],"receivedAtMs":1205}
+{"arg":{"channel":"books","instId":"BTC-USDT"},"action":"snapshot","data":[{"asks":[["101","2","0","1"]],"bids":[["100","3","0","1"]],"ts":"1300","checksum":0,"prevSeqId":-1,"seqId":20}],"receivedAtMs":1305}

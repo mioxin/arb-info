@@ -1,0 +1,109 @@
+{
+ "name": "okx-clean",
+ "description": "Snapshot then linked updates with a deletion; a repeated update and a keep-alive are ignored and cannot renew freshness.",
+ "format": "okx-books-v1",
+ "config": {
+  "mode": "synthetic",
+  "venue": "okx",
+  "symbol": "BTC-USDT",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-okx-1",
+  "max_age_ms": 500
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 2,
+   "nowMs": 1105,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "okx",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-okx-1",
+    "book_version": 2,
+    "source_sequence": {
+     "seqId": "15"
+    },
+    "source_time_ms": 1100,
+    "received_at_ms": 1105,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "100",
+      "quantity": "1.5"
+     },
+     {
+      "price": "99",
+      "quantity": "3"
+     }
+    ],
+    "asks": [
+     {
+      "price": "100.5",
+      "quantity": "1"
+     },
+     {
+      "price": "101",
+      "quantity": "1"
+     }
+    ]
+   }
+  },
+  {
+   "afterEvent": 4,
+   "nowMs": 1600,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "okx",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-okx-1",
+    "book_version": 2,
+    "source_sequence": {
+     "seqId": "15"
+    },
+    "source_time_ms": 1100,
+    "received_at_ms": 1105,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "100",
+      "quantity": "1.5"
+     },
+     {
+      "price": "99",
+      "quantity": "3"
+     }
+    ],
+    "asks": [
+     {
+      "price": "100.5",
+      "quantity": "1"
+     },
+     {
+      "price": "101",
+      "quantity": "1"
+     }
+    ]
+   }
+  },
+  {
+   "afterEvent": 4,
+   "nowMs": 1601,
+   "expectReady": false,
+   "expectReason": "stale_book"
+  }
+ ]
+}

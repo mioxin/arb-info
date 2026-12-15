@@ -172,7 +172,7 @@ func verify(b *Book, name string, cp Checkpoint) Observation {
 		obs.Passed = true
 		return obs
 	}
-	diff, ok := stateDiff(b.State(), cp.ExpectState)
+	diff, ok := StateDiff(b.State(), cp.ExpectState)
 	if !ok {
 		obs.Diff = diff
 		return obs
@@ -181,11 +181,11 @@ func verify(b *Book, name string, cp Checkpoint) Observation {
 	return obs
 }
 
-// stateDiff compares the complete serialized engine payload against the raw
+// StateDiff compares the complete serialized engine payload against the raw
 // expected JSON so identity fields, null versus empty arrays and absent
 // versus present members all count, without re-marshaling the expectation
 // through the producer's own type.
-func stateDiff(got State, wantRaw json.RawMessage) (string, bool) {
+func StateDiff(got State, wantRaw json.RawMessage) (string, bool) {
 	gotJSON, err := json.Marshal(got)
 	if err != nil {
 		return fmt.Sprintf("marshal got: %v", err), false

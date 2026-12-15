@@ -1,0 +1,5 @@
+{"arg":{"instType":"spot","topic":"books","symbol":"BTCUSDT"},"action":"snapshot","data":[{"a":[["101","1"]],"b":[["100","1"]],"pseq":0,"seq":100,"maxDepth":"50","ts":"1000"}],"ts":1004,"receivedAtMs":1005}
+{"kind":"interrupt","reason":"queue_overflow","receivedAtMs":1100}
+{"kind":"epoch","epoch":"book-bitget-2","receivedAtMs":1200}
+{"arg":{"instType":"spot","topic":"books","symbol":"BTCUSDT"},"action":"update","data":[{"a":[],"b":[["100","7"]],"pseq":100,"seq":102,"maxDepth":"50","ts":"1150"}],"ts":1209,"receivedAtMs":1210,"epoch":"book-bitget-1"}
+{"arg":{"instType":"spot","topic":"books","symbol":"BTCUSDT"},"action":"snapshot","data":[{"a":[["101","3"]],"b":[["100","2"]],"pseq":0,"seq":900,"maxDepth":"50","ts":"1300"}],"ts":1304,"receivedAtMs":1305,"epoch":"book-bitget-2"}

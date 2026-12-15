@@ -1,0 +1,91 @@
+{
+ "name": "bitget-clean-bridge",
+ "description": "A delta already contained in the snapshot is dropped, the first delta with pseq <= snapshot.seq <= seq bridges, later deltas link; sequence numbers above 2^53 stay exact as numbers and strings; a repeated delta is ignored.",
+ "format": "bitget-books-v1",
+ "config": {
+  "mode": "synthetic",
+  "venue": "bitget",
+  "symbol": "BTCUSDT",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "book-bitget-1",
+  "max_age_ms": 500
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 3,
+   "nowMs": 1105,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bitget",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-bitget-1",
+    "book_version": 2,
+    "source_sequence": {
+     "seq": "1304314508780744710"
+    },
+    "source_time_ms": 1100,
+    "received_at_ms": 1105,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "99.5",
+      "quantity": "3"
+     }
+    ],
+    "asks": [
+     {
+      "price": "101",
+      "quantity": "2"
+     }
+    ]
+   }
+  },
+  {
+   "afterEvent": 5,
+   "nowMs": 1210,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bitget",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "book-bitget-1",
+    "book_version": 3,
+    "source_sequence": {
+     "seq": "1304314508780744712"
+    },
+    "source_time_ms": 1200,
+    "received_at_ms": 1205,
+    "quality": "ready",
+    "bids": [
+     {
+      "price": "99.5",
+      "quantity": "3"
+     }
+    ],
+    "asks": [
+     {
+      "price": "101",
+      "quantity": "2"
+     },
+     {
+      "price": "101.5",
+      "quantity": "1"
+     }
+    ]
+   }
+  }
+ ]
+}
