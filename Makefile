@@ -31,3 +31,7 @@ sqlc:
 .PHONY: qa-lifecycle
 qa-lifecycle:
 	bash qa/lifecycle/run.sh
+
+.PHONY: qa-replay
+qa-replay:
+	bash qa/replay/run.sh

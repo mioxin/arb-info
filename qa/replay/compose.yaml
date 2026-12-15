@@ -1,0 +1,77 @@
+# Disposable stack for make qa-replay. Host ports are chosen by run.sh and
+# fixed, so the restarted object store keeps its address. Data lives on
+# tmpfs except the object store, which must keep the archive across the
+# outage scenario and is removed with the project volume.
+name: arb-qa-replay
+
+services:
+  postgres:
+    image: postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: arb
+      POSTGRES_DB: arb
+      POSTGRES_PASSWORD: ${QA_PG_ADMIN_PASSWORD:?}
+      POSTGRES_MIGRATE_PASSWORD: ${QA_PG_MIGRATE_PASSWORD:?}
+      POSTGRES_APP_PASSWORD: ${QA_PG_APP_PASSWORD:?}
+    tmpfs: [/var/lib/postgresql/data]
+    ports: ["127.0.0.1:${QA_PG_PORT:?}:5432"]
+    volumes:
+      - ../../migrations/bootstrap/roles.sql:/docker-entrypoint-initdb.d/01-arb-roles.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "arb", "-d", "arb"]
+      interval: 1s
+      retries: 60
+
+  migrate:
+    image: ghcr.io/pressly/goose:v3.30.1
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      GOOSE_DRIVER: postgres
+      GOOSE_DBSTRING: postgres://arb_migrate:${QA_PG_MIGRATE_PASSWORD:?}@postgres:5432/arb?sslmode=disable
+    volumes:
+      - ../../migrations:/migrations:ro
+    command: ["up"]
+
+  redis:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory-policy", "noeviction"]
+    tmpfs: [/data]
+    ports: ["127.0.0.1:${QA_REDIS_PORT:?}:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      retries: 60
+
+  nats:
+    image: nats:2.15.3@sha256:6d7d130826bfe0aab94096ad635de3475b963b128e0a5788ba84fe9f76c51961
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    tmpfs: [/data]
+    ports: ["127.0.0.1:${QA_NATS_PORT:?}:4222"]
+
+  s3:
+    image: chrislusf/seaweedfs:4.55
+    command: ["mini", "-dir=/data"]
+    environment:
+      S3_BUCKET: arb-archive
+      AWS_ACCESS_KEY_ID: ${QA_S3_KEY:?}
+      AWS_SECRET_ACCESS_KEY: ${QA_S3_SECRET:?}
+    volumes: [archive-data:/data]
+    ports: ["127.0.0.1:${QA_S3_PORT:?}:8333"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user \"$$AWS_ACCESS_KEY_ID:$$AWS_SECRET_ACCESS_KEY\" -o /dev/null http://127.0.0.1:8333/arb-archive"]
+      interval: 1s
+      retries: 120
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.157.0
+    command: ["-storageDataPath=/victoria-metrics-data", "-retentionPeriod=30d"]
+    tmpfs: [/victoria-metrics-data]
+    ports: ["127.0.0.1:${QA_VM_PORT:?}:8428"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8428/health"]
+      interval: 1s
+      retries: 60
+
+volumes:
+  archive-data:

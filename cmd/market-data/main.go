@@ -1,7 +1,10 @@
 package main
 
-import "github.com/mioxin/arb-info/internal/service"
+import (
+	"github.com/mioxin/arb-info/internal/marketdata"
+	"github.com/mioxin/arb-info/internal/service"
+)
 
 func main() {
-	service.Main("market-data")
+	service.MainApp("market-data", marketdata.Build)
 }

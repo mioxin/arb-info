@@ -10,3 +10,5 @@
 /build/qa-pricing/
 /build/qa-slice/
 /build/qa-lifecycle/
+/build/qa-replay/
+/.omo/
