@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,9 +19,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/mioxin/arb-info/internal/access"
 )
 
 type env struct {
@@ -71,6 +75,8 @@ type harness struct {
 	feed   *feeder
 	engine *process
 	api    *process
+	// key is the platform key the scenarios read the API with.
+	key    string
 	report []result
 }
 
@@ -109,7 +115,29 @@ func newHarness(ctx context.Context, e env) (*harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &harness{env: e, nc: nc, js: js, pool: pool, feed: newFeeder(nc)}, nil
+	key, err := seedReader(ctx, pool)
+	if err != nil {
+		return nil, fmt.Errorf("seed API reader: %w", err)
+	}
+	return &harness{env: e, nc: nc, js: js, pool: pool, key: key, feed: newFeeder(nc)}, nil
+}
+
+// seedReader creates a member with the api grant and a read key through
+// the access service, as an invitation and a web session would.
+func seedReader(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+	svc := access.NewService(pool, access.Config{})
+	inv, err := svc.CreateInvitation(ctx, pgtype.UUID{}, access.RoleMember, []string{access.GrantAPI}, time.Hour)
+	if err != nil {
+		return "", err
+	}
+	password := rand.Text()
+	user, err := svc.Register(ctx, inv.Token, "lifecycle-verify", password)
+	if err != nil {
+		return "", err
+	}
+	key, err := svc.CreateKey(ctx, access.Principal{UserID: user, Kind: access.KindSession, Grants: []string{access.GrantAPI}},
+		"lifecycle-verify", []string{access.ScopeRead})
+	return key.Secret, err
 }
 
 func (h *harness) close() {

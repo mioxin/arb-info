@@ -8,3 +8,11 @@ sql:
         package: historydb
         out: internal/history/historydb
         sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: db/access
+    gen:
+      go:
+        package: accessdb
+        out: internal/access/accessdb
+        sql_package: pgx/v5

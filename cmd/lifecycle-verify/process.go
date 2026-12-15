@@ -62,7 +62,7 @@ func (h *harness) startEngine(ctx context.Context, extra []string) (*process, er
 }
 
 func (h *harness) startAPI(ctx context.Context) (*process, error) {
-	return h.spawn(ctx, "api", h.env.apiBin, nil)
+	return h.spawn(ctx, "api", h.env.apiBin, []string{"POSTGRES_DSN=" + h.env.postgresDSN})
 }
 
 func (p *process) waitReady(ctx context.Context, timeout time.Duration) error {

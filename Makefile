@@ -35,3 +35,7 @@ qa-lifecycle:
 .PHONY: qa-replay
 qa-replay:
 	bash qa/replay/run.sh
+
+.PHONY: qa-access
+qa-access:
+	bash qa/access/run.sh

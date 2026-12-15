@@ -244,3 +244,36 @@ func TestNotReadyMirrorRefusesRequests(t *testing.T) {
 		t.Fatalf("status %d want 503", code)
 	}
 }
+
+type closing struct{}
+
+func (closing) Error() string                 { return "revoked" }
+func (closing) WebSocketClose() (int, string) { return 4401, "access revoked" }
+
+// A stream whose request context is cancelled with a closing cause ends
+// with that cause's close frame: this is how access revocation reaches an
+// open stream.
+func TestCancelledStreamClosesWithCause(t *testing.T) {
+	s := newStand(t, 16)
+	cancels := make(chan context.CancelCauseFunc, 1)
+	inner := NewServer(s.mirror, resolver, func() int64 { return s.now.Load() }).Handler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancelCause(r.Context())
+		defer cancel(nil)
+		cancels <- cancel
+		inner.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	t.Cleanup(server.Close)
+
+	conn := dial(t, server.URL, "")
+	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
+	defer done()
+	if f := readFrame(t, ctx, conn); f.Type != "stream.snapshot.v1" {
+		t.Fatalf("first frame %q", f.Type)
+	}
+	(<-cancels)(closing{})
+	_, _, err := conn.Read(ctx)
+	if got := websocket.CloseStatus(err); got != 4401 {
+		t.Fatalf("close status %d (%v), want 4401", got, err)
+	}
+}

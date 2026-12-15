@@ -62,6 +62,7 @@ func (h *harness) rest(ctx context.Context, query string) (frame, int, error) {
 	if err != nil {
 		return frame{}, 0, err
 	}
+	req.Header.Set("Authorization", "Bearer "+h.key)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return frame{}, 0, err
@@ -97,7 +98,9 @@ type wsClient struct {
 
 func (h *harness) dial(ctx context.Context, query string) (*wsClient, error) {
 	url := "ws" + strings.TrimPrefix(h.api.base, "http") + "/v1/stream" + query
-	conn, _, err := websocket.Dial(ctx, url, nil)
+	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + h.key}},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +193,7 @@ func (h *harness) wsStatus(ctx context.Context, query string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	req.Header.Set("Authorization", "Bearer "+h.key)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, err
