@@ -26,8 +26,41 @@ FOR UPDATE;
 INSERT INTO arb.signal_episodes (
     episode_id, partition, preset_version, requested_quote,
     first_seen_ms, last_seen_ms, last_revision, expires_at_ms,
-    withdrawn_at_ms, withdraw_reason
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+    withdrawn_at_ms, withdraw_reason, owner_epoch
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
+
+-- name: PartitionEpoch :one
+-- The epoch a partition's history is fenced to. Epoch 0 means "no stored
+-- epoch", exactly like a missing row: a valid marker never carries 0, and
+-- the row may exist only to count fenced mutations (RecordFenced).
+SELECT epoch FROM arb.signal_partition_epochs
+WHERE partition = $1;
+
+-- name: RaisePartitionEpoch :exec
+INSERT INTO arb.signal_partition_epochs (partition, epoch)
+VALUES ($1, $2)
+ON CONFLICT (partition) DO UPDATE
+SET epoch = EXCLUDED.epoch
+WHERE arb.signal_partition_epochs.epoch <= EXCLUDED.epoch;
+
+-- name: RecordFenced :exec
+INSERT INTO arb.signal_partition_epochs (partition, epoch, fenced_count, last_fenced_seq)
+VALUES ($1, 0, 1, $2)
+ON CONFLICT (partition) DO UPDATE
+SET fenced_count    = arb.signal_partition_epochs.fenced_count + 1,
+    last_fenced_seq = EXCLUDED.last_fenced_seq;
+
+-- name: OpenEpisodesBeforeEpoch :many
+-- The open, unexpired episodes of a partition opened under an older epoch
+-- (episodes of earlier releases count as epoch 0); served by the partial
+-- index signal_episodes_open_by_partition.
+SELECT episode_id, last_revision, expires_at_ms FROM arb.signal_episodes
+WHERE partition = sqlc.arg(partition)
+  AND withdrawn_at_ms IS NULL
+  AND expires_at_ms >= sqlc.arg(at_ms)
+  AND COALESCE(owner_epoch, 0) < sqlc.arg(epoch)::bigint
+ORDER BY episode_id
+FOR UPDATE;
 
 -- name: AdvanceEpisode :exec
 UPDATE arb.signal_episodes

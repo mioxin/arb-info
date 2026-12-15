@@ -1,6 +1,7 @@
 // Package topology loads the deployment's engine layout: which assets are
-// compared on which venue pair, under which fee presets and budget sizes.
-// The engine host builds one engine per (asset, preset, size) from it, and
+// compared on which venues, under which fee presets and budget sizes. The
+// engine host builds one engine per (asset, venue pair, preset, size) from
+// it, and
 // the API validates view parameters against the same file, so both sides
 // always agree on the set of presets and sizes.
 package topology
@@ -11,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/mioxin/arb-info/internal/engine"
 	"github.com/mioxin/arb-info/internal/pricing"
@@ -29,7 +32,8 @@ type Config struct {
 	Default            View     `json:"default_view"`
 }
 
-// Asset is one canonical base asset compared on exactly two venues.
+// Asset is one canonical base asset compared on two or more venues; every
+// venue pair is one engine.
 type Asset struct {
 	AssetID           string                   `json:"asset_id"`
 	Venues            []string                 `json:"venues"`
@@ -93,7 +97,15 @@ func (c *Config) normalize() error {
 		if err != nil || partitions[p] {
 			return fmt.Errorf("topology: asset %q is empty or shares its partition with another asset", a.AssetID)
 		}
+		// Tokens starting with "__" are reserved for ownership rows such
+		// as the consumer role (docs/decisions/partitions.md).
+		if strings.HasPrefix(p, "__") {
+			return fmt.Errorf("topology: asset %q maps to the reserved partition %s", a.AssetID, p)
+		}
 		partitions[p] = true
+		if len(a.Venues) < 2 || len(slices.Compact(slices.Sorted(slices.Values(a.Venues)))) != len(a.Venues) {
+			return fmt.Errorf("topology: asset %q needs at least two distinct venues", a.AssetID)
+		}
 	}
 	presets := map[string]bool{}
 	for i := range c.Presets {
@@ -157,53 +169,78 @@ func (c Config) Resolve(preset, size string) (View, error) {
 type Instance struct {
 	AssetID   string
 	Partition string
-	View      View
-	Config    engine.Config
+	// Venues is the engine's venue pair, in topology order.
+	Venues []string
+	View   View
+	Config engine.Config
 }
 
-// Instances expands the topology into one engine configuration per
-// (asset, preset, size). The episode prefix makes episode IDs unique across
-// engines and across processes with different epochs; clock is the shared
-// time source of the host.
+// Instances expands every asset of the topology, under one epoch.
 func (c Config) Instances(epoch string, clock func() int64) ([]Instance, error) {
-	if epoch == "" || clock == nil {
-		return nil, errors.New("topology: epoch and clock are required")
-	}
 	var out []Instance
 	for _, a := range c.Assets {
-		partition, err := signals.Partition(a.AssetID)
+		ins, err := c.InstancesFor(a.AssetID, epoch, clock)
 		if err != nil {
 			return nil, err
 		}
-		for _, p := range c.Presets {
-			for _, size := range p.Sizes {
-				cfg := engine.Config{
-					Epoch:                epoch,
-					EpisodePrefix:        epoch + "." + partition + "." + p.Version + "." + size,
-					Mode:                 c.Mode,
-					ModelVersion:         c.ModelVersion,
-					PresetVersion:        p.Version,
-					CatalogVersion:       c.CatalogVersion,
-					Venues:               a.Venues,
-					Markets:              a.Markets,
-					Fees:                 p.Fees,
-					RequestedQuote:       size,
-					ExecutionBufferQuote: p.ExecutionBufferQuote,
-					RebalancingQuote:     p.RebalancingQuote,
-					PrefundedSellBase:    a.PrefundedSellBase,
-					MaxAgeMS:             c.MaxAgeMS,
-					MaxLegDifferenceMS:   c.MaxLegDifferenceMS,
-					Clock:                clock,
+		out = append(out, ins...)
+	}
+	return out, nil
+}
+
+// InstancesFor expands one asset into one engine configuration per
+// (venue pair, preset, size). The epoch is the partition's ownership
+// epoch: it heads the episode prefix, so episode IDs are unique across
+// acquisitions and processes, and the engine's direction key (both venues)
+// keeps them unique across pairs. clock is the host's shared time source.
+func (c Config) InstancesFor(assetID, epoch string, clock func() int64) ([]Instance, error) {
+	if epoch == "" || clock == nil {
+		return nil, errors.New("topology: epoch and clock are required")
+	}
+	i := slices.IndexFunc(c.Assets, func(a Asset) bool { return a.AssetID == assetID })
+	if i < 0 {
+		return nil, fmt.Errorf("topology: unknown asset %q", assetID)
+	}
+	a := c.Assets[i]
+	partition, err := signals.Partition(a.AssetID)
+	if err != nil {
+		return nil, err
+	}
+	var out []Instance
+	for x := 0; x < len(a.Venues); x++ {
+		for y := x + 1; y < len(a.Venues); y++ {
+			pair := []string{a.Venues[x], a.Venues[y]}
+			for _, p := range c.Presets {
+				for _, size := range p.Sizes {
+					cfg := engine.Config{
+						Epoch:                epoch,
+						EpisodePrefix:        epoch + "." + partition + "." + p.Version + "." + size,
+						Mode:                 c.Mode,
+						ModelVersion:         c.ModelVersion,
+						PresetVersion:        p.Version,
+						CatalogVersion:       c.CatalogVersion,
+						Venues:               pair,
+						Markets:              a.Markets,
+						Fees:                 p.Fees,
+						RequestedQuote:       size,
+						ExecutionBufferQuote: p.ExecutionBufferQuote,
+						RebalancingQuote:     p.RebalancingQuote,
+						PrefundedSellBase:    a.PrefundedSellBase,
+						MaxAgeMS:             c.MaxAgeMS,
+						MaxLegDifferenceMS:   c.MaxLegDifferenceMS,
+						Clock:                clock,
+					}
+					if _, err := engine.New(cfg); err != nil {
+						return nil, fmt.Errorf("topology: asset %s pair %v preset %s size %s: %w", a.AssetID, pair, p.Version, size, err)
+					}
+					out = append(out, Instance{
+						AssetID:   a.AssetID,
+						Partition: partition,
+						Venues:    pair,
+						View:      View{PresetVersion: p.Version, RequestedQuote: size},
+						Config:    cfg,
+					})
 				}
-				if _, err := engine.New(cfg); err != nil {
-					return nil, fmt.Errorf("topology: asset %s preset %s size %s: %w", a.AssetID, p.Version, size, err)
-				}
-				out = append(out, Instance{
-					AssetID:   a.AssetID,
-					Partition: partition,
-					View:      View{PresetVersion: p.Version, RequestedQuote: size},
-					Config:    cfg,
-				})
 			}
 		}
 	}

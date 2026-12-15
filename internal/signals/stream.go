@@ -47,7 +47,7 @@ func EnsureStream(ctx context.Context, js jetstream.JetStream, c StreamConfig) (
 	}
 	s, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
 		Name:       StreamName,
-		Subjects:   []string{TypeUpsert + ".*", TypeWithdraw + ".*"},
+		Subjects:   []string{TypeUpsert + ".*", TypeWithdraw + ".*", TypeEpoch + ".*"},
 		Retention:  jetstream.LimitsPolicy,
 		Storage:    jetstream.FileStorage,
 		Discard:    jetstream.DiscardOld,
@@ -63,7 +63,8 @@ func EnsureStream(ctx context.Context, js jetstream.JetStream, c StreamConfig) (
 }
 
 // ConsumerConfig is a durable, explicitly acknowledged pull consumer of
-// every lifecycle subject. MaxAckPending is 1: with more in flight,
+// every lifecycle subject, epoch markers included: the handlers' stream-
+// sequence checks need every message of the stream. MaxAckPending is 1: with more in flight,
 // JetStream redelivers an unacknowledged message after newer ones, and the
 // handlers' stream-sequence checks would read the newer message as a gap
 // and the redelivery as a duplicate. One pending message keeps delivery in
@@ -76,6 +77,6 @@ func ConsumerConfig(durable string, ackWait time.Duration) jetstream.ConsumerCon
 		AckWait:        ackWait,
 		MaxAckPending:  1,
 		MaxDeliver:     -1,
-		FilterSubjects: []string{TypeUpsert + ".*", TypeWithdraw + ".*"},
+		FilterSubjects: []string{TypeUpsert + ".*", TypeWithdraw + ".*", TypeEpoch + ".*"},
 	}
 }

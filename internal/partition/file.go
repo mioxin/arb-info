@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/mioxin/arb-info/internal/signals"
 )
@@ -55,8 +56,10 @@ func (f File) Owners() (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if p == Consumers {
-			return nil, fmt.Errorf("asset %q maps to the reserved partition %s", asset, Consumers)
+		// Tokens starting with "__" are reserved for rows like Consumers;
+		// the topology rejects them too.
+		if strings.HasPrefix(p, "__") {
+			return nil, fmt.Errorf("asset %q maps to the reserved partition %s", asset, p)
 		}
 		if other, dup := assetOf[p]; dup {
 			return nil, fmt.Errorf("assets %q and %q share partition %s", other, asset, p)

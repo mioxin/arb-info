@@ -3,6 +3,7 @@ package projection
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -13,7 +14,13 @@ import (
 // store is the write side shared by Memory and Redis.
 type store interface {
 	Source
-	Apply(ctx context.Context, m Mutation) (Result, error)
+	committer
+}
+
+// in places a mutation under a partition's ownership epoch.
+func (m Mutation) in(partition string, epoch int64) Mutation {
+	m.Partition, m.Epoch = partition, epoch
+	return m
 }
 
 func upsertM(seq uint64, id string, rev int64, view string, expires int64) Mutation {
@@ -35,27 +42,32 @@ func itoa(v int64) string { b, _ := json.Marshal(v); return string(b) }
 
 // behaviour is the table both stores must satisfy.
 func behaviour(t *testing.T, s store) {
+	t.Helper()
 	ctx := context.Background()
+	const p, e = "p", int64(7)
+	if res, err := s.Raise(ctx, EpochMarker{StreamSeq: 1, Partition: p, Epoch: e, AtMS: 1}); err != nil || res.Outcome != Raised {
+		t.Fatalf("marker: %+v %v", res, err)
+	}
 	steps := []struct {
 		name string
 		m    Mutation
 		want Outcome
 		gap  bool
 	}{
-		{"open episode a in view A", upsertM(1, "a", 1, "A", 5000), Applied, false},
-		{"open episode b in view B", upsertM(2, "b", 1, "B", 5000), Applied, false},
-		{"redelivered stream sequence", upsertM(2, "b", 1, "B", 5000), Duplicate, false},
-		{"newer revision of a", upsertM(3, "a", 3, "A", 6000), Applied, false},
-		{"older revision of a is fenced", upsertM(4, "a", 2, "A", 6000), Fenced, false},
-		{"withdraw a", withdrawM(5, "a", 4), Applied, false},
-		{"upsert after withdrawal never resurrects", upsertM(6, "a", 4, "A", 9000), Fenced, false},
-		{"withdraw of unknown episode moves only the fence", withdrawM(7, "zzz", 2), Inactive, false},
-		{"skipped stream sequence reports a gap", upsertM(10, "c", 1, "A", 7000), Applied, true},
+		{"open episode a in view A", upsertM(2, "a", 1, "A", 5000), Applied, false},
+		{"open episode b in view B", upsertM(3, "b", 1, "B", 5000), Applied, false},
+		{"redelivered stream sequence", upsertM(3, "b", 1, "B", 5000), Duplicate, false},
+		{"newer revision of a", upsertM(4, "a", 3, "A", 6000), Applied, false},
+		{"older revision of a is fenced", upsertM(5, "a", 2, "A", 6000), Fenced, false},
+		{"withdraw a", withdrawM(6, "a", 4), Applied, false},
+		{"upsert after withdrawal never resurrects", upsertM(7, "a", 4, "A", 9000), Fenced, false},
+		{"withdraw of unknown episode moves only the fence", withdrawM(8, "zzz", 2), Inactive, false},
+		{"skipped stream sequence reports a gap", upsertM(11, "c", 1, "A", 7000), Applied, true},
 		{"recreated stream: lower sequence reports a gap, fence still applies", upsertM(1, "c", 1, "A", 7000), Fenced, true},
 		{"recreated stream continues in order", upsertM(2, "zz", 1, "Z", 7000), Applied, false},
 	}
 	for _, step := range steps {
-		res, err := s.Apply(ctx, step.m)
+		res, err := s.Apply(ctx, step.m.in(p, e))
 		if err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
@@ -126,8 +138,11 @@ func redisStore(t *testing.T) (*Redis, *redis.Client) {
 func TestRedisBehaviour(t *testing.T) {
 	s, _ := redisStore(t)
 	ctx := context.Background()
-	if _, err := s.Apply(ctx, upsertM(1, "x", 1, "A", 1)); err != ErrNoEpoch {
+	if _, err := s.Apply(ctx, upsertM(1, "x", 1, "A", 1).in("p", 7)); !errors.Is(err, ErrNoEpoch) {
 		t.Fatalf("apply without epoch: %v, want ErrNoEpoch", err)
+	}
+	if _, err := s.Apply(ctx, upsertM(1, "x", 1, "A", 1)); err == nil {
+		t.Fatal("apply without a partition succeeded")
 	}
 	if _, created, err := s.EnsureEpoch(ctx); err != nil || !created {
 		t.Fatalf("ensure epoch: created=%v %v", created, err)
@@ -147,8 +162,11 @@ func TestRedisPruneRemovesOnlyExpired(t *testing.T) {
 	if _, _, err := s.EnsureEpoch(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.Raise(ctx, EpochMarker{StreamSeq: 1, Partition: "p", Epoch: 7, AtMS: 1}); err != nil {
+		t.Fatal(err)
+	}
 	for i, exp := range []int64{100, 200, 300} {
-		if _, err := s.Apply(ctx, upsertM(uint64(i+1), string(rune('a'+i)), 1, "A", exp)); err != nil {
+		if _, err := s.Apply(ctx, upsertM(uint64(i+2), string(rune('a'+i)), 1, "A", exp).in("p", 7)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -161,7 +179,7 @@ func TestRedisPruneRemovesOnlyExpired(t *testing.T) {
 		t.Fatalf("after prune: %d active, gseq %d, %v", len(st.Active), st.Gseq, err)
 	}
 	// A withdrawal of a pruned episode only moves the fence.
-	if res, err := s.Apply(ctx, withdrawM(4, "a", 2)); err != nil || res.Outcome != Inactive {
+	if res, err := s.Apply(ctx, withdrawM(5, "a", 2).in("p", 7)); err != nil || res.Outcome != Inactive {
 		t.Fatalf("withdraw pruned: %+v %v", res, err)
 	}
 }

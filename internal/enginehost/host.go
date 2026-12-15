@@ -1,13 +1,15 @@
-// Package enginehost runs every engine of the topology in one goroutine.
-// It serializes the three inputs an engine reacts to (book states, the
-// sweep tick that withdraws signals on silence, and refresh requests) and
-// hands each resulting mutation to a sink, normally the JetStream
-// publisher. The engines themselves stay deterministic and single-threaded.
+// Package enginehost runs the engines of the partitions this process owns
+// in one goroutine. It serializes the inputs an engine reacts to (book
+// states, the sweep tick that withdraws signals on silence, refresh
+// requests, and partition acquire/release commands) and hands each
+// resulting mutation to a sink, normally the JetStream publisher. The
+// engines themselves stay deterministic and single-threaded.
 package enginehost
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -22,7 +24,8 @@ type Sink interface {
 	Publish(m engine.Mutation, partition string) error
 }
 
-// Config wires the host.
+// Config wires the host. Instances are acquired at construction; more
+// partitions are acquired and released at runtime.
 type Config struct {
 	Instances  []topology.Instance
 	Sink       Sink
@@ -43,6 +46,8 @@ type Host struct {
 	instances []instance
 	books     chan book.State
 	refresh   chan struct{}
+	commands  chan command
+	done      chan struct{}
 	logger    *slog.Logger
 
 	droppedBooks atomic.Uint64
@@ -51,8 +56,6 @@ type Host struct {
 // New builds one engine per topology instance.
 func New(cfg Config) (*Host, error) {
 	switch {
-	case len(cfg.Instances) == 0:
-		return nil, errors.New("enginehost: no engine instances")
 	case cfg.Sink == nil:
 		return nil, errors.New("enginehost: sink is required")
 	case cfg.Sweep <= 0 || cfg.BookBuffer <= 0:
@@ -63,12 +66,25 @@ func New(cfg Config) (*Host, error) {
 		logger = slog.Default()
 	}
 	h := &Host{
-		cfg:     cfg,
-		books:   make(chan book.State, cfg.BookBuffer),
-		refresh: make(chan struct{}, 1),
-		logger:  logger,
+		cfg:      cfg,
+		books:    make(chan book.State, cfg.BookBuffer),
+		refresh:  make(chan struct{}, 1),
+		commands: make(chan command),
+		done:     make(chan struct{}),
+		logger:   logger,
 	}
-	for _, in := range cfg.Instances {
+	ins, err := build(cfg.Instances)
+	if err != nil {
+		return nil, err
+	}
+	h.instances = ins
+	return h, nil
+}
+
+// build creates fresh engines: empty books and no episodes.
+func build(cfg []topology.Instance) ([]instance, error) {
+	out := make([]instance, 0, len(cfg))
+	for _, in := range cfg {
 		eng, err := engine.New(in.Config)
 		if err != nil {
 			return nil, err
@@ -77,9 +93,67 @@ func New(cfg Config) (*Host, error) {
 		for _, v := range in.Config.Venues {
 			venues[v] = true
 		}
-		h.instances = append(h.instances, instance{Instance: in, engine: eng, venues: venues})
+		out = append(out, instance{Instance: in, engine: eng, venues: venues})
 	}
-	return h, nil
+	return out, nil
+}
+
+// command changes the set of served partitions, or refreshes one, inside
+// the host goroutine.
+type command struct {
+	partition string
+	acquire   []instance // nil for release and refresh
+	release   bool
+	done      chan struct{}
+}
+
+// Acquire starts serving a partition with fresh engines (a new ownership
+// epoch), replacing any engines it had. Their books start empty, so the
+// first re-announced book state of every venue is applied, never skipped
+// as a duplicate. It returns once the host serves the partition.
+func (h *Host) Acquire(ctx context.Context, partition string, ins []topology.Instance) error {
+	built, err := build(ins)
+	if err != nil {
+		return err
+	}
+	for _, in := range built {
+		if in.Partition != partition {
+			return fmt.Errorf("enginehost: instance of partition %s acquired as %s", in.Partition, partition)
+		}
+	}
+	return h.do(ctx, command{partition: partition, acquire: built})
+}
+
+// Release stops serving a partition. Mutations already handed to the sink
+// stay queued there: the consumers fence them by epoch.
+func (h *Host) Release(ctx context.Context, partition string) error {
+	return h.do(ctx, command{partition: partition, release: true})
+}
+
+// Refresh asks the engines of one partition to republish their active
+// signals.
+func (h *Host) Refresh(ctx context.Context, partition string) error {
+	return h.do(ctx, command{partition: partition})
+}
+
+// ErrStopped reports a command sent after Run returned.
+var ErrStopped = errors.New("enginehost: host stopped")
+
+func (h *Host) do(ctx context.Context, c command) error {
+	c.done = make(chan struct{})
+	select {
+	case h.commands <- c:
+	case <-h.done:
+		return ErrStopped
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-c.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Book enqueues one normalized book state without blocking. A full buffer
@@ -107,8 +181,10 @@ func (h *Host) RequestRefresh() {
 	}
 }
 
-// Run processes inputs until ctx ends.
+// Run processes inputs until ctx ends. Commands sent afterwards fail with
+// ErrStopped. Run is called once.
 func (h *Host) Run(ctx context.Context) error {
+	defer close(h.done)
 	ticker := time.NewTicker(h.cfg.Sweep)
 	defer ticker.Stop()
 	for {
@@ -121,6 +197,28 @@ func (h *Host) Run(ctx context.Context) error {
 			h.sweep()
 		case <-h.refresh:
 			h.refreshAll()
+		case c := <-h.commands:
+			h.run(c)
+			close(c.done)
+		}
+	}
+}
+
+func (h *Host) run(c command) {
+	switch {
+	case c.acquire != nil || c.release:
+		kept := h.instances[:0:0]
+		for _, in := range h.instances {
+			if in.Partition != c.partition {
+				kept = append(kept, in)
+			}
+		}
+		h.instances = append(kept, c.acquire...)
+	default:
+		for i := range h.instances {
+			if in := &h.instances[i]; in.Partition == c.partition {
+				h.refreshOne(in)
+			}
 		}
 	}
 }
@@ -149,14 +247,17 @@ func (h *Host) sweep() {
 
 func (h *Host) refreshAll() {
 	for i := range h.instances {
-		in := &h.instances[i]
-		muts, err := in.engine.Refresh()
-		if err != nil {
-			h.logger.Error("engine refresh failed", "asset", in.AssetID, "view", in.View.Key(), "error", err)
-			continue
-		}
-		h.emit(in, muts)
+		h.refreshOne(&h.instances[i])
 	}
+}
+
+func (h *Host) refreshOne(in *instance) {
+	muts, err := in.engine.Refresh()
+	if err != nil {
+		h.logger.Error("engine refresh failed", "asset", in.AssetID, "pair", in.Venues, "view", in.View.Key(), "error", err)
+		return
+	}
+	h.emit(in, muts)
 }
 
 func (h *Host) emit(in *instance, muts []engine.Mutation) {

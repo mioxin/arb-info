@@ -2,6 +2,7 @@ package enginehost
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,4 +176,98 @@ func TestReannouncedBookIsSkipped(t *testing.T) {
 	reconnected.Epoch = "binance-r1"
 	h.apply(reconnected)
 	expect("same version, new epoch", 9, 3)
+}
+
+// TestAcquireReleaseAndRefreshOnePartition checks the runtime commands:
+// an acquired partition gets fresh engines (the re-announced books apply
+// again, under the new epoch), a released one ignores its books, and
+// commands fail once the host stopped.
+func TestAcquireReleaseAndRefreshOnePartition(t *testing.T) {
+	topo, err := topology.Load("../../deploy/topology/demo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := func() int64 { return 10_000 }
+	out := &sink{}
+	h, err := New(Config{Sink: out, Sweep: time.Hour, BookBuffer: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- h.Run(ctx) }()
+
+	books := func() {
+		h.Book(bookState("binance", 10_000, "98", "100"))
+		h.Book(bookState("bybit", 10_000, "103", "104"))
+		// Once the buffer is empty the last book was received; the next
+		// command round trip waits until it was applied.
+		for len(h.books) > 0 {
+			time.Sleep(time.Millisecond)
+		}
+		if err := h.Refresh(ctx, "none"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acquire := func(epoch string) {
+		t.Helper()
+		ins, err := topo.InstancesFor("synthetic:BTC", epoch, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Acquire(ctx, "synthetic_BTC", ins); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upserts := func(from int) (n int, prefix string) {
+		muts, _ := out.snapshot()
+		for _, m := range muts[from:] {
+			if up, ok := m.(engine.Upsert); ok {
+				n++
+				prefix, _, _ = strings.Cut(up.Signal.EpisodeID, ".")
+			}
+		}
+		return n, prefix
+	}
+
+	books()
+	if n, _ := upserts(0); n != 0 {
+		t.Fatalf("%d upserts before any acquire", n)
+	}
+	acquire("7")
+	books()
+	if n, p := upserts(0); n != 3 || p != "7" {
+		t.Fatalf("after acquire: %d upserts with epoch %q, want 3 with 7", n, p)
+	}
+	if err := h.Refresh(ctx, "synthetic_BTC"); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := upserts(3); n != 3 {
+		t.Fatalf("refresh republished %d, want 3", n)
+	}
+	if err := h.Release(ctx, "synthetic_BTC"); err != nil {
+		t.Fatal(err)
+	}
+	books()
+	if n, _ := upserts(6); n != 0 {
+		t.Fatalf("released partition produced %d upserts", n)
+	}
+	acquire("8")
+	books()
+	if n, p := upserts(6); n != 3 || p != "8" {
+		t.Fatalf("re-acquire: %d upserts with epoch %q, want the same books applied again under 8", n, p)
+	}
+	if err := h.Acquire(ctx, "other", nil); err != nil {
+		t.Fatal(err) // an empty acquire of another partition is allowed
+	}
+	ins, _ := topo.InstancesFor("synthetic:BTC", "9", clock)
+	if err := h.Acquire(ctx, "wrong", ins); err == nil {
+		t.Fatal("instances of another partition must be rejected")
+	}
+
+	cancel()
+	<-done
+	if err := h.Release(context.Background(), "synthetic_BTC"); !errors.Is(err, ErrStopped) {
+		t.Fatalf("command after stop: %v, want ErrStopped", err)
+	}
 }

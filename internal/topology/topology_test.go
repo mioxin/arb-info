@@ -85,3 +85,50 @@ func TestLoadRejectsUnknownFieldsAndBadDefaults(t *testing.T) {
 		t.Fatal("assets sharing a subject partition must be rejected")
 	}
 }
+
+func TestInstancesForExpandsEveryVenuePair(t *testing.T) {
+	c := demo(t)
+	a := &c.Assets[0]
+	a.Venues = append(a.Venues, "okx")
+	a.Markets["okx"] = a.Markets["binance"]
+	for i := range c.Presets {
+		c.Presets[i].Fees["okx"] = c.Presets[i].Fees["binance"]
+	}
+	ins, err := c.InstancesFor(a.AssetID, "42", func() int64 { return 0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs := map[string]int{}
+	for _, in := range ins {
+		pairs[strings.Join(in.Venues, "+")]++
+		if in.Config.Epoch != "42" || !strings.HasPrefix(in.Config.EpisodePrefix, "42.synthetic_BTC.") {
+			t.Errorf("instance %v has epoch %s prefix %s", in.Venues, in.Config.Epoch, in.Config.EpisodePrefix)
+		}
+	}
+	want := map[string]int{"binance+bybit": 3, "binance+okx": 3, "bybit+okx": 3}
+	if len(pairs) != len(want) {
+		t.Fatalf("pairs %v, want %v", pairs, want)
+	}
+	for k, n := range want {
+		if pairs[k] != n {
+			t.Fatalf("pairs %v, want %v", pairs, want)
+		}
+	}
+	if _, err := c.InstancesFor("synthetic:ETH", "42", func() int64 { return 0 }); err == nil {
+		t.Fatal("an unknown asset must be rejected")
+	}
+}
+
+func TestNormalizeRejectsReservedTokensAndTooFewVenues(t *testing.T) {
+	for name, mutate := range map[string]func(*Config){
+		"reserved token": func(c *Config) { c.Assets[0].AssetID = "__consumers__" },
+		"one venue":      func(c *Config) { c.Assets[0].Venues = c.Assets[0].Venues[:1] },
+		"repeated venue": func(c *Config) { c.Assets[0].Venues = []string{"binance", "binance"} },
+	} {
+		c := demo(t)
+		mutate(&c)
+		if err := c.normalize(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

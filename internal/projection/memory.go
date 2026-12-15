@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/mioxin/arb-info/internal/signals"
 )
 
 // Memory is an in-process Store with the same fence, view and log rules as
@@ -20,6 +23,7 @@ type Memory struct {
 	cursors  map[string]int64
 	active   map[string]Item
 	fences   map[string]int64
+	pepochs  map[string]int64 // partition -> stored ownership epoch
 	log      []Entry
 	logLimit int
 	notify   chan struct{}
@@ -32,6 +36,7 @@ func NewMemory(epoch string, logLimit int) *Memory {
 		cursors:  map[string]int64{},
 		active:   map[string]Item{},
 		fences:   map[string]int64{},
+		pepochs:  map[string]int64{},
 		logLimit: logLimit,
 		notify:   make(chan struct{}),
 	}
@@ -41,14 +46,16 @@ func NewMemory(epoch string, logLimit int) *Memory {
 func (s *Memory) Apply(_ context.Context, m Mutation) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var res Result
-	if m.StreamSeq != 0 {
-		if m.StreamSeq == s.lastSeq {
-			return Result{Outcome: Duplicate}, nil
+	res, dup := s.advanceSeq(m.StreamSeq)
+	if dup {
+		return res, nil
+	}
+	if m.Partition != "" {
+		stored, ok := s.pepochs[m.Partition]
+		if signals.FenceEpoch(stored, ok, m.Epoch, false) != signals.FenceApply {
+			res.Outcome = EpochFenced
+			return res, nil
 		}
-		// A jump lost messages; a lower sequence means a recreated stream.
-		res.StreamGap = s.lastSeq != 0 && (m.StreamSeq > s.lastSeq+1 || m.StreamSeq < s.lastSeq)
-		s.lastSeq = m.StreamSeq
 	}
 	if rev, ok := s.fences[m.EpisodeID]; ok && rev >= m.Revision {
 		res.Outcome = Fenced
@@ -70,19 +77,82 @@ func (s *Memory) Apply(_ context.Context, m Mutation) (Result, error) {
 		s.active[m.EpisodeID] = it
 		item = &it
 	}
+	s.append(view, m.EpisodeID, item, append(json.RawMessage(nil), m.Change...))
+	s.wake()
+	res.Outcome = Applied
+	return res, nil
+}
+
+// Raise applies an epoch marker: at or above the partition's stored epoch
+// it stores the epoch and withdraws every active episode of the partition
+// opened under an older epoch that had not expired at the marker's time,
+// in episode order; below it the marker is dropped.
+func (s *Memory) Raise(_ context.Context, mk EpochMarker) (Result, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, dup := s.advanceSeq(mk.StreamSeq)
+	if dup {
+		return res, nil
+	}
+	stored, ok := s.pepochs[mk.Partition]
+	if signals.FenceEpoch(stored, ok, mk.Epoch, true) != signals.FenceRaise {
+		res.Outcome = EpochFenced
+		return res, nil
+	}
+	s.pepochs[mk.Partition] = mk.Epoch
+	var closing []string
+	for id, it := range s.active {
+		if mk.closes(id) && it.ExpiresAtMS >= mk.AtMS {
+			closing = append(closing, id)
+		}
+	}
+	slices.Sort(closing)
+	for _, id := range closing {
+		it := s.active[id]
+		rev := s.fences[id] + 1
+		s.fences[id] = rev
+		delete(s.active, id)
+		s.append(it.View, id, nil, mk.closeChange(id, rev, it.ExpiresAtMS))
+	}
+	if len(closing) > 0 {
+		s.wake()
+	}
+	res.Outcome, res.Closed = Raised, len(closing)
+	return res, nil
+}
+
+// advanceSeq applies the redelivery and continuity check of a stream
+// sequence; zero disables it.
+func (s *Memory) advanceSeq(seq uint64) (res Result, duplicate bool) {
+	if seq == 0 {
+		return res, false
+	}
+	if seq == s.lastSeq {
+		return Result{Outcome: Duplicate}, true
+	}
+	// A jump lost messages; a lower sequence means a recreated stream.
+	res.StreamGap = s.lastSeq != 0 && (seq > s.lastSeq+1 || seq < s.lastSeq)
+	s.lastSeq = seq
+	return res, false
+}
+
+// append logs one committed change of a view.
+func (s *Memory) append(view, episode string, item *Item, change json.RawMessage) {
 	s.cursors[view]++
 	s.gseq++
 	s.log = append(s.log, Entry{
 		Gseq: s.gseq, Epoch: s.epoch, View: view, Cursor: s.cursors[view],
-		Episode: m.EpisodeID, Item: item, Change: append(json.RawMessage(nil), m.Change...),
+		Episode: episode, Item: item, Change: change,
 	})
 	if len(s.log) > s.logLimit {
 		s.log = s.log[len(s.log)-s.logLimit:]
 	}
+}
+
+// wake releases every Tail waiting for new entries.
+func (s *Memory) wake() {
 	close(s.notify)
 	s.notify = make(chan struct{})
-	res.Outcome = Applied
-	return res, nil
 }
 
 // Prune drops active signals that expired before nowMS without a log

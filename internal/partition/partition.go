@@ -67,14 +67,25 @@ type Held struct {
 	Epoch     int64
 }
 
-// Claim is a successful claim at process start.
+// Claim is a successful claim or adoption.
 type Claim struct {
 	Epoch int64
-	// PreviousSession is the foreign session the claim replaced ("" when
-	// the row was free or already this session's): a consumer-role
-	// takeover from a live foreign session must wait for it to fence
-	// itself.
+	// PreviousSession is the oldest foreign session not yet proven stopped:
+	// the one a claim replaced, or one a handover or bump displaced, kept
+	// across takers that left before proving it ("" when none, or when it
+	// is this session). A consumer-role takeover waits until that session
+	// reported it stopped, then calls ClearDisplaced.
 	PreviousSession string
+	// At is the database time of the claim, comparable with SessionState.
+	At time.Time
+}
+
+// SessionState is the last heartbeat of a session.
+type SessionState struct {
+	LastPoll time.Time
+	// Pulling reports whether its consumers pulled when it was written.
+	Pulling bool
+	Age     time.Duration
 }
 
 // Diff is a difference between the partitions file and the stored rows.
@@ -134,7 +145,8 @@ func (s *Store) List(ctx context.Context) ([]Assignment, error) {
 // Claim takes a row owned by instance for session at process start, also
 // from an older process of the same name. ok is false when the row is not
 // owned by instance. The engine records its Heartbeat before its first
-// claim, so its own session is never mistaken for a silent one.
+// claim, so its own session is never mistaken for a silent one, and a
+// session's state always exists while it serves a row.
 func (s *Store) Claim(ctx context.Context, partition, instance, session string) (c Claim, ok bool, err error) {
 	r, err := s.q.ClaimAssignment(ctx, partitiondb.ClaimAssignmentParams{Partition: partition, Owner: instance, Session: session})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -143,20 +155,20 @@ func (s *Store) Claim(ctx context.Context, partition, instance, session string) 
 	if err != nil {
 		return Claim{}, false, fmt.Errorf("partition: claim %s: %w", partition, err)
 	}
-	return Claim{Epoch: r.Epoch, PreviousSession: r.PreviousSession}, true, nil
+	return Claim{Epoch: r.Epoch, PreviousSession: r.PreviousSession, At: r.ClaimedAt.Time}, true, nil
 }
 
 // Adopt takes a row owned by instance that no session serves. ok is false
 // when the row is held by a session, or not owned by instance.
-func (s *Store) Adopt(ctx context.Context, partition, instance, session string) (epoch int64, ok bool, err error) {
-	epoch, err = s.q.AdoptAssignment(ctx, partitiondb.AdoptAssignmentParams{Partition: partition, Owner: instance, Session: session})
+func (s *Store) Adopt(ctx context.Context, partition, instance, session string) (c Claim, ok bool, err error) {
+	r, err := s.q.AdoptAssignment(ctx, partitiondb.AdoptAssignmentParams{Partition: partition, Owner: instance, Session: session})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
+		return Claim{}, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("partition: adopt %s: %w", partition, err)
+		return Claim{}, false, fmt.Errorf("partition: adopt %s: %w", partition, err)
 	}
-	return epoch, true, nil
+	return Claim{Epoch: r.Epoch, PreviousSession: r.PreviousSession, At: r.ClaimedAt.Time}, true, nil
 }
 
 // Owned returns the rows configured for instance.
@@ -182,9 +194,10 @@ func (s *Store) Confirm(ctx context.Context, partition, instance, session string
 	return ok, nil
 }
 
-// Heartbeat records a successful poll of session.
-func (s *Store) Heartbeat(ctx context.Context, session, instance string) error {
-	if err := s.q.Heartbeat(ctx, partitiondb.HeartbeatParams{Session: session, Instance: instance}); err != nil {
+// Heartbeat records a successful poll of session and whether its consumers
+// pull after the poll applied its serve rule.
+func (s *Store) Heartbeat(ctx context.Context, session, instance string, pulling bool) error {
+	if err := s.q.Heartbeat(ctx, partitiondb.HeartbeatParams{Session: session, Instance: instance, Pulling: pulling}); err != nil {
 		return fmt.Errorf("partition: heartbeat: %w", err)
 	}
 	return nil
@@ -200,19 +213,29 @@ func (s *Store) Release(ctx context.Context, session string) (int64, error) {
 	return n, nil
 }
 
-// SessionAge is how long ago session last polled; ok is false when it
-// never did, has not yet, or its heartbeat was pruned. A caller waiting
-// for a previous holder to go silent must not treat ok=false as "silent
-// long enough": the wait since its own claim still applies.
-func (s *Store) SessionAge(ctx context.Context, session string) (age time.Duration, ok bool, err error) {
-	ms, err := s.q.SessionHeartbeatAgeMS(ctx, session)
+// ClearDisplaced forgets the displaced session of a row session holds, once
+// session proved it stopped. A failure only makes a later taker wait for a
+// session that already stopped.
+func (s *Store) ClearDisplaced(ctx context.Context, partition, session string) error {
+	if err := s.q.ClearDisplaced(ctx, partitiondb.ClearDisplacedParams{Partition: partition, Session: session}); err != nil {
+		return fmt.Errorf("partition: clear displaced session of %s: %w", partition, err)
+	}
+	return nil
+}
+
+// SessionState returns the last heartbeat of session. ok is false when
+// there is none: a session heartbeats before it claims anything, so a
+// session that held a row has a heartbeat until it was pruned after a day
+// of silence.
+func (s *Store) SessionState(ctx context.Context, session string) (st SessionState, ok bool, err error) {
+	r, err := s.q.SessionState(ctx, session)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
+		return SessionState{}, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("partition: session heartbeat: %w", err)
+		return SessionState{}, false, fmt.Errorf("partition: session state: %w", err)
 	}
-	return time.Duration(ms) * time.Millisecond, true, nil
+	return SessionState{LastPoll: r.LastPollAt.Time, Pulling: r.Pulling, Age: time.Duration(r.AgeMs) * time.Millisecond}, true, nil
 }
 
 // Handover moves partition from one instance to another in one

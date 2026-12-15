@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -15,6 +16,17 @@ type Delivery struct {
 	Subject   string
 	StreamSeq uint64
 	Delivered uint64
+}
+
+// Partition is the partition token of the delivery's lifecycle subject
+// (<type>.<partition>), the one every consumer fences and closes by.
+func (d Delivery) Partition() (string, error) {
+	for _, t := range []string{TypeUpsert, TypeWithdraw, TypeEpoch} {
+		if p, ok := strings.CutPrefix(d.Subject, t+"."); ok && p != "" && !strings.Contains(p, ".") {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("signals: subject %q is not a lifecycle subject", d.Subject)
 }
 
 // Handler applies one event. It returns nil after committing the event's
@@ -36,7 +48,12 @@ type ConsumeConfig struct {
 	// RetryMin and RetryMax bound the backoff between attempts of a message
 	// that failed with a transient error.
 	RetryMin, RetryMax time.Duration
-	Logger             *slog.Logger
+	// AckWait is the consumer's ack deadline. Each handler attempt is
+	// bounded by AckWait/3, so a stuck store cannot hold the single
+	// in-flight message past its deadline, and a consumer host that lost
+	// its role stops within that bound.
+	AckWait time.Duration
+	Logger  *slog.Logger
 }
 
 // Consume handles messages strictly in delivery order until ctx ends. A
@@ -44,7 +61,7 @@ type ConsumeConfig struct {
 // so later messages never overtake a failing one; an undecodable message or
 // a permanent error is terminated and logged.
 func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, handle Handler) error {
-	if cfg.Prefetch <= 0 || cfg.RetryMin <= 0 || cfg.RetryMax < cfg.RetryMin {
+	if cfg.Prefetch <= 0 || cfg.RetryMin <= 0 || cfg.RetryMax < cfg.RetryMin || cfg.AckWait/3 <= 0 {
 		return errors.New("signals: invalid consume configuration")
 	}
 	logger := cfg.Logger
@@ -76,21 +93,26 @@ func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, ha
 			terminate(msg, logger, d, err)
 			continue
 		}
-		if err := handleWithRetry(ctx, msg, cfg, logger, d, func() error { return handle(ctx, ev, d) }); err != nil {
+		if err := handleWithRetry(ctx, msg, cfg, logger, d, func(actx context.Context) error { return handle(actx, ev, d) }); err != nil {
 			switch {
 			case errors.Is(err, ErrAbandon):
 				return err
 			case errors.Is(err, ErrPermanent):
 				terminate(msg, logger, d, err)
 				continue
-			default: // ctx ended while retrying: leave the message for redelivery
+			default: // ctx ended: hand the message back for immediate redelivery
+				if nerr := msg.Nak(); nerr != nil {
+					logger.Warn("event nak failed", "stream_seq", d.StreamSeq, "error", nerr)
+				}
 				return nil
 			}
 		}
 		// Wait for the server to confirm: with one message in flight a lost
 		// ack would stall the consumer for the whole AckWait. On failure the
-		// effect is still committed and the redelivery is deduplicated.
-		ackCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		// effect is still committed and the redelivery is deduplicated. The
+		// ack also goes out when ctx just ended: the effect is committed, and
+		// a next consumer holder should not wait AckWait for a redelivery.
+		ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		if err := msg.DoubleAck(ackCtx); err != nil {
 			logger.Warn("event ack failed", "subject", d.Subject, "stream_seq", d.StreamSeq, "error", err)
 		}
@@ -98,12 +120,23 @@ func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, ha
 	}
 }
 
-func handleWithRetry(ctx context.Context, msg jetstream.Msg, cfg ConsumeConfig, logger *slog.Logger, d Delivery, attempt func() error) error {
+// handleWithRetry runs attempts until one succeeds or fails for good. Each
+// attempt gets its own AckWait/3 deadline. The deadline only bounds the
+// client side: a Redis Lua script already running is not aborted by it and
+// may still commit, which is safe because the retry of the same message is
+// deduplicated by its stream sequence (seq == last); on PostgreSQL a
+// cancelled context rolls the transaction back, so the retry starts clean.
+func handleWithRetry(ctx context.Context, msg jetstream.Msg, cfg ConsumeConfig, logger *slog.Logger, d Delivery, attempt func(context.Context) error) error {
 	wait := cfg.RetryMin
 	for {
-		err := attempt()
+		actx, cancel := context.WithTimeout(ctx, cfg.AckWait/3)
+		err := attempt(actx)
+		cancel()
 		if err == nil || errors.Is(err, ErrPermanent) || errors.Is(err, ErrAbandon) {
 			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		logger.Warn("event handling failed; retrying", "subject", d.Subject, "stream_seq", d.StreamSeq, "retry_in", wait, "error", err)
 		if perr := msg.InProgress(); perr != nil {

@@ -110,7 +110,7 @@ func TestEpochsFollowThePGClockAndNeverDecrease(t *testing.T) {
 	if _, err := s.Seed(ctx, map[string]string{p: a}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Heartbeat(ctx, pre+"sb", b); err != nil {
+	if err := s.Heartbeat(ctx, pre+"sb", b, false); err != nil {
 		t.Fatal(err)
 	}
 	last := row(t, s, p).Epoch
@@ -134,11 +134,11 @@ func TestEpochsFollowThePGClockAndNeverDecrease(t *testing.T) {
 	}
 	step("handover", e, at)
 	at = pgNowMS(t, pool)
-	e, ok, err = s.Adopt(ctx, p, b, pre+"sb")
+	c, ok, err = s.Adopt(ctx, p, b, pre+"sb")
 	if err != nil || !ok {
 		t.Fatalf("adopt: %v %v", ok, err)
 	}
-	step("adopt", e, at)
+	step("adopt", c.Epoch, at)
 	// An epoch already ahead of the clock still increases.
 	if _, err := pool.Exec(ctx, `UPDATE arb.partition_assignments SET epoch = $2, session = NULL WHERE partition = $1`, p, at+3_600_000); err != nil {
 		t.Fatal(err)
@@ -164,7 +164,7 @@ func TestHandoverGuards(t *testing.T) {
 	if _, err := s.Handover(ctx, p, a, b, false); !errors.Is(err, ErrTargetSilent) {
 		t.Fatalf("target without a heartbeat: %v", err)
 	}
-	if err := s.Heartbeat(ctx, pre+"sb", b); err != nil {
+	if err := s.Heartbeat(ctx, pre+"sb", b, false); err != nil {
 		t.Fatal(err)
 	}
 	// A target that polled, but longer ago than HandoverFreshness, is refused.
@@ -174,7 +174,7 @@ func TestHandoverGuards(t *testing.T) {
 	if _, err := s.Handover(ctx, p, a, b, false); !errors.Is(err, ErrTargetSilent) {
 		t.Fatalf("stale target: %v", err)
 	}
-	if err := s.Heartbeat(ctx, pre+"sb", b); err != nil {
+	if err := s.Heartbeat(ctx, pre+"sb", b, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, to := range []string{"", a} {
@@ -259,8 +259,12 @@ func TestConcurrentSameNameClaimsChain(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	// The claims serialize on the row: the first finds it free, and every
+	// later one reports that first session, the oldest not yet proven
+	// stopped (nobody cleared it). The last one, with the highest epoch,
+	// is the only one that confirms.
 	epochs := map[int64]bool{}
-	replacedBy := map[string]string{} // previous session -> its replacer
+	first, last := "", -1
 	for i, c := range claims {
 		if errs[i] != nil {
 			t.Fatal(errs[i])
@@ -269,24 +273,20 @@ func TestConcurrentSameNameClaimsChain(t *testing.T) {
 			t.Fatalf("epoch %d issued twice", c.Epoch)
 		}
 		epochs[c.Epoch] = true
-		session := fmt.Sprintf("%ss%d", pre, i)
-		if _, dup := replacedBy[c.PreviousSession]; dup {
-			t.Fatalf("session %q replaced twice", c.PreviousSession)
+		if c.PreviousSession == "" {
+			if first != "" {
+				t.Fatal("two claims found the row free")
+			}
+			first = fmt.Sprintf("%ss%d", pre, i)
 		}
-		replacedBy[c.PreviousSession] = session
-	}
-	// Follow the chain from the free row: it must visit every session once.
-	visited, cur := 0, ""
-	for {
-		next, ok := replacedBy[cur]
-		if !ok {
-			break
+		if last < 0 || c.Epoch > claims[last].Epoch {
+			last = i
 		}
-		visited++
-		cur = next
 	}
-	if visited != n {
-		t.Fatalf("chain visits %d of %d sessions: %v", visited, n, replacedBy)
+	for i, c := range claims {
+		if c.PreviousSession != "" && c.PreviousSession != first {
+			t.Fatalf("claim %d reports %q, want the first claimant %q", i, c.PreviousSession, first)
+		}
 	}
 	confirmed := 0
 	for i, c := range claims {
@@ -296,8 +296,8 @@ func TestConcurrentSameNameClaimsChain(t *testing.T) {
 		}
 		if ok {
 			confirmed++
-			if fmt.Sprintf("%ss%d", pre, i) != cur {
-				t.Fatal("a session other than the last in the chain confirms")
+			if i != last {
+				t.Fatal("a session other than the last claimant confirms")
 			}
 		}
 	}
@@ -360,18 +360,18 @@ func TestSessionsNeverShareARow(t *testing.T) {
 func TestHeartbeatAges(t *testing.T) {
 	s, pool, pre := testStore(t)
 	ctx := context.Background()
-	if _, ok, err := s.SessionAge(ctx, pre+"never"); err != nil || ok {
+	if _, ok, err := s.SessionState(ctx, pre+"never"); err != nil || ok {
 		t.Fatalf("unknown session: %v %v", ok, err)
 	}
-	if err := s.Heartbeat(ctx, pre+"s", pre+"a"); err != nil {
+	if err := s.Heartbeat(ctx, pre+"s", pre+"a", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE arb.engine_sessions SET last_poll_at = clock_timestamp() - interval '30 seconds' WHERE session = $1`, pre+"s"); err != nil {
 		t.Fatal(err)
 	}
-	age, ok, err := s.SessionAge(ctx, pre+"s")
-	if err != nil || !ok || age < 30*time.Second || age > 40*time.Second {
-		t.Fatalf("session age %v %v %v", age, ok, err)
+	st, ok, err := s.SessionState(ctx, pre+"s")
+	if err != nil || !ok || st.Age < 30*time.Second || st.Age > 40*time.Second || st.Pulling {
+		t.Fatalf("session state %+v %v %v", st, ok, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE arb.engine_sessions SET last_poll_at = clock_timestamp() - interval '2 days' WHERE session = $1`, pre+"s"); err != nil {
 		t.Fatal(err)
@@ -379,7 +379,78 @@ func TestHeartbeatAges(t *testing.T) {
 	if n, err := s.PruneSessions(ctx); err != nil || n < 1 {
 		t.Fatalf("prune: %d %v", n, err)
 	}
-	if _, ok, _ := s.SessionAge(ctx, pre+"s"); ok {
+	if _, ok, _ := s.SessionState(ctx, pre+"s"); ok {
 		t.Fatal("pruned session still has an age")
+	}
+}
+
+// TestDisplacedSessionIsReported checks the state a consumer-role takeover
+// waits on: a handover or bump remembers the session it displaced until a
+// holder proved it stopped (ClearDisplaced), and a heartbeat reports the
+// pull with a database time comparable to the claim's.
+func TestDisplacedSessionIsReported(t *testing.T) {
+	s, _, pre := testStore(t)
+	ctx := context.Background()
+	p, a, b := pre+"p", pre+"a", pre+"b"
+	if _, err := s.Seed(ctx, map[string]string{p: a}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sess := range []string{pre + "sa", pre + "sb"} {
+		if err := s.Heartbeat(ctx, sess, a, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, _, err := s.Claim(ctx, p, a, pre+"sa")
+	if err != nil || first.PreviousSession != "" {
+		t.Fatalf("first claim: %+v %v", first, err)
+	}
+	if err := s.Heartbeat(ctx, pre+"sa", a, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Handover(ctx, p, a, b, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bump(ctx, p); err != nil { // a bump keeps the displaced session
+		t.Fatal(err)
+	}
+	adopted, ok, err := s.Adopt(ctx, p, b, pre+"sb")
+	if err != nil || !ok || adopted.PreviousSession != pre+"sa" {
+		t.Fatalf("adopt after handover: %+v %v %v", adopted, ok, err)
+	}
+	st, _, err := s.SessionState(ctx, pre+"sa")
+	if err != nil || !st.Pulling || st.LastPoll.After(adopted.At) {
+		t.Fatalf("state of the displaced session %+v %v (adopted at %v)", st, err, adopted.At)
+	}
+	if err := s.Heartbeat(ctx, pre+"sa", a, false); err != nil {
+		t.Fatal(err)
+	}
+	if st, _, _ = s.SessionState(ctx, pre+"sa"); st.Pulling || !st.LastPoll.After(adopted.At) {
+		t.Fatalf("stop report %+v (adopted at %v)", st, adopted.At)
+	}
+	// A taker that leaves before proving the stop keeps the displaced
+	// session for the next taker.
+	if _, err := s.Release(ctx, pre+"sb"); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok, err := s.Adopt(ctx, p, b, pre+"sb1"); err != nil || !ok || c.PreviousSession != pre+"sa" {
+		t.Fatalf("adopt after the waiting taker left: %+v %v %v", c, ok, err)
+	}
+	// Once proven stopped it is cleared; a clean release then leaves nobody
+	// to wait for.
+	if err := s.ClearDisplaced(ctx, p, pre+"sb1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Release(ctx, pre+"sb1"); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok, err := s.Adopt(ctx, p, b, pre+"sb2"); err != nil || !ok || c.PreviousSession != "" {
+		t.Fatalf("adopt after a clean release: %+v %v %v", c, ok, err)
+	}
+	// A bump of a served row displaces its session; the owner's claim sees it.
+	if _, err := s.Bump(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok, err := s.Claim(ctx, p, b, pre+"sb3"); err != nil || !ok || c.PreviousSession != pre+"sb2" {
+		t.Fatalf("claim after bump: %+v %v %v", c, ok, err)
 	}
 }

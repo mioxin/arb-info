@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/mioxin/arb-info/internal/signals"
 )
 
 // Redis keys share the {sig} hash tag so every script touches one slot.
@@ -24,11 +27,21 @@ const (
 	keyExpiry  = "{sig}:expiry"
 	keyCursors = "{sig}:cursors"
 	keyLog     = "{sig}:log"
-	fencePref  = "{sig}:rev:"
+	// keyPepoch maps each partition to its stored ownership epoch, the
+	// canonical decimal of the last raising marker. A Redis restart empties
+	// it: every mutation is then dropped until the owner re-asserts its
+	// marker on the refresh the new projection epoch triggers (by design,
+	// docs/decisions/partitions.md).
+	keyPepoch = "{sig}:pepoch"
+	fencePref = "{sig}:rev:"
 )
 
 // applyScript commits one mutation. It returns {outcome, stream_gap}.
-// Outcomes: "noepoch", "dup", "fenced", "inactive", "applied".
+// Outcomes: "noepoch", "dup", "epoch_fenced", "fenced", "inactive",
+// "applied". The epoch fence mirrors signals.FenceEpoch for a mutation:
+// applied only when the partition has a stored epoch equal to the
+// mutation's. Both are canonical decimals written by Go, so string
+// equality is numeric equality.
 var applyScript = redis.NewScript(`
 local epoch = redis.call('GET', KEYS[1])
 if not epoch then return {'noepoch', 0} end
@@ -42,6 +55,7 @@ if seq > 0 then
   if last > 0 and (seq > last + 1 or seq < last) then gap = 1 end
   redis.call('SET', KEYS[3], seq)
 end
+if redis.call('HGET', KEYS[10], ARGV[11]) ~= ARGV[12] then return {'epoch_fenced', gap} end
 local fence = KEYS[9]
 local rev = tonumber(ARGV[3])
 local cur = redis.call('GET', fence)
@@ -65,6 +79,63 @@ local gseq = redis.call('INCR', KEYS[2])
 redis.call('XADD', KEYS[8], 'MAXLEN', '~', ARGV[10], gseq .. '-0',
   'e', epoch, 'v', view, 'c', cursor, 'id', episode, 'x', ARGV[6], 'k', ARGV[4], 'm', ARGV[8])
 return {'applied', gap}
+`)
+
+// raiseScript validates and applies one epoch marker whose close candidates
+// Go has read and whose withdrawals Go has built. It returns {outcome,
+// stream_gap}. Outcomes: "noepoch", "dup", "epoch_fenced" (a marker below
+// the stored epoch), "retry" (a candidate changed since Go read it; nothing
+// was written) and "raised".
+//
+// KEYS: the fixed keys 1-9 (epoch, gseq, seq, active, view, expiry,
+// cursors, log, pepoch), then the revision fence of each candidate.
+// ARGV: seq, partition, epoch, fence TTL, log length, then five values per
+// candidate: episode, revision read, revision to set, expiry, withdrawal.
+// Lua compares and places these Go-formatted strings; it never encodes a
+// number with cjson.
+//
+// Script budget: O(candidates), at most pairs x 2 directions x views open
+// episodes of one partition (36 in the demo topology), each a handful of
+// O(1)/O(log n) commands: far below Redis's lua-time-limit.
+var raiseScript = redis.NewScript(`
+local epoch = redis.call('GET', KEYS[1])
+if not epoch then return {'noepoch', 0} end
+local seq = tonumber(ARGV[1])
+local last = tonumber(redis.call('GET', KEYS[3]) or '0')
+if seq == last then return {'dup', 0} end
+local gap = 0
+if last > 0 and (seq > last + 1 or seq < last) then gap = 1 end
+local stored = redis.call('HGET', KEYS[9], ARGV[2])
+if stored and tonumber(ARGV[3]) < tonumber(stored) then
+  redis.call('SET', KEYS[3], seq)
+  return {'epoch_fenced', gap}
+end
+local n = (#ARGV - 5) / 5
+for i = 1, n do
+  local a = 5 + (i - 1) * 5
+  local id = ARGV[a + 1]
+  if redis.call('HEXISTS', KEYS[4], id) == 0
+    or redis.call('GET', KEYS[9 + i]) ~= ARGV[a + 2]
+    or tonumber(redis.call('ZSCORE', KEYS[6], id)) ~= tonumber(ARGV[a + 4]) then
+    return {'retry', gap}
+  end
+end
+redis.call('SET', KEYS[3], seq)
+redis.call('HSET', KEYS[9], ARGV[2], ARGV[3])
+for i = 1, n do
+  local a = 5 + (i - 1) * 5
+  local id = ARGV[a + 1]
+  local view = redis.call('HGET', KEYS[5], id)
+  redis.call('HDEL', KEYS[4], id)
+  redis.call('HDEL', KEYS[5], id)
+  redis.call('ZREM', KEYS[6], id)
+  redis.call('SET', KEYS[9 + i], ARGV[a + 3], 'PX', ARGV[4])
+  local cursor = redis.call('HINCRBY', KEYS[7], view, 1)
+  local gseq = redis.call('INCR', KEYS[2])
+  redis.call('XADD', KEYS[8], 'MAXLEN', '~', ARGV[5], gseq .. '-0',
+    'e', epoch, 'v', view, 'c', cursor, 'id', id, 'x', ARGV[a + 4], 'k', 'withdraw', 'm', ARGV[a + 5])
+end
+return {'raised', gap}
 `)
 
 // snapshotScript reads the whole state atomically.
@@ -155,38 +226,169 @@ func (s *Redis) EnsureEpoch(ctx context.Context) (epoch string, created bool, er
 
 // Apply commits one mutation atomically.
 func (s *Redis) Apply(ctx context.Context, m Mutation) (Result, error) {
+	if m.Partition == "" {
+		return Result{}, errors.New("projection: redis mutation without a partition")
+	}
 	kind := "upsert"
 	if m.Withdraw {
 		kind = "withdraw"
 	}
-	keys := []string{keyEpoch, keyGseq, keySeq, keyActive, keyView, keyExpiry, keyCursors, keyLog, fencePref + m.EpisodeID}
+	keys := []string{keyEpoch, keyGseq, keySeq, keyActive, keyView, keyExpiry, keyCursors, keyLog, fencePref + m.EpisodeID, keyPepoch}
 	args := []any{
 		strconv.FormatUint(m.StreamSeq, 10), m.EpisodeID, m.Revision, kind, m.View,
 		m.ExpiresAtMS, string(m.Signal), string(m.Change), s.cfg.FenceTTL.Milliseconds(), s.cfg.LogLength,
+		m.Partition, signals.FormatEpoch(m.Epoch),
 	}
-	raw, err := applyScript.Run(ctx, s.rdb, keys, args...).Slice()
+	res, err := runScript(ctx, s.rdb, applyScript, keys, args)
 	if err != nil {
 		return Result{}, fmt.Errorf("projection: apply: %w", err)
 	}
-	if len(raw) != 2 {
-		return Result{}, fmt.Errorf("projection: apply returned %v", raw)
+	return res, nil
+}
+
+// raiseAttempts bounds one Raise: the first read and up to three re-reads
+// after the maintenance prune changed a candidate in between.
+const raiseAttempts = 4
+
+// errRaiseRetry reports that a raise candidate changed between the read and
+// the validate-and-apply script, which then wrote nothing.
+var errRaiseRetry = errors.New("projection: raise candidates changed")
+
+// Raise applies an epoch marker in two phases. Go reads the active
+// episodes the raise would close with their revisions and expiries and
+// builds their withdrawals (signals.CloseWithdrawal, as history does); one
+// script then re-validates every candidate and applies the marker
+// atomically, or writes nothing. Only the maintenance prune can change the
+// candidates in between: the consumer host is the single writer, so no new
+// candidate can appear. A changed candidate is re-read up to three times,
+// then Raise fails and the consumer retries the message.
+func (s *Redis) Raise(ctx context.Context, mk EpochMarker) (Result, error) {
+	if mk.StreamSeq == 0 || mk.Partition == "" || mk.Epoch <= 0 {
+		return Result{}, fmt.Errorf("projection: invalid epoch marker %+v", mk)
 	}
-	res := Result{StreamGap: raw[1] == int64(1)}
+	for attempt := range raiseAttempts {
+		cands, err := s.raiseCandidates(ctx, mk)
+		if err != nil {
+			return Result{}, err
+		}
+		res, err := s.applyRaise(ctx, mk, cands)
+		if !errors.Is(err, errRaiseRetry) {
+			res.Retries = attempt
+			return res, err
+		}
+	}
+	return Result{}, fmt.Errorf("projection: raise of partition %s: candidates still changing after %d attempts", mk.Partition, raiseAttempts)
+}
+
+// raiseCandidate is an active episode a raise closes, as Go read it.
+type raiseCandidate struct {
+	id          string
+	revision    string // the revision fence as read, re-validated by the script
+	nextRev     int64
+	expiresAtMS int64
+}
+
+// raiseCandidates reads the active episodes of the marker's partition
+// opened under an older epoch that had not expired at the marker's time,
+// in episode order.
+func (s *Redis) raiseCandidates(ctx context.Context, mk EpochMarker) ([]raiseCandidate, error) {
+	ids, err := s.rdb.HKeys(ctx, keyActive).Result()
+	if err != nil {
+		return nil, fmt.Errorf("projection: raise read: %w", err)
+	}
+	ids = slices.DeleteFunc(ids, func(id string) bool { return !mk.closes(id) })
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	slices.Sort(ids)
+	expiries := make([]*redis.FloatCmd, len(ids))
+	revisions := make([]*redis.StringCmd, len(ids))
+	if _, err := s.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for i, id := range ids {
+			expiries[i] = p.ZScore(ctx, keyExpiry, id)
+			revisions[i] = p.Get(ctx, fencePref+id)
+		}
+		return nil
+	}); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, fmt.Errorf("projection: raise read: %w", err)
+	}
+	var out []raiseCandidate
+	for i, id := range ids {
+		x, err := expiries[i].Result()
+		if errors.Is(err, redis.Nil) {
+			continue // pruned since HKEYS
+		}
+		if err != nil {
+			return nil, fmt.Errorf("projection: raise read expiry of %s: %w", id, err)
+		}
+		if int64(x) < mk.AtMS {
+			continue
+		}
+		rev, err := revisions[i].Result()
+		if err != nil {
+			return nil, fmt.Errorf("projection: raise read revision of active %s: %w", id, err)
+		}
+		n, err := strconv.ParseInt(rev, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("projection: raise revision of %s: %w", id, err)
+		}
+		out = append(out, raiseCandidate{id: id, revision: rev, nextRev: n + 1, expiresAtMS: int64(x)})
+	}
+	return out, nil
+}
+
+// applyRaise runs the validate-and-apply script for candidates read by
+// raiseCandidates.
+func (s *Redis) applyRaise(ctx context.Context, mk EpochMarker, cands []raiseCandidate) (Result, error) {
+	keys := make([]string, 0, 9+len(cands))
+	keys = append(keys, keyEpoch, keyGseq, keySeq, keyActive, keyView, keyExpiry, keyCursors, keyLog, keyPepoch)
+	args := make([]any, 0, 5+5*len(cands))
+	args = append(args, strconv.FormatUint(mk.StreamSeq, 10), mk.Partition, signals.FormatEpoch(mk.Epoch),
+		s.cfg.FenceTTL.Milliseconds(), s.cfg.LogLength)
+	for _, c := range cands {
+		keys = append(keys, fencePref+c.id)
+		args = append(args, c.id, c.revision, strconv.FormatInt(c.nextRev, 10), strconv.FormatInt(c.expiresAtMS, 10),
+			string(mk.closeChange(c.id, c.nextRev, c.expiresAtMS)))
+	}
+	res, err := runScript(ctx, s.rdb, raiseScript, keys, args)
+	if errors.Is(err, errRaiseRetry) {
+		return Result{}, err
+	}
+	if err != nil {
+		return Result{}, fmt.Errorf("projection: raise: %w", err)
+	}
+	if res.Outcome == Raised {
+		res.Closed = len(cands)
+	}
+	return res, nil
+}
+
+// scriptOutcomes maps the outcomes the apply and raise scripts return.
+var scriptOutcomes = map[string]Outcome{
+	"dup": Duplicate, "epoch_fenced": EpochFenced, "fenced": Fenced,
+	"inactive": Inactive, "applied": Applied, "raised": Raised,
+}
+
+// runScript runs a script that returns {outcome, stream_gap}.
+func runScript(ctx context.Context, rdb *redis.Client, script *redis.Script, keys []string, args []any) (Result, error) {
+	raw, err := script.Run(ctx, rdb, keys, args...).Slice()
+	if err != nil {
+		return Result{}, err
+	}
+	if len(raw) != 2 {
+		return Result{}, fmt.Errorf("script returned %v", raw)
+	}
 	switch raw[0] {
 	case "noepoch":
 		return Result{}, ErrNoEpoch
-	case "dup":
-		res.Outcome = Duplicate
-	case "fenced":
-		res.Outcome = Fenced
-	case "inactive":
-		res.Outcome = Inactive
-	case "applied":
-		res.Outcome = Applied
-	default:
-		return Result{}, fmt.Errorf("projection: apply returned outcome %v", raw[0])
+	case "retry":
+		return Result{}, errRaiseRetry
 	}
-	return res, nil
+	outcome, ok := scriptOutcomes[str(raw[0])]
+	if !ok {
+		return Result{}, fmt.Errorf("script returned outcome %v", raw[0])
+	}
+	return Result{Outcome: outcome, StreamGap: raw[1] == int64(1)}, nil
 }
 
 // Prune removes up to limit signals that expired before nowMS.

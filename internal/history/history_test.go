@@ -35,40 +35,62 @@ func TestNetMoved(t *testing.T) {
 	}
 }
 
+// signalTablesLock is the advisory lock every test holds while it uses the
+// signal tables: the history and projection packages both clear them, and
+// go test runs packages in parallel. internal/projection uses the same key.
+const signalTablesLock = 7240501
+
 // testPool connects to ARB_TEST_POSTGRES_DSN: a disposable, migrated
-// database whose signal tables the test truncates.
+// database whose signal tables the test clears. The fixtures' partition
+// synthetic_BTC starts fenced to epoch 1, the epoch of the fixtures.
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := os.Getenv("ARB_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("ARB_TEST_POSTGRES_DSN not set")
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clear := func() error {
-		_, err := pool.Exec(context.Background(),
-			`DELETE FROM arb.signal_events; DELETE FROM arb.signal_episodes;
-			 DELETE FROM arb.signal_history_gaps; DELETE FROM arb.signal_consumer_offsets`)
-		return err
-	}
-	if err := clear(); err != nil {
+	lock, err := pool.Acquire(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := lock.Exec(ctx, `SELECT pg_advisory_lock($1)`, signalTablesLock); err != nil {
+		t.Fatal(err)
+	}
+	clear := func() error {
+		_, err := pool.Exec(ctx,
+			`DELETE FROM arb.signal_events; DELETE FROM arb.signal_episodes;
+			 DELETE FROM arb.signal_history_gaps; DELETE FROM arb.signal_consumer_offsets;
+			 DELETE FROM arb.signal_partition_epochs`)
+		return err
 	}
 	// Leave the shared stack as found: the lifecycle scenarios run next.
 	t.Cleanup(func() {
 		if err := clear(); err != nil {
 			t.Error(err)
 		}
+		if _, err := lock.Exec(ctx, `SELECT pg_advisory_unlock($1)`, signalTablesLock); err != nil {
+			t.Error(err)
+		}
+		lock.Release()
 		pool.Close()
 	})
+	if err := clear(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO arb.signal_partition_epochs (partition, epoch) VALUES ('synthetic_BTC', 1)`); err != nil {
+		t.Fatal(err)
+	}
 	return pool
 }
 
 func upsertEvent(t *testing.T, id string, rev int64, fill, net string, at int64) signals.Event {
 	t.Helper()
-	return mustDecode(t, engine.Upsert{Type: signals.TypeUpsert, Epoch: "e1", Signal: engine.Signal{
+	return mustDecode(t, engine.Upsert{Type: signals.TypeUpsert, Epoch: "1", Signal: engine.Signal{
 		EpisodeID: id, Revision: rev, PresetVersion: "p1", RequestedQuote: "100", Fill: fill,
 		NetProfitQuote: net, FirstSeenMS: 1000, LastSeenMS: at, CalculatedAtMS: at, ExpiresAtMS: at + 500,
 	}})
@@ -77,7 +99,7 @@ func upsertEvent(t *testing.T, id string, rev int64, fill, net string, at int64)
 func withdrawEvent(t *testing.T, id string, rev int64, at int64) signals.Event {
 	t.Helper()
 	return mustDecode(t, engine.Withdrawal{
-		Type: signals.TypeWithdraw, Epoch: "e1", EpisodeID: id, Revision: rev,
+		Type: signals.TypeWithdraw, Epoch: "1", EpisodeID: id, Revision: rev,
 		WithdrawnAtMS: at, ExpiresAtMS: at + 100, Reason: "no_opportunity",
 	})
 }
@@ -158,6 +180,8 @@ func TestWriterIsIdempotentAndRecordsStreamGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	refreshes := 0
+	w.RequestRefresh = func() { refreshes++ }
 	ctx := context.Background()
 	first := upsertEvent(t, "a", 1, "full", "1", 1000)
 	for range 3 { // a redelivery after a crash before ack
@@ -177,6 +201,9 @@ func TestWriterIsIdempotentAndRecordsStreamGaps(t *testing.T) {
 	}
 	if gaps != 1 || from != 6 || to != 8 || lost != 3 {
 		t.Fatalf("stream gaps=%d range %d-%d lost %d, want one gap 6-8 lost 3", gaps, from, to, lost)
+	}
+	if refreshes != 1 {
+		t.Fatalf("refresh requests after the gap %d, want 1", refreshes)
 	}
 
 	// A recreated stream starts again at 1: the event is stored, not
@@ -230,5 +257,77 @@ func TestBadSubjectIsPermanent(t *testing.T) {
 	err := w.Handle(context.Background(), upsertEvent(t, "x", 1, "full", "1", 1), signals.Delivery{Subject: "other", StreamSeq: 1})
 	if !errors.Is(err, signals.ErrPermanent) {
 		t.Fatalf("err %v, want permanent", err)
+	}
+}
+
+func markerEvent(t *testing.T, partition string, epoch, atMS int64) signals.Event {
+	t.Helper()
+	_, _, data, err := signals.NewMarker(partition, epoch, atMS).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := signals.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+func TestWriterFenceCountsDropsAndRefreshesOnHigherEpoch(t *testing.T) {
+	pool := testPool(t)
+	w, err := NewWriter(pool, "history", DefaultMateriality(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshes := 0
+	w.RequestRefresh = func() { refreshes++ }
+	ctx := context.Background()
+	at := func(subjectType string, seq uint64) signals.Delivery {
+		return signals.Delivery{Subject: signals.Subject(subjectType, "q"), StreamSeq: seq}
+	}
+	upsert := func(epoch, id string) signals.Event {
+		return mustDecode(t, engine.Upsert{Type: signals.TypeUpsert, Epoch: epoch, Signal: engine.Signal{
+			EpisodeID: id, Revision: 1, PresetVersion: "p1", RequestedQuote: "100", Fill: "full",
+			NetProfitQuote: "1", FirstSeenMS: 1000, LastSeenMS: 1000, CalculatedAtMS: 1000, ExpiresAtMS: 1500,
+		}})
+	}
+	steps := []struct {
+		name      string
+		ev        signals.Event
+		d         signals.Delivery
+		refreshes int
+	}{
+		{"mutation without a stored epoch is dropped and asks for a refresh", upsert("1", "1.q.p1.100-a"), at(signals.TypeUpsert, 1), 1},
+		{"legacy mutation is dropped without a refresh", upsert("0123456789abcdef", "0123456789abcdef.q.p1.100-b"), at(signals.TypeUpsert, 2), 1},
+		{"marker raises over the counters-only row", markerEvent(t, "q", 5, 1000), at(signals.TypeEpoch, 3), 1},
+		{"same-epoch mutation is applied", upsert("5", "5.q.p1.100-c"), at(signals.TypeUpsert, 4), 1},
+		{"higher-epoch mutation is dropped and asks for a refresh", upsert("9", "9.q.p1.100-d"), at(signals.TypeUpsert, 5), 2},
+	}
+	for _, s := range steps {
+		if err := w.Handle(ctx, s.ev, s.d); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if refreshes != s.refreshes {
+			t.Fatalf("%s: %d refresh requests, want %d", s.name, refreshes, s.refreshes)
+		}
+	}
+	var epoch, fenced, lastSeq int64
+	if err := pool.QueryRow(ctx, `SELECT epoch, fenced_count, last_fenced_seq FROM arb.signal_partition_epochs WHERE partition = 'q'`).Scan(&epoch, &fenced, &lastSeq); err != nil {
+		t.Fatal(err)
+	}
+	if epoch != 5 || fenced != 3 || lastSeq != 5 {
+		t.Fatalf("partition q epoch %d fenced %d last %d, want 5, 3, 5", epoch, fenced, lastSeq)
+	}
+	var episodes, owner int64
+	if err := pool.QueryRow(ctx, `SELECT count(*), max(owner_epoch) FROM arb.signal_episodes WHERE partition = 'q'`).Scan(&episodes, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if episodes != 1 || owner != 5 {
+		t.Fatalf("partition q has %d episodes with owner epoch %d, want 1 under 5", episodes, owner)
+	}
+
+	err = w.Handle(ctx, markerEvent(t, "other", 6, 1000), at(signals.TypeEpoch, 6))
+	if !errors.Is(err, signals.ErrPermanent) {
+		t.Fatalf("marker on another partition's subject: %v, want permanent", err)
 	}
 }
