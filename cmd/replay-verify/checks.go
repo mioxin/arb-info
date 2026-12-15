@@ -18,6 +18,7 @@ import (
 	"github.com/mioxin/arb-info/internal/archive"
 	"github.com/mioxin/arb-info/internal/book"
 	"github.com/mioxin/arb-info/internal/marketdata"
+	"github.com/mioxin/arb-info/internal/marketdata/formats"
 	"github.com/mioxin/arb-info/internal/marketdata/synthetic"
 	"github.com/mioxin/arb-info/internal/marketmetrics"
 )
@@ -70,8 +71,11 @@ func (c *checker) nearOutage(at int64) bool {
 	return false
 }
 
+// registry is the format registry the replay checks resolve segments against.
+var registry = formats.Registry()
+
 func (c *checker) replay(m archive.Market, at int64) (archive.Result, error) {
-	return archive.Replay(c.ctx, c.h.store, m, at, time.Now().UnixMilli())
+	return archive.Replay(c.ctx, c.h.store, registry, m, at, time.Now().UnixMilli())
 }
 
 func loadControl(path string) ([]synthetic.Control, error) {
@@ -192,9 +196,13 @@ func (c *checker) structureChecks(m archive.Market) error {
 		return nil
 	}
 	first := mfs[0]
-	start, err := archive.Checkpoint(c.ctx, c.h.store, first.SegmentKey())
+	saved, err := archive.Checkpoint(c.ctx, c.h.store, registry, first.SegmentKey())
 	if err != nil {
 		return err
+	}
+	start, ok := saved.Value.(book.Saved)
+	if !ok {
+		return fmt.Errorf("segment %s: checkpoint format %s is not %s", first.SegmentKey(), saved.Format, archive.FormatBinanceDepth)
 	}
 	res, err := c.replay(m, first.OpenMS)
 	if err != nil {
@@ -213,18 +221,18 @@ func (c *checker) structureChecks(m archive.Market) error {
 		if b.RunID != a.RunID || b.Index != a.Index+1 {
 			continue
 		}
-		end, err1 := archive.ReplaySegment(c.ctx, c.h.store, a.SegmentKey())
-		next, err2 := archive.Checkpoint(c.ctx, c.h.store, b.SegmentKey())
+		end, err1 := archive.ReplaySegment(c.ctx, c.h.store, registry, a.SegmentKey())
+		nextSaved, err2 := archive.Checkpoint(c.ctx, c.h.store, registry, b.SegmentKey())
 		if err1 != nil || err2 != nil {
 			return fmt.Errorf("segment pair %d: %v %v", a.Index, err1, err2)
 		}
 		pairs++
-		if reflect.DeepEqual(end, next) {
+		if reflect.DeepEqual(end, nextSaved) {
 			agreeing++
 		} else if firstBad == "" {
 			firstBad = fmt.Sprintf("index %d", a.Index)
 		}
-		if len(next.Buffer) > 0 && !next.Snapshotted {
+		if next, ok := nextSaved.Value.(book.Saved); ok && len(next.Buffer) > 0 && !next.Snapshotted {
 			syncing++
 		}
 	}
@@ -380,11 +388,11 @@ func (c *checker) retentionCheck(m archive.Market) error {
 		return err
 	}
 	survivorsYoung := !slices.ContainsFunc(left, func(k string) bool { return openOf(k) < boundary.OpenMS })
-	before, err := archive.Replay(c.ctx, c.h.store, m, mfs[1].OpenMS+segMS/2, now)
+	before, err := archive.Replay(c.ctx, c.h.store, registry, m, mfs[1].OpenMS+segMS/2, now)
 	if err != nil {
 		return err
 	}
-	at, err := archive.Replay(c.ctx, c.h.store, m, boundary.OpenMS, now)
+	at, err := archive.Replay(c.ctx, c.h.store, registry, m, boundary.OpenMS, now)
 	if err != nil {
 		return err
 	}

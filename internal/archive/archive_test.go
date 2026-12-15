@@ -1,10 +1,13 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +15,8 @@ import (
 
 	"github.com/mioxin/arb-info/internal/book"
 )
+
+var formats = NewFormats(BinanceDepth)
 
 var market = Market{Exchange: "binance", Instrument: "BTC/USDT"}
 
@@ -47,37 +52,33 @@ type harness struct {
 	t     *testing.T
 	store *MemStore
 	w     *Writer
-	b     *book.Book
+	r     Reducer
 	now   int64
 }
 
 func newHarness(t *testing.T, queue int) *harness {
 	h := &harness{t: t, store: NewMemStore(), now: 9_500}
-	h.b = book.New(book.Config{Venue: "binance", Instrument: "BTC/USDT", Epoch: "e1", MaxAgeMS: 10_000})
+	h.r = NewBinanceReducer(book.New(book.Config{Venue: "binance", Instrument: "BTC/USDT", Epoch: "e1", MaxAgeMS: 10_000}))
 	h.w = NewWriter(WriterConfig{
 		Store: h.store, Market: market, RunID: "00000000000000aa",
 		SegmentDuration: segMS * time.Millisecond, Lateness: 200 * time.Millisecond,
 		QueueLen: queue, UploadBudget: 50 * time.Millisecond,
 		NowMS: func() int64 { return h.now },
 	})
-	h.w.Start(h.b.Save())
+	h.w.Start(h.r.Save())
 	return h
 }
 
 func (h *harness) feed(line []byte, at int64) {
 	if h.w.Due(at, len(line)) {
-		h.w.Rotate(at, h.b.Save())
+		h.w.Rotate(at, h.r.Save())
 	}
-	var e book.Event
-	if err := json.Unmarshal(line, &e); err != nil {
+	rec, err := h.r.Decode(line)
+	if err != nil {
 		h.t.Fatal(err)
 	}
-	_ = h.b.Apply(e)
-	first, last := e.U, e.UEnd
-	if e.Kind == book.KindSnapshot {
-		first, last = e.LastUpdateID, e.LastUpdateID
-	}
-	h.w.Append(line, at, e.Epoch, first, last, e.Kind == book.KindDelta || e.Kind == book.KindSnapshot)
+	_ = h.r.Apply(rec)
+	h.w.Append(line, at, rec.Epoch, rec.FirstSeq, rec.LastSeq, rec.HasSeq)
 	h.now = max(h.now, at)
 }
 
@@ -115,7 +116,7 @@ func segments(t *testing.T, s *MemStore) []string {
 
 func replay(t *testing.T, s Store, at int64) Result {
 	t.Helper()
-	res, err := Replay(context.Background(), s, market, at, at)
+	res, err := Replay(context.Background(), s, formats, market, at, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,11 +152,11 @@ func TestReplayReproducesEveryIntermediateBook(t *testing.T) {
 		t.Fatalf("empty-state replay: %+v", res)
 	}
 	for k := 0; k+1 < len(segs); k++ {
-		end, err := ReplaySegment(context.Background(), h.store, segs[k])
+		end, err := ReplaySegment(context.Background(), h.store, formats, segs[k])
 		if err != nil {
 			t.Fatal(err)
 		}
-		next, err := Checkpoint(context.Background(), h.store, segs[k+1])
+		next, err := Checkpoint(context.Background(), h.store, formats, segs[k+1])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -235,11 +236,11 @@ func TestRetentionBoundary(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("pruned %d (%v), want exactly the first segment", n, err)
 	}
-	res, err := Replay(context.Background(), h.store, market, mfs[0].OpenMS+50, now)
+	res, err := Replay(context.Background(), h.store, formats, market, mfs[0].OpenMS+50, now)
 	if err != nil || res.Exact || res.Reason != ReasonRetention || res.ResumeAtMS != mfs[1].OpenMS {
 		t.Fatalf("before the boundary: %+v %v", res, err)
 	}
-	res, err = Replay(context.Background(), h.store, market, mfs[1].OpenMS+50, now)
+	res, err = Replay(context.Background(), h.store, formats, market, mfs[1].OpenMS+50, now)
 	if err != nil || !res.Exact {
 		t.Fatalf("after the boundary: %+v %v", res, err)
 	}
@@ -318,7 +319,7 @@ func TestSilentSegmentsRotateAndLateRecordsAreIncomplete(t *testing.T) {
 	}
 	for range 3 {
 		h.now += segMS + 200
-		h.w.Tick(h.b.Save)
+		h.w.Tick(h.r.Save)
 	}
 	// A record stamped before the current segment opened arrives late.
 	late := []byte(fmt.Sprintf(`{"kind":"delta","epoch":"e1","U":103,"u":103,"E":%d,"b":[["70","1"]],"a":[],"receivedAtMs":%d}`, at[2]+99, at[2]+100))
@@ -377,9 +378,9 @@ func TestShutdownDrainIsBoundedWithStorageDown(t *testing.T) {
 	store := NewMemStore()
 	store.Fail = errors.New("s3 down")
 	w := NewWriter(WriterConfig{Store: store, Market: market, SegmentDuration: time.Second, UploadBudget: time.Hour})
-	b := book.New(book.Config{Epoch: "e1", MaxAgeMS: 1000})
-	w.Start(b.Save())
-	w.Rotate(w.cfg.NowMS()+1, b.Save())
+	r := NewBinanceReducer(book.New(book.Config{Epoch: "e1", MaxAgeMS: 1000}))
+	w.Start(r.Save())
+	w.Rotate(w.cfg.NowMS()+1, r.Save())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { w.Run(ctx, 200*time.Millisecond); close(done) }()
@@ -400,8 +401,10 @@ func TestShutdownDrainIsBoundedWithStorageDown(t *testing.T) {
 // would reject is never stored and reported as written: the writer fails it
 // and records the interval as incomplete.
 func TestOversizeCheckpointFailsAtWriteTime(t *testing.T) {
-	saved := book.New(book.Config{Epoch: "e1", MaxAgeMS: 1000}).Save()
-	saved.RetiredEpochs = []string{strings.Repeat("x", maxSegmentBytes)}
+	saved := NewBinanceReducer(book.New(book.Config{Epoch: "e1", MaxAgeMS: 1000})).Save()
+	value := saved.Value.(book.Saved)
+	value.RetiredEpochs = []string{strings.Repeat("x", maxSegmentBytes)}
+	saved.Value = value
 	if _, _, err := encodeSegment(saved, nil); !errors.Is(err, errOversize) {
 		t.Fatalf("oversize header encoded: %v", err)
 	}
@@ -417,4 +420,131 @@ func TestOversizeCheckpointFailsAtWriteTime(t *testing.T) {
 	if keys := segments(t, store); len(keys) != 0 {
 		t.Fatalf("oversize segment stored: %v", keys)
 	}
+}
+
+// goldenDir holds a binance-depth-v1 segment and manifest written by the
+// pre-seam code (c17c686), with the states that code published.
+const goldenDir = "../../testdata/archive/binance-depth-v1"
+
+var goldenLines = []string{
+	`{"kind":"delta","epoch":"e1","U":99,"u":101,"E":1001,"b":[["99.5","1"]],"a":[],"receivedAtMs":1002}`,
+	`{"kind":"snapshot","epoch":"e1","lastUpdateId":100,"E":1003,"bids":[["99","2"],["98.5","1"]],"asks":[["100","1"],["101","3"]],"receivedAtMs":1004}`,
+	`{"kind":"delta","epoch":"e1","U":102,"u":103,"E":1005,"b":[["99","0"]],"a":[["100.5","2"]],"receivedAtMs":1006}`,
+	`not json`,
+	`{"kind":"interrupt","reason":"reconnect","receivedAtMs":1008}`,
+	`{"kind":"epoch","epoch":"e2","receivedAtMs":1009}`,
+	`{"kind":"snapshot","epoch":"e2","lastUpdateId":200,"E":1010,"bids":[["97","1"]],"asks":[["102","1"]],"receivedAtMs":1011}`,
+}
+
+// TestBinanceDepthGoldenSegment pins binance-depth-v1 to the bytes the
+// pre-seam code wrote: the current writer produces the same segment and
+// manifest from the same records, and replay reads the stored segment to
+// the states the old code published.
+func TestBinanceDepthGoldenSegment(t *testing.T) {
+	const name = "0000000001000-00000000000000aa-000000"
+	golden := Market{Exchange: "binance", Instrument: "BTC/USDT"}
+	stored := map[string][]byte{}
+	for _, suffix := range []string{segmentSuffix, manifestSuffix} {
+		data, err := os.ReadFile(filepath.Join(goldenDir, name+suffix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored[golden.Prefix()+name+suffix] = data
+	}
+
+	now := int64(1_000)
+	store := NewMemStore()
+	w := NewWriter(WriterConfig{Store: store, Market: golden, RunID: "00000000000000aa",
+		SegmentDuration: time.Hour, NowMS: func() int64 { return now }})
+	r := NewBinanceReducer(book.New(book.Config{Mode: "synthetic", Venue: "binance", Instrument: "BTC/USDT",
+		BaseAssetID: "synthetic:BTC", QuoteAssetID: "synthetic:USDT", CatalogVersion: 1, Epoch: "e1", MaxAgeMS: 10_000}))
+	w.Start(r.Save())
+	for _, l := range goldenLines {
+		rec, err := r.Decode([]byte(l))
+		if err != nil {
+			w.Append([]byte(l), w.LastAt(), "", 0, 0, false)
+			continue
+		}
+		_ = r.Apply(rec)
+		w.Append([]byte(l), rec.AtMS, rec.Epoch, rec.FirstSeq, rec.LastSeq, rec.HasSeq)
+	}
+	now = 2_000
+	w.Finish()
+	w.Run(context.Background(), time.Second)
+	// Compare content, not compressed bytes: the zstd output may change
+	// with the compressor version while the format stays the same.
+	key := golden.Prefix() + name
+	gotSeg, err := store.Get(context.Background(), key+segmentSuffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPlain, err1 := zstdDecoder().DecodeAll(gotSeg, nil)
+	wantPlain, err2 := zstdDecoder().DecodeAll(stored[key+segmentSuffix], nil)
+	if err1 != nil || err2 != nil || !bytes.Equal(gotPlain, wantPlain) {
+		t.Fatalf("segment content differs from the pre-seam content (%v %v):\n got %s\nwant %s", err1, err2, gotPlain, wantPlain)
+	}
+	gotMf, err := store.Get(context.Background(), key+manifestSuffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := maskBlob(t, gotMf), maskBlob(t, stored[key+manifestSuffix]); !reflect.DeepEqual(a, b) {
+		t.Fatalf("manifest differs from the pre-seam manifest:\n got %+v\nwant %+v", a, b)
+	}
+
+	var expected struct {
+		AtMS     int64      `json:"at_ms"`
+		State    book.State `json:"state"`
+		MidAtMS  int64      `json:"mid_at_ms"`
+		MidState book.State `json:"mid_state"`
+	}
+	raw, err := os.ReadFile(filepath.Join(goldenDir, "expected.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &expected); err != nil {
+		t.Fatal(err)
+	}
+	old := NewMemStore()
+	for key, data := range stored {
+		if err := old.Put(context.Background(), key, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		at   int64
+		want book.State
+	}{{expected.MidAtMS, expected.MidState}, {expected.AtMS, expected.State}} {
+		res, err := Replay(context.Background(), old, formats, golden, c.at, c.at)
+		if err != nil || !res.Exact || !reflect.DeepEqual(*res.State, c.want) {
+			t.Fatalf("replay of the stored segment at %d: err=%v res=%+v want %+v", c.at, err, res, c.want)
+		}
+	}
+}
+
+// TestReplayCutFollowsTheLiveDecodeRule checks that a line the reducer
+// cannot decode never ends the replayed prefix, whatever time it appears
+// to carry: the live loop archived it without moving its clock.
+func TestReplayCutFollowsTheLiveDecodeRule(t *testing.T) {
+	h := newHarness(t, 4)
+	h.feed([]byte(`{"kind":"snapshot","epoch":"e1","lastUpdateId":100,"E":10000,"bids":[["99","2"]],"asks":[["100","1"]],"receivedAtMs":10001}`), 10_001)
+	h.w.Append([]byte(`{"kind":"bogus","receivedAtMs":99999999}`), h.w.LastAt(), "e1", 0, 0, false)
+	h.feed([]byte(`{"kind":"delta","epoch":"e1","U":101,"u":101,"E":10002,"b":[["98","1"]],"a":[],"receivedAtMs":10003}`), 10_003)
+	h.now = 20_000
+	h.w.Finish()
+	h.w.Run(context.Background(), time.Second)
+	res := replay(t, h.store, 10_003)
+	if !res.Exact || res.Applied != 3 || res.Rejected != 1 || len(res.State.Bids) != 2 {
+		t.Fatalf("replay past an undecodable line: %+v", res)
+	}
+}
+
+// maskBlob decodes a manifest without the fields derived from compressed bytes.
+func maskBlob(t *testing.T, raw []byte) Manifest {
+	t.Helper()
+	var mf Manifest
+	if err := json.Unmarshal(raw, &mf); err != nil {
+		t.Fatal(err)
+	}
+	mf.SHA256, mf.Bytes = "", 0
+	return mf
 }

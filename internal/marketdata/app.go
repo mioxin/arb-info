@@ -18,6 +18,7 @@ import (
 
 	"github.com/mioxin/arb-info/internal/archive"
 	"github.com/mioxin/arb-info/internal/book"
+	"github.com/mioxin/arb-info/internal/marketdata/formats"
 	"github.com/mioxin/arb-info/internal/marketdata/synthetic"
 	"github.com/mioxin/arb-info/internal/marketmetrics"
 	"github.com/mioxin/arb-info/internal/service"
@@ -35,12 +36,16 @@ type FeedsFile struct {
 // MarketConfig is one feed. Only synthetic feeds exist until a venue use
 // is admitted (docs/decisions/collector.md).
 type MarketConfig struct {
-	Exchange     string           `json:"exchange"`
-	Instrument   string           `json:"instrument"`
-	AssetID      string           `json:"asset_id"`
-	BaseAssetID  string           `json:"base_asset_id"`
-	QuoteAssetID string           `json:"quote_asset_id"`
-	Synthetic    synthetic.Config `json:"synthetic"`
+	Exchange     string `json:"exchange"`
+	Instrument   string `json:"instrument"`
+	AssetID      string `json:"asset_id"`
+	BaseAssetID  string `json:"base_asset_id"`
+	QuoteAssetID string `json:"quote_asset_id"`
+	// Format is the archive record format (default binance-depth-v1). It
+	// is validated but not yet used to pick the reducer: the synthetic feed
+	// writes binance-depth-v1 only until the per-venue encoders land.
+	Format    string           `json:"format,omitempty"`
+	Synthetic synthetic.Config `json:"synthetic"`
 }
 
 // LoadFeeds reads and validates the feeds file.
@@ -65,6 +70,9 @@ func LoadFeeds(path string) (FeedsFile, error) {
 		if m.Exchange == "" || m.Instrument == "" || m.AssetID == "" || seen[key] {
 			return FeedsFile{}, fmt.Errorf("feeds %s: market %q is incomplete or repeated", path, key)
 		}
+		if m.Format != "" && m.Format != archive.FormatBinanceDepth {
+			return FeedsFile{}, fmt.Errorf("feeds %s: market %q: the synthetic feed cannot write format %q", path, key, m.Format)
+		}
 		seen[key] = true
 	}
 	return f, nil
@@ -79,6 +87,8 @@ type Options struct {
 	MetricsURL      string
 	SegmentDuration time.Duration
 	PruneInterval   time.Duration
+	// Reannounce is how often an unchanged book state is republished.
+	Reannounce time.Duration
 	// ControlDir, when set, receives <exchange>.ndjson control data from
 	// the synthetic feeds (acceptance only).
 	ControlDir string
@@ -107,7 +117,14 @@ func Build(ctx context.Context) (service.App, error) {
 	opts := Options{
 		Feeds: feeds, NATSURL: os.Getenv("NATS_URL"), Store: store,
 		MetricsURL: os.Getenv("METRICS_URL"), ControlDir: os.Getenv("SYNTHETIC_CONTROL_DIR"),
-		SegmentDuration: time.Minute, PruneInterval: 5 * time.Minute,
+		SegmentDuration: time.Minute, PruneInterval: 5 * time.Minute, Reannounce: time.Second,
+	}
+	if raw := os.Getenv("BOOK_REANNOUNCE"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || (d != 0 && d < sampleLag) {
+			return service.App{}, fmt.Errorf("invalid BOOK_REANNOUNCE: want 0 or a duration of at least %v", sampleLag)
+		}
+		opts.Reannounce = d
 	}
 	if raw := os.Getenv("ARCHIVE_SEGMENT_SECONDS"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -169,11 +186,12 @@ func New(opts Options) (service.App, error) {
 			Market:  market,
 			Subject: "book.state.v1." + partition,
 			Feed:    feed,
-			Book: book.New(book.Config{
+			Reducer: archive.NewBinanceReducer(book.New(book.Config{
 				Mode: opts.Feeds.Mode, Venue: m.Exchange, Instrument: m.Instrument,
 				BaseAssetID: m.BaseAssetID, QuoteAssetID: m.QuoteAssetID,
 				CatalogVersion: opts.Feeds.CatalogVersion, Epoch: feed.Epoch(), MaxAgeMS: opts.Feeds.MaxAgeMS,
-			}),
+			})),
+			Reannounce: opts.Reannounce,
 			Writer: archive.NewWriter(archive.WriterConfig{
 				Store: opts.Store, Market: market, RunID: runID,
 				SegmentDuration: opts.SegmentDuration, Logger: opts.Logger,
@@ -181,6 +199,15 @@ func New(opts Options) (service.App, error) {
 			Publish: nc.Publish,
 			Logger:  opts.Logger,
 		})
+	}
+	// A segment of a format replay cannot restore would be written fine and
+	// then never replay: refuse to start instead.
+	registry := formats.Registry()
+	for _, l := range loops {
+		if f := l.Reducer.Save().Format; registry[f].Restore == nil {
+			closeAll()
+			return service.App{}, fmt.Errorf("marketdata: %s writes archive format %q that replay cannot read", l.Market, f)
+		}
 	}
 	if opts.MetricsURL != "" {
 		agg = marketmetrics.NewAggregator(opts.MetricsURL, func() []marketmetrics.Counter { return counters(loops) }, opts.Logger)
@@ -213,14 +240,15 @@ func New(opts Options) (service.App, error) {
 	mux.HandleFunc("GET /v1/archive/status", func(w http.ResponseWriter, _ *http.Request) {
 		type marketStatus struct {
 			archive.Status
-			Rejected  int64 `json:"rejected_records"`
-			Published int64 `json:"published_states"`
+			Rejected    int64 `json:"rejected_records"`
+			Published   int64 `json:"published_states"`
+			Reannounced int64 `json:"reannounced_states"`
 		}
 		out := struct {
 			Markets []marketStatus `json:"markets"`
 		}{}
 		for _, l := range loops {
-			out.Markets = append(out.Markets, marketStatus{Status: l.Writer.Status(), Rejected: l.Rejected(), Published: l.Published()})
+			out.Markets = append(out.Markets, marketStatus{Status: l.Writer.Status(), Rejected: l.Rejected(), Published: l.Published(), Reannounced: l.Reannounced()})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(out)

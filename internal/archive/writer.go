@@ -10,8 +10,6 @@ import (
 	"log/slog"
 	"sync"
 	"time"
-
-	"github.com/mioxin/arb-info/internal/book"
 )
 
 // WriterConfig configures one market's archive writer.
@@ -60,7 +58,7 @@ type openSegment struct {
 	index   int64
 	openMS  int64
 	closeMS int64
-	saved   book.Saved
+	saved   Saved
 	raw     []byte
 	records int
 	lastAt  int64
@@ -117,12 +115,12 @@ func NewWriter(cfg WriterConfig) *Writer {
 	}
 }
 
-// Start opens the run's first segment from the book's current state.
-func (w *Writer) Start(saved book.Saved) {
+// Start opens the run's first segment from the reducer's current state.
+func (w *Writer) Start(saved Saved) {
 	w.openAt(w.cfg.NowMS(), saved)
 }
 
-func (w *Writer) openAt(openMS int64, saved book.Saved) {
+func (w *Writer) openAt(openMS int64, saved Saved) {
 	w.open = &openSegment{index: w.next, openMS: openMS, saved: saved}
 	w.next++
 }
@@ -140,7 +138,7 @@ func (w *Writer) Due(atMS int64, size int) bool {
 }
 
 // Rotate closes the open segment at closeMS and opens the next one there.
-func (w *Writer) Rotate(closeMS int64, saved book.Saved) {
+func (w *Writer) Rotate(closeMS int64, saved Saved) {
 	closeMS = max(closeMS, w.open.lastAt+1, w.open.openMS+1)
 	w.close(closeMS)
 	w.openAt(closeMS, saved)
@@ -178,7 +176,7 @@ func (w *Writer) Append(line []byte, atMS int64, epoch string, firstSeq, lastSeq
 
 // Tick closes a silent segment once its coverage and lateness have
 // passed on the wall clock, keeping coverage contiguous in quiet markets.
-func (w *Writer) Tick(saved func() book.Saved) {
+func (w *Writer) Tick(saved func() Saved) {
 	now := w.cfg.NowMS()
 	limit := w.open.openMS + w.cfg.SegmentDuration.Milliseconds() + w.cfg.Lateness.Milliseconds()
 	if now >= limit {
@@ -263,13 +261,11 @@ func (w *Writer) upload(ctx context.Context, seg *openSegment) {
 	gap := seg.index == 0 || seg.index != w.lastWritten+1
 	w.mu.Unlock()
 	mf := Manifest{
-		Format: FormatBinanceDepth, Exchange: w.cfg.Market.Exchange, Instrument: w.cfg.Market.Instrument,
+		Format: seg.saved.Format, Exchange: w.cfg.Market.Exchange, Instrument: w.cfg.Market.Instrument,
 		RunID: w.cfg.RunID, Index: seg.index, OpenMS: seg.openMS, CloseMS: seg.closeMS,
 		Records: seg.records, Ranges: append([]SeqRange{}, seg.ranges...),
-		Checkpoint: CheckpointInfo{
-			Epoch: seg.saved.Config.Epoch, BookVersion: seg.saved.BookVersion, Quality: checkpointQuality(seg.saved),
-		},
-		SHA256: sum, Bytes: int64(len(blob)), Gap: gap || len(incomplete) > 0,
+		Checkpoint: seg.saved.Info,
+		SHA256:     sum, Bytes: int64(len(blob)), Gap: gap || len(incomplete) > 0,
 		Incomplete: incomplete, IncompleteTruncated: truncated,
 	}
 	if mf.Ranges == nil {
@@ -310,13 +306,6 @@ func (w *Writer) fail(seg *openSegment, err error) {
 	w.status.LastError = err.Error()
 	w.mu.Unlock()
 	w.markIncomplete(Interval{FromMS: seg.openMS, ToMS: seg.closeMS}, fmt.Sprintf("upload failed: %v", err))
-}
-
-func checkpointQuality(s book.Saved) string {
-	if s.InvalidCause == "" && s.Ready {
-		return book.QualityReady
-	}
-	return book.QualityInvalid
 }
 
 // retry runs op with exponential backoff until it succeeds or ctx ends.
