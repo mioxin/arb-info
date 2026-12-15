@@ -395,3 +395,26 @@ func TestShutdownDrainIsBoundedWithStorageDown(t *testing.T) {
 		t.Fatalf("unwritten segments not recorded: %+v", st)
 	}
 }
+
+// TestOversizeCheckpointFailsAtWriteTime checks that a segment the reader
+// would reject is never stored and reported as written: the writer fails it
+// and records the interval as incomplete.
+func TestOversizeCheckpointFailsAtWriteTime(t *testing.T) {
+	saved := book.New(book.Config{Epoch: "e1", MaxAgeMS: 1000}).Save()
+	saved.RetiredEpochs = []string{strings.Repeat("x", maxSegmentBytes)}
+	if _, _, err := encodeSegment(saved, nil); !errors.Is(err, errOversize) {
+		t.Fatalf("oversize header encoded: %v", err)
+	}
+
+	store := NewMemStore()
+	w := NewWriter(WriterConfig{Store: store, Market: market, SegmentDuration: time.Second})
+	w.Start(saved)
+	w.Finish()
+	w.Run(context.Background(), time.Second)
+	if st := w.Status(); st.Written != 0 || st.Failed != 1 || len(st.RecentIncomplete) != 1 {
+		t.Fatalf("oversize segment not failed: %+v", st)
+	}
+	if keys := segments(t, store); len(keys) != 0 {
+		t.Fatalf("oversize segment stored: %v", keys)
+	}
+}

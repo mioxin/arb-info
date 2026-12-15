@@ -93,3 +93,29 @@ func sameLevels(got []book.Level, want [][2]string) bool {
 	}
 	return true
 }
+
+// TestEpochStaysBoundedAcrossReconnects guards against epoch ids that grow
+// with every reconnect: the book keeps every retired id and the archive
+// writes them into each checkpoint, so growth would eventually make
+// segments too large to replay.
+func TestEpochStaysBoundedAcrossReconnects(t *testing.T) {
+	clock := time.UnixMilli(1_000_000)
+	f := New(Config{
+		Venue: "binance", Seed: 1, Rate: 20,
+		Reconnect: Dur{time.Second}, SyncFor: Dur{100 * time.Millisecond},
+	}, nil, func() time.Time { return clock })
+	f.schedule(clock)
+	first := len(f.Epoch())
+	seen := map[string]bool{f.Epoch(): true}
+	for f.epochN < 1_000 {
+		clock = clock.Add(100 * time.Millisecond)
+		f.Step()
+		seen[f.Epoch()] = true
+	}
+	if got := len(f.Epoch()); got > first+len("-r1000") {
+		t.Fatalf("epoch id grew to %d bytes after %d reconnects", got, f.epochN)
+	}
+	if len(seen) != 1_001 {
+		t.Fatalf("reconnects produced %d distinct epochs, want 1001", len(seen))
+	}
+}

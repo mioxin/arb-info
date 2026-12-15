@@ -55,7 +55,6 @@ MARKET_FEEDS=qa/replay/feeds.json \
 TOPOLOGY_FILE=deploy/topology/demo.json \
 QA_COMPOSE="${compose[*]}" \
 EVIDENCE_DIR="$report" \
-    build/qa-replay/replay-verify 2>&1 | tee "$report/verify.log"
-status=${PIPESTATUS[0]}
+    build/qa-replay/replay-verify 2>&1 | tee "$report/verify.log" || status=$?
 echo "evidence: $report"
-exit "$status"
+exit "${status:-0}"

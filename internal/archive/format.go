@@ -161,15 +161,26 @@ func zstdDecoder() *zstd.Decoder {
 	return decoder
 }
 
-// encodeSegment compresses the header line and the raw record lines.
+// errOversize marks a segment the reader would reject: written anyway it
+// would count as archived yet never replay, so the writer fails it instead.
+var errOversize = errors.New("archive: segment exceeds the replay size limits")
+
+// encodeSegment compresses the header line and the raw record lines. It
+// refuses a segment outside the limits decodeSegment and S3Store.Get accept.
 func encodeSegment(saved book.Saved, raw []byte) ([]byte, string, error) {
 	head, err := json.Marshal(header{Format: FormatBinanceDepth, Checkpoint: saved})
 	if err != nil {
 		return nil, "", err
 	}
+	if len(head)+1 > maxSegmentBytes || len(head)+1+len(raw) > 2*maxSegmentBytes {
+		return nil, "", fmt.Errorf("%w: header %d bytes, records %d bytes", errOversize, len(head), len(raw))
+	}
 	plain := make([]byte, 0, len(head)+1+len(raw))
 	plain = append(append(append(plain, head...), '\n'), raw...)
 	blob := zstdEncoder().EncodeAll(plain, nil)
+	if len(blob) > 2*maxSegmentBytes {
+		return nil, "", fmt.Errorf("%w: compressed %d bytes", errOversize, len(blob))
+	}
 	sum := sha256.Sum256(blob)
 	return blob, hex.EncodeToString(sum[:]), nil
 }

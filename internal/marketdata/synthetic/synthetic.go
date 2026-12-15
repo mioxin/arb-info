@@ -64,6 +64,7 @@ type Feed struct {
 	now     func() time.Time
 	control *bufio.Writer
 
+	base        string // the first epoch; reconnects derive from it
 	epoch       string
 	epochN      int
 	seq         uint64
@@ -105,10 +106,11 @@ func New(cfg Config, control io.Writer, now func() time.Time) *Feed {
 	}
 	var id [4]byte
 	_, _ = crand.Read(id[:])
+	base := cfg.Venue + "-" + hex.EncodeToString(id[:])
 	f := &Feed{
 		cfg: cfg, r: rand.New(rand.NewPCG(cfg.Seed, 1)), now: now,
-		epoch: cfg.Venue + "-" + hex.EncodeToString(id[:]),
-		seq:   1000, mid: cfg.MidCents,
+		base: base, epoch: base,
+		seq: 1000, mid: cfg.MidCents,
 		bids: map[int64]int64{}, asks: map[int64]int64{},
 	}
 	if control != nil {
@@ -192,7 +194,9 @@ func (f *Feed) Step() [][]byte {
 		f.bridged = false
 		old := f.epoch
 		f.epochN++
-		f.epoch = fmt.Sprintf("%s-r%d", old, f.epochN)
+		// Derived from the fixed base, so the id stays short however long
+		// the feed runs.
+		f.epoch = fmt.Sprintf("%s-r%d", f.base, f.epochN)
 		return [][]byte{
 			f.line(map[string]any{"kind": "interrupt", "epoch": old, "reason": "disconnect"}),
 			f.line(map[string]any{"kind": "epoch", "reason": f.epoch}),
