@@ -14,7 +14,7 @@ cp deploy/topology/demo.json "$report/topology.json"
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
 secret() { openssl rand -hex 16; }
 export QA_PG_PORT=$(free_port) QA_REDIS_PORT=$(free_port) QA_NATS_PORT=$(free_port)
-export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret)
+export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
 project="arb-qa-lifecycle-$$"
 compose=(docker compose -p "$project" -f qa/lifecycle/compose.yaml)
 
@@ -33,6 +33,7 @@ echo "PASS build"
 
 echo "== stack ($project) =="
 "${compose[@]}" up -d --wait --wait-timeout 180 postgres redis nats
+"${compose[@]}" run --rm --no-deps provision-roles > "$report/provision-roles.log" 2>&1
 "${compose[@]}" run --rm --no-deps migrate > "$report/migrate.log" 2>&1
 echo "PASS stack"
 
@@ -46,6 +47,22 @@ ARB_TEST_POSTGRES_DSN="$postgres_dsn" ARB_TEST_REDIS_URL="$redis_url" \
     go test -race -count=1 ./internal/history/ ./internal/projection/ ./internal/partition/ 2>&1 | tee "$report/integration-tests.log"
 test "${PIPESTATUS[0]}" -eq 0
 echo "PASS store integration tests"
+
+echo "== notifier integration tests =="
+# The notifier's fenced consumer, outbox, role grants, leader election
+# (including SIGSTOP failover of real processes) and durable replay. They
+# clear the notifier tables and remove the SIGNALS stream when done, so the
+# scenarios below start from a clean stream; none of them may skip here.
+ARB_TEST_POSTGRES_DSN="$postgres_dsn" \
+ARB_TEST_NOTIFIER_DSN="postgres://arb_notifier:$QA_PG_NOTIFIER_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable" \
+ARB_TEST_NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \
+    go test -race -count=1 -v ./internal/notify/... 2>&1 | tee "$report/notifier-tests.log"
+test "${PIPESTATUS[0]}" -eq 0
+if grep -q -- '--- SKIP' "$report/notifier-tests.log"; then
+    echo "notifier integration tests skipped" >&2
+    exit 1
+fi
+echo "PASS notifier integration tests"
 
 echo "== lifecycle scenarios =="
 NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \

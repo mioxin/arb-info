@@ -28,6 +28,18 @@ type ArbApiKey struct {
 	LastUsedAt pgtype.Timestamptz
 }
 
+type ArbChannelMembership struct {
+	MembershipID   int64
+	UserID         pgtype.UUID
+	TelegramUserID int64
+	State          string
+	InviteLink     pgtype.Text
+	LinkExpiresAt  pgtype.Timestamptz
+	LastError      pgtype.Text
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+}
+
 type ArbEngineSession struct {
 	Session    string
 	Instance   string
@@ -53,6 +65,85 @@ type ArbInvitation struct {
 	ConsumedBy   pgtype.UUID
 	ConsumedAt   pgtype.Timestamptz
 	RevokedAt    pgtype.Timestamptz
+}
+
+type ArbNotifyConsumerOffset struct {
+	Consumer  string
+	StreamSeq int64
+}
+
+type ArbNotifyDelivery struct {
+	DeliveryID        int64
+	RuleID            pgtype.UUID
+	RuleVersion       int32
+	RouteKey          string
+	EpisodeID         string
+	ArmingRevision    int64
+	PayloadRevision   int64
+	Target            string
+	UserID            pgtype.UUID
+	ChatID            pgtype.Int8
+	Payload           []byte
+	CalculatedAtMs    int64
+	ExpiresAtMs       int64
+	MinRemainingMs    int32
+	State             string
+	Attempts          int32
+	NextAttemptAt     pgtype.Timestamptz
+	AttemptStartedAt  pgtype.Timestamptz
+	TelegramMessageID pgtype.Int8
+	SentAt            pgtype.Timestamptz
+	LatencyMs         pgtype.Int8
+	LastError         pgtype.Text
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+}
+
+type ArbNotifyPartitionEpoch struct {
+	Partition     string
+	Epoch         int64
+	FencedCount   int64
+	LastFencedSeq pgtype.Int8
+}
+
+type ArbNotifyRule struct {
+	RuleID         pgtype.UUID
+	RuleVersion    int32
+	OwnerUserID    pgtype.UUID
+	Target         string
+	PresetVersion  string
+	RequestedQuote string
+	Assets         []string
+	Venues         []string
+	Metric         string
+	Threshold      pgtype.Numeric
+	RearmBelow     pgtype.Numeric
+	MinIntervalS   int32
+	Enabled        bool
+	DeletedAt      pgtype.Timestamptz
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+}
+
+type ArbNotifyRuleState struct {
+	RuleID       pgtype.UUID
+	EpisodeID    string
+	RuleVersion  int32
+	RouteKey     string
+	Partition    string
+	OwnerEpoch   int64
+	LastRevision int64
+	Above        bool
+	Closed       bool
+	UpdatedAt    pgtype.Timestamptz
+}
+
+type ArbNotifyStreamGap struct {
+	ID         int64
+	FromSeq    int64
+	ToSeq      int64
+	LostCount  int64
+	DetectedAt pgtype.Timestamptz
 }
 
 type ArbPartitionAssignment struct {
@@ -137,6 +228,39 @@ type ArbSignalPartitionEpoch struct {
 	Epoch         int64
 	FencedCount   int64
 	LastFencedSeq pgtype.Int8
+}
+
+type ArbTelegramBinding struct {
+	UserID           pgtype.UUID
+	TelegramUserID   int64
+	TelegramUsername pgtype.Text
+	ChatID           int64
+	State            string
+	BoundAt          pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
+}
+
+type ArbTelegramBindingToken struct {
+	TokenHash  []byte
+	UserID     pgtype.UUID
+	CreatedAt  pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+	ConsumedAt pgtype.Timestamptz
+}
+
+type ArbTelegramSetting struct {
+	ID              int16
+	ChannelChatID   pgtype.Int8
+	UpdatedBy       pgtype.UUID
+	UpdatedAt       pgtype.Timestamptz
+	ChannelTitle    pgtype.Text
+	Rights          []byte
+	RightsOk        bool
+	RightsError     pgtype.Text
+	RightsCheckedAt pgtype.Timestamptz
+	SenderState     string
+	SenderError     pgtype.Text
+	SenderCheckedAt pgtype.Timestamptz
 }
 
 type ArbUser struct {

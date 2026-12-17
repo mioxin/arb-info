@@ -27,11 +27,13 @@ var client = &http.Client{
 }
 
 // App is the domain part of a command. Routes are served under /v1/ next
-// to /health and /ready, Ready adds a readiness condition, Run is the
-// background work (when it returns, the service shuts down), and Close
-// releases the App's resources after shutdown.
+// to /health and /ready, Status, an operator view of the process, at
+// GET /status outside the public /v1/ surface, Ready adds a readiness
+// condition, Run is the background work (when it returns, the service
+// shuts down), and Close releases the App's resources after shutdown.
 type App struct {
 	Routes http.Handler
+	Status http.Handler
 	Ready  func() bool
 	Run    func(ctx context.Context) error
 	Close  func()
@@ -103,7 +105,7 @@ func run(name string, build Builder) (err error) {
 	defer readiness.begin()
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           routes(readiness, deps, app.Routes),
+		Handler:           withStatus(routes(readiness, deps, app.Routes), app.Status),
 		ReadHeaderTimeout: 3 * time.Second,
 		WriteTimeout:      3 * time.Second,
 		IdleTimeout:       30 * time.Second,
@@ -175,6 +177,17 @@ func (d *readinessDrain) begin() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.cancel()
+}
+
+// withStatus serves status, when set, at GET /status next to next.
+func withStatus(next, status http.Handler) http.Handler {
+	if status == nil {
+		return next
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /status", status)
+	mux.Handle("/", next)
+	return mux
 }
 
 func routes(drain *readinessDrain, deps dependencies, app http.Handler) http.Handler {

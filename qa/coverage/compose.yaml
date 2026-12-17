@@ -23,10 +23,24 @@ services:
       interval: 1s
       retries: 60
 
+  # Idempotent superuser step before every migration
+  # (deploy/compose/provision-roles.sql).
+  provision-roles:
+    image: postgres:17.12-alpine3.24@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      PGPASSWORD: ${QA_PG_ADMIN_PASSWORD:?}
+      POSTGRES_NOTIFIER_PASSWORD: ${QA_PG_NOTIFIER_PASSWORD:?}
+    volumes:
+      - ../../deploy/compose/provision-roles.sql:/provision-roles.sql:ro
+    command: ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", "postgres", "-U", "arb", "-d", "arb", "-f", "/provision-roles.sql"]
+
   migrate:
     image: ghcr.io/pressly/goose:v3.30.1
     depends_on:
       postgres: {condition: service_healthy}
+      provision-roles: {condition: service_completed_successfully}
     environment:
       GOOSE_DRIVER: postgres
       GOOSE_DBSTRING: postgres://arb_migrate:${QA_PG_MIGRATE_PASSWORD:?}@postgres:5432/arb?sslmode=disable

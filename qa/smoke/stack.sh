@@ -15,7 +15,7 @@ cleanup() {
             "$project" "$ARB_LOCAL_ENV_DIR" >&2
         exit "$((rc == 0 ? 1 : rc))"
     fi
-    if ! rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,database,migrate,s3}.env; then
+    if ! rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,database,notifier,migrate,s3}.env; then
         rc=$((rc == 0 ? 1 : rc))
     fi
     if ! rmdir -- "$ARB_LOCAL_ENV_DIR"; then
