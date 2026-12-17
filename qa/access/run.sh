@@ -15,7 +15,7 @@ cp deploy/topology/demo.json "$report/topology.json"
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
 secret() { openssl rand -hex 16; }
 export QA_PG_PORT=$(free_port) QA_REDIS_PORT=$(free_port) QA_NATS_PORT=$(free_port)
-export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret)
+export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
 project="arb-qa-access-$$"
 compose=(docker compose -p "$project" -f qa/access/compose.yaml)
 
@@ -40,6 +40,7 @@ echo "PASS Argon2id cost"
 
 echo "== stack ($project) =="
 "${compose[@]}" up -d --wait --wait-timeout 180 postgres redis nats
+"${compose[@]}" run --rm --no-deps provision-roles > "$report/provision-roles.log" 2>&1
 "${compose[@]}" run --rm --no-deps migrate > "$report/migrate.log" 2>&1
 echo "PASS stack"
 

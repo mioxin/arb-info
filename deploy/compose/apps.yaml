@@ -64,8 +64,11 @@ services:
   notifier:
     <<: *service
     build: {context: ., args: {SERVICE: notifier}}
-    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
-    environment: *broker
+    # The notifier logs in as its own least-privilege role, arb_notifier.
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/notifier.env
+    environment:
+      <<: *broker
+      NATS_URL: nats://nats:4222
     depends_on:
       nats: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}

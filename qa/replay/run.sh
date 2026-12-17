@@ -16,7 +16,7 @@ cp qa/replay/feeds.json "$report/feeds.json"
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
 secret() { openssl rand -hex 16; }
 export QA_PG_PORT=$(free_port) QA_REDIS_PORT=$(free_port) QA_NATS_PORT=$(free_port) QA_S3_PORT=$(free_port) QA_VM_PORT=$(free_port)
-export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret)
+export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
 export QA_S3_KEY=$(secret) QA_S3_SECRET=$(secret)
 project="arb-qa-replay-$$"
 compose=(docker compose -p "$project" -f qa/replay/compose.yaml)
@@ -36,6 +36,7 @@ echo "PASS build"
 
 echo "== stack ($project) =="
 "${compose[@]}" up -d --wait --wait-timeout 180 postgres redis nats s3 victoriametrics
+"${compose[@]}" run --rm --no-deps provision-roles > "$report/provision-roles.log" 2>&1
 "${compose[@]}" run --rm --no-deps migrate > "$report/migrate.log" 2>&1
 echo "PASS stack"
 

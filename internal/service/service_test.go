@@ -159,3 +159,23 @@ func TestInFlightReadinessFailsDuringDrain(t *testing.T) {
 		}
 	})
 }
+
+func TestWithStatus(t *testing.T) {
+	drain := newReadinessDrain()
+	defer drain.begin()
+	app := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	status := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "status") })
+	h := withStatus(routes(drain, dependencies{}, app), status)
+	for path, want := range map[string]int{"/status": http.StatusOK, "/health": http.StatusOK, "/v1/x": http.StatusTeapot} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != want {
+			t.Errorf("GET %s: %d, want %d", path, rec.Code, want)
+		}
+	}
+	rec := httptest.NewRecorder()
+	withStatus(routes(drain, dependencies{}, app), nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET /status without a status handler: %d, want 404", rec.Code)
+	}
+}

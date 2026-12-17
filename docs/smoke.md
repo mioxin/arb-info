@@ -11,7 +11,7 @@ Each attempt writes a new directory under `.omo/evidence/qa-smoke/`. Set `SMOKE_
 ## Vulnerability policy
 
 Completing the scans does not mean the stack is vulnerability-free. After
-collecting the Go and npm reports and all eleven Trivy reports, smoke applies a
+collecting the Go and npm reports and all twelve Trivy reports, smoke applies a
 separate policy. It fails on any govulncheck `finding` message (not `osv`
 inventory metadata), any high or critical npm audit finding, or any high or
 critical Trivy finding without a current, reviewed exception. The original

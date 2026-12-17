@@ -26,7 +26,7 @@ Epochs are opaque generation IDs: book connection, calculation owner and authori
 
 Since stage 8 the `epoch` of a signal mutation is the partition's ownership epoch: a canonical decimal string matching `^[1-9][0-9]{0,14}$`, issued by the ownership store and only increasing. Clients treat it as opaque, as before. Any other value, including the 16-character hex epochs of earlier releases, reads as epoch 0. The owner of a partition publishes `signal.epoch.v1` (`partition`, `epoch`, `at_ms`) before its first mutation, and again on every refresh.
 
-Every lifecycle consumer (history, the projection and later notifiers) applies one rule per partition, in stream order:
+Every lifecycle consumer (history, the projection and the notifier) applies one rule per partition, in stream order:
 
 | Message | Condition | Effect |
 | --- | --- | --- |
@@ -36,6 +36,14 @@ Every lifecycle consumer (history, the projection and later notifiers) applies o
 | mutation | anything else | drop (counted as epoch-fenced) |
 
 A raise withdraws each older episode at `at_ms` with reason `market_unavailable`, the consumer's next revision and the marker's `epoch`, so clients see an ordinary `signal.withdraw.v1`. Episodes that already expired stay expired. A consumer that lost its stored epoch (a projection restart) drops mutations until the owner re-asserts its marker. A consumer that sees a stream gap, or drops a mutation above its stored epoch, broadcasts `engine.refresh.v1`; the owners then confirm ownership, re-assert their markers and republish. Upgrades are all-at-once: a stage 8 consumer drops every mutation of an older engine (epoch 0), so engines and consumers are upgraded together.
+
+## Notifier
+
+The notifier is a fenced lifecycle consumer on its own durable, `notifier`, with the rule above applied in the same PostgreSQL transaction as its effects; a gap or a dropped higher-epoch mutation broadcasts `engine.refresh.v1` like any other consumer. One process leads at a time (a PostgreSQL session advisory lock); a standby takes over within about 7 s of a frozen or lost leader, and its consumer advances within `CONSUMER_ACK_WAIT` + 8 s (20 s at the 12 s default, which must stay at most 15 s). The durable is created only when it is missing, never updated; a durable whose ack policy, ack wait, pending limit or subjects differ is refused until an operator removes it. The design and its deviations from the stage plan are in [docs/decisions/notifier.md](../../decisions/notifier.md).
+
+An alert rule watches one view (`preset_version`, canonical `requested_quote`) and compares the engine's own `net_profit_quote` or `return_on_purchase_cost_pct` with its threshold; nothing is recalculated. State is kept per rule and episode. An upsert at or above the threshold arms the rule and creates one delivery, unique per `(rule, rule version, episode, arming revision)`; the rule re-arms when the value falls below `rearm_below` (default: the threshold). A crossing is suppressed, and consumed, when a delivery of the same rule and route (asset, buy venue, sell venue) was attempted less than `min_interval_s` ago. An event at or below the episode's last state-changing revision is a replay and changes nothing, whatever rule version wrote that state, so a recreated stream or rewound durable never alerts twice nor reopens a withdrawn episode; a rule edit only restarts the threshold evaluation. Expired upserts are skipped. A withdrawal or an epoch close ends the episode for every rule and supersedes its unsent deliveries; a later upsert of an armed episode refreshes the unsent delivery's content and validity.
+
+Deliveries are a PostgreSQL outbox and the delivery log: `pending` or `retry_wait` until sent, then `sending` and one of `sent`, `unknown`, `failed`, `expired`, or, without an attempt, `superseded` (rule edited, disabled or deleted; episode ended), `revoked` (grant, user, binding or channel), `suppressed` or `expired`. A delivery is `sent` only with Telegram's message ID; an ambiguous send is `unknown` and never resent. Exactly-once delivery is not promised.
 
 ## Books, time and identity
 

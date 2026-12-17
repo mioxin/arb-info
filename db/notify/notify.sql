@@ -1,0 +1,223 @@
+-- Queries of the notifier process (role arb_notifier).
+
+-- name: ConsumerOffset :one
+SELECT stream_seq FROM arb.notify_consumer_offset
+WHERE consumer = $1
+FOR UPDATE;
+
+-- name: SaveConsumerOffset :exec
+INSERT INTO arb.notify_consumer_offset (consumer, stream_seq)
+VALUES ($1, $2)
+ON CONFLICT (consumer) DO UPDATE
+SET stream_seq = EXCLUDED.stream_seq;
+
+-- name: InsertStreamGap :exec
+INSERT INTO arb.notify_stream_gaps (from_seq, to_seq, lost_count)
+VALUES ($1, $2, $3);
+
+-- name: PartitionEpoch :one
+-- Epoch 0 means "no stored epoch", exactly like a missing row (see the
+-- history consumer's PartitionEpoch).
+SELECT epoch FROM arb.notify_partition_epochs
+WHERE partition = $1;
+
+-- name: RaisePartitionEpoch :exec
+INSERT INTO arb.notify_partition_epochs (partition, epoch)
+VALUES ($1, $2)
+ON CONFLICT (partition) DO UPDATE
+SET epoch = EXCLUDED.epoch
+WHERE arb.notify_partition_epochs.epoch <= EXCLUDED.epoch;
+
+-- name: RecordFenced :exec
+INSERT INTO arb.notify_partition_epochs (partition, epoch, fenced_count, last_fenced_seq)
+VALUES ($1, 0, 1, $2)
+ON CONFLICT (partition) DO UPDATE
+SET fenced_count    = arb.notify_partition_epochs.fenced_count + 1,
+    last_fenced_seq = EXCLUDED.last_fenced_seq;
+
+-- name: EligibleRules :many
+-- The enabled, non-deleted rules that may alert right now: a personal rule
+-- whose owner is enabled, holds the bot grant and has an active binding,
+-- or a channel rule while a channel is configured. The claim re-checks
+-- all of it; this only decides whether a delivery is inserted.
+SELECT r.rule_id, r.rule_version, r.owner_user_id, r.target, r.preset_version, r.requested_quote,
+       r.assets, r.venues, r.metric, r.threshold::text AS threshold,
+       COALESCE(r.rearm_below, r.threshold)::text AS rearm_below, r.min_interval_s
+FROM arb.notify_rules r
+WHERE r.deleted_at IS NULL AND r.enabled
+  AND CASE r.target
+      WHEN 'bot' THEN
+          EXISTS (SELECT FROM arb.users u WHERE u.user_id = r.owner_user_id AND u.disabled_at IS NULL)
+          AND EXISTS (SELECT FROM arb.grants g WHERE g.user_id = r.owner_user_id AND g.scope = 'bot')
+          AND EXISTS (SELECT FROM arb.telegram_bindings b WHERE b.user_id = r.owner_user_id AND b.state = 'active')
+      ELSE
+          EXISTS (SELECT FROM arb.telegram_settings s WHERE s.id = 1 AND s.channel_chat_id IS NOT NULL)
+      END
+ORDER BY r.rule_id;
+
+-- name: RuleStatesForUpdate :many
+SELECT * FROM arb.notify_rule_state
+WHERE episode_id = sqlc.arg(episode_id) AND rule_id = ANY(sqlc.arg(rule_ids)::uuid[])
+ORDER BY rule_id
+FOR UPDATE;
+
+-- name: SaveRuleState :exec
+INSERT INTO arb.notify_rule_state (
+    rule_id, episode_id, rule_version, route_key, partition, owner_epoch, last_revision, above, closed
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false)
+ON CONFLICT (rule_id, episode_id) DO UPDATE
+SET rule_version  = EXCLUDED.rule_version,
+    route_key     = EXCLUDED.route_key,
+    partition     = EXCLUDED.partition,
+    owner_epoch   = EXCLUDED.owner_epoch,
+    last_revision = EXCLUDED.last_revision,
+    above         = EXCLUDED.above,
+    closed        = false,
+    updated_at    = now();
+
+-- name: RecentlyAttempted :one
+-- Whether a delivery of the rule and route was attempted (sending, sent or
+-- unknown) less than min_interval_s ago: such an attempt suppresses a new
+-- crossing. Pending, superseded, expired, revoked, suppressed and failed
+-- deliveries never count.
+SELECT EXISTS (
+    SELECT FROM arb.notify_deliveries
+    WHERE rule_id = sqlc.arg(rule_id) AND route_key = sqlc.arg(route_key)
+      AND state IN ('sending', 'sent', 'unknown')
+      AND attempt_started_at > now() - make_interval(secs => sqlc.arg(min_interval_s)::integer)
+)::boolean AS attempted;
+
+-- name: InsertDelivery :execrows
+INSERT INTO arb.notify_deliveries (
+    rule_id, rule_version, route_key, episode_id, arming_revision, payload_revision,
+    target, user_id, payload, calculated_at_ms, expires_at_ms, min_remaining_ms
+) VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (rule_id, rule_version, episode_id, arming_revision) DO NOTHING;
+
+-- name: RefreshDelivery :execrows
+-- A later upsert of an armed episode keeps the unsent delivery current; a
+-- replayed older revision changes nothing.
+UPDATE arb.notify_deliveries
+SET payload          = sqlc.arg(payload),
+    calculated_at_ms = sqlc.arg(calculated_at_ms),
+    expires_at_ms    = sqlc.arg(expires_at_ms),
+    payload_revision = sqlc.arg(revision),
+    updated_at       = now()
+WHERE episode_id = sqlc.arg(episode_id) AND rule_id = sqlc.arg(rule_id)
+  AND rule_version = sqlc.arg(rule_version)
+  AND state IN ('pending', 'retry_wait') AND payload_revision < sqlc.arg(revision);
+
+-- name: SupersedeRuleEpisode :execrows
+UPDATE arb.notify_deliveries
+SET state = 'superseded', updated_at = now()
+WHERE episode_id = $1 AND rule_id = $2 AND state IN ('pending', 'retry_wait');
+
+-- name: CloseEpisodeStates :execrows
+-- A withdrawal closes the episode for every rule.
+UPDATE arb.notify_rule_state
+SET closed = true, above = false, last_revision = GREATEST(last_revision, sqlc.arg(revision)), updated_at = now()
+WHERE partition = sqlc.arg(partition) AND episode_id = sqlc.arg(episode_id) AND NOT closed;
+
+-- name: CloseOlderEpisodeStates :many
+-- A marker raise closes the partition's episodes of older epochs.
+UPDATE arb.notify_rule_state
+SET closed = true, above = false, updated_at = now()
+WHERE partition = sqlc.arg(partition) AND NOT closed AND owner_epoch < sqlc.arg(epoch)
+RETURNING episode_id;
+
+-- name: SupersedeEpisodes :execrows
+UPDATE arb.notify_deliveries
+SET state = 'superseded', updated_at = now()
+WHERE episode_id = ANY(sqlc.arg(episode_ids)::text[]) AND state IN ('pending', 'retry_wait');
+
+-- name: SweepDue :many
+-- Classifies due deliveries that can no longer be sent, in the order of
+-- the delivery state machine: superseded (rule deleted, disabled or
+-- edited), revoked (grant, user, binding or channel), suppressed (the rule
+-- and route were attempted within min_interval_s), expired. Rows that can
+-- still be sent stay due and are never locked: verdicts are computed
+-- first, and only a batch of classified rows is locked (skipping rows a
+-- sender holds) and rechecked on its current version, so a concurrent
+-- refresh of the expiry or a claim wins.
+WITH verdicts AS (
+    SELECT d.delivery_id, d.next_attempt_at,
+        CASE
+            WHEN r.deleted_at IS NOT NULL OR NOT r.enabled OR r.rule_version <> d.rule_version
+                THEN 'superseded'
+            WHEN d.target = 'bot' AND NOT (
+                    EXISTS (SELECT FROM arb.users u WHERE u.user_id = d.user_id AND u.disabled_at IS NULL)
+                    AND EXISTS (SELECT FROM arb.grants g WHERE g.user_id = d.user_id AND g.scope = 'bot')
+                    AND EXISTS (SELECT FROM arb.telegram_bindings b WHERE b.user_id = d.user_id AND b.state = 'active'))
+                THEN 'revoked'
+            WHEN d.target = 'channel' AND NOT EXISTS (
+                    SELECT FROM arb.telegram_settings s
+                    WHERE s.id = 1 AND s.channel_chat_id IS NOT NULL AND s.rights_ok)
+                THEN 'revoked'
+            WHEN EXISTS (
+                    SELECT FROM arb.notify_deliveries a
+                    WHERE a.rule_id = d.rule_id AND a.route_key = d.route_key
+                      AND a.state IN ('sending', 'sent', 'unknown')
+                      AND a.attempt_started_at > now() - make_interval(secs => r.min_interval_s))
+                THEN 'suppressed'
+            WHEN d.expires_at_ms <= sqlc.arg(now_ms)::bigint + d.min_remaining_ms
+                THEN 'expired'
+        END AS verdict
+    FROM arb.notify_deliveries d
+    JOIN arb.notify_rules r ON r.rule_id = d.rule_id
+    WHERE d.state IN ('pending', 'retry_wait') AND d.next_attempt_at <= now()
+),
+due AS (
+    SELECT v.delivery_id, v.verdict FROM verdicts v
+    WHERE v.verdict IS NOT NULL
+    ORDER BY v.next_attempt_at
+    LIMIT sqlc.arg(batch)
+),
+locked AS (
+    SELECT d.delivery_id, due.verdict
+    FROM arb.notify_deliveries d
+    JOIN due ON due.delivery_id = d.delivery_id
+    WHERE d.state IN ('pending', 'retry_wait') AND d.next_attempt_at <= now()
+      AND (due.verdict <> 'expired' OR d.expires_at_ms <= sqlc.arg(now_ms)::bigint + d.min_remaining_ms)
+    FOR UPDATE OF d SKIP LOCKED
+)
+UPDATE arb.notify_deliveries AS d
+SET state = locked.verdict, updated_at = now()
+FROM locked
+WHERE d.delivery_id = locked.delivery_id
+RETURNING d.delivery_id, d.state;
+
+-- name: DeleteDeliveriesBefore :execrows
+DELETE FROM arb.notify_deliveries AS d
+WHERE d.ctid IN (
+    SELECT s.ctid FROM arb.notify_deliveries AS s WHERE s.created_at < sqlc.arg(cutoff) LIMIT sqlc.arg(batch)
+);
+
+-- name: DeleteClosedStatesBefore :execrows
+DELETE FROM arb.notify_rule_state AS d
+WHERE d.ctid IN (
+    SELECT s.ctid FROM arb.notify_rule_state AS s WHERE s.closed AND s.updated_at < sqlc.arg(cutoff) LIMIT sqlc.arg(batch)
+);
+
+-- name: DeleteStreamGapsBefore :execrows
+DELETE FROM arb.notify_stream_gaps AS d
+WHERE d.ctid IN (
+    SELECT s.ctid FROM arb.notify_stream_gaps AS s WHERE s.detected_at < sqlc.arg(cutoff) LIMIT sqlc.arg(batch)
+);
+
+-- name: StoredOffset :one
+SELECT stream_seq FROM arb.notify_consumer_offset
+WHERE consumer = $1;
+
+-- name: DeliveryCounts :many
+SELECT state, count(*) AS deliveries FROM arb.notify_deliveries
+GROUP BY state
+ORDER BY state;
+
+-- name: OldestDue :one
+-- The age of the oldest delivery still waiting to be sent, 0 for none.
+SELECT COALESCE((extract(epoch FROM now() - min(created_at)) * 1000)::bigint, 0)::bigint AS age_ms
+FROM arb.notify_deliveries
+WHERE state IN ('pending', 'retry_wait');
+
+-- name: FencedTotal :one
+SELECT COALESCE(sum(fenced_count), 0)::bigint AS fenced FROM arb.notify_partition_epochs;

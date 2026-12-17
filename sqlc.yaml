@@ -24,3 +24,11 @@ sql:
         package: partitiondb
         out: internal/partition/partitiondb
         sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: db/notify
+    gen:
+      go:
+        package: notifydb
+        out: internal/notify/notifydb
+        sql_package: pgx/v5
