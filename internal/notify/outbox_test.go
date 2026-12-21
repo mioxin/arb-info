@@ -14,7 +14,7 @@ import (
 // sweep runs one sweep as the outbox loop does.
 func sweep(t *testing.T, f *fixture) {
 	t.Helper()
-	o := &outbox{q: notifydb.New(f.db), now: time.Now, logger: slog.New(slog.NewTextHandler(testWriter{t}, nil))}
+	o := &outbox{q: notifydb.New(f.db), clock: systemClock{}, logger: slog.New(slog.NewTextHandler(testWriter{t}, nil))}
 	if err := o.sweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,9 @@ func TestOutboxSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := notifydb.New(tx).SweepDue(ctx, notifydb.SweepDueParams{NowMs: time.Now().UnixMilli(), Batch: sweepBatch}); err != nil {
+	if _, err := notifydb.New(tx).SweepDue(ctx, notifydb.SweepDueParams{
+		Now: timestamptz(time.Now()), NowMs: time.Now().UnixMilli(), MaxAttempts: maxAttempts, Batch: sweepBatch,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.db.Exec(ctx, `SELECT FROM arb.notify_deliveries WHERE delivery_id = ANY($1) FOR UPDATE NOWAIT`,
@@ -134,7 +136,7 @@ func TestOutboxPrune(t *testing.T) {
 		($1, 'open-old', 1, 'r', 'BTC', 1, 1, true, false, now() - interval '25 hours')`, rule); err != nil {
 		t.Fatal(err)
 	}
-	o := &outbox{q: notifydb.New(f.db), now: time.Now, logger: slog.Default()}
+	o := &outbox{q: notifydb.New(f.db), clock: systemClock{}, logger: slog.Default()}
 	if err := o.prune(ctx); err != nil {
 		t.Fatal(err)
 	}
