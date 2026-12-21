@@ -173,7 +173,7 @@ func TestCaptureLossRejectsOldSnapshotUntilFreshSourceTime(t *testing.T) {
 	}
 	st := b.State()
 	if st.BookVersion != 3 || st.SourceTimeMS == nil || *st.SourceTimeMS != 1100 {
-		t.Fatalf("late replayed snapshot must not roll back recovered state: cts=%d last=%d state=%+v history=%+v", old.CTS, b.lastEventMS, st, b.snapshotHistory)
+		t.Fatalf("late replayed snapshot must not roll back recovered state: cts=%d last=%d state=%+v history=%+v", old.CTS, b.core.LastEventMS(), st, b.snapshotHistory)
 	}
 }
 
@@ -736,5 +736,25 @@ func TestLoadEventsRejectsBadShapes(t *testing.T) {
 				t.Fatalf("got %v, want it to contain %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestRepeatedPriceAndDelayedCapture(t *testing.T) {
+	b := New(testConfig())
+	snapshot := snapFrame([][]string{{"100", "2"}, {"100.00", "3"}}, [][]string{{"101", "1"}}, 1000)
+	if err := b.ApplySnapshot(snapshot, 1100); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.State().Bids; len(got) != 1 || got[0] != (book.Level{Price: "100.00", Quantity: "3"}) {
+		t.Fatalf("snapshot duplicate: %+v", got)
+	}
+	delta := deltaFrame([][]string{{"100.0", "0"}, {"100", "4"}}, nil, 1001)
+	delta.Data.Seq = 2
+	if err := b.ApplyDelta(delta, 1002); err != nil {
+		t.Fatal(err)
+	}
+	got := b.State()
+	if got.ReceivedAtMS != 1002 || len(got.Bids) != 1 || got.Bids[0] != (book.Level{Price: "100", Quantity: "4"}) {
+		t.Fatalf("ordered updates and capture time: %+v", got)
 	}
 }

@@ -6,14 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 
 	"github.com/mioxin/arb-info/internal/book"
 )
-
-// wirePattern is the exact decimal form shared by the v1 contracts:
-// no leading zeros, optional fraction, no exponent.
-var wirePattern = regexp.MustCompile(`^(0|[1-9][0-9]*)([.][0-9]+)?$`)
 
 // Loader caps keep fixture ingestion bounded: no line, event or byte count
 // can grow without limit.
@@ -157,24 +152,18 @@ func resolve(w eventWire, n int) (Event, error) {
 // Apply feeds one recorded event into the Book.
 func (b *Book) Apply(ev Event) error {
 	if ev.Kind != KindEpoch {
-		if b.requireEpoch && ev.Epoch == "" {
-			err := fmt.Errorf("bybit: event epoch is required after an epoch switch")
+		skip, err := b.core.Owned(ev.Epoch)
+		if skip {
 			if ev.Kind == KindDelta {
-				b.invalidate(book.ReasonInvalidBook, ev.ReceivedAtMS)
+				return nil
 			}
-			return err
+			return fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.Epoch())
 		}
-		if ev.Epoch != "" && ev.Epoch != b.cfg.Epoch {
-			if ev.Kind == KindDelta {
-				if _, retired := b.retiredEpochs[ev.Epoch]; retired {
-					return nil
-				}
-			}
-			err := fmt.Errorf("bybit: event epoch %q does not match current epoch %q", ev.Epoch, b.cfg.Epoch)
+		if err != nil {
 			if ev.Kind == KindDelta {
 				b.invalidate(book.ReasonInvalidBook, ev.ReceivedAtMS)
 			}
-			return err
+			return fmt.Errorf("bybit: %w", err)
 		}
 	}
 	switch ev.Kind {

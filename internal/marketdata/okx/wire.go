@@ -1,7 +1,6 @@
 package okx
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -11,14 +10,11 @@ import (
 
 // Event kinds: the two wire actions and the recorder's control lines.
 const (
-	KindSnapshot  = "snapshot"
-	KindUpdate    = "update"
-	KindInterrupt = "interrupt"
-	KindEpoch     = "epoch"
+	KindSnapshot  = l2.KindSnapshot
+	KindUpdate    = l2.KindUpdate
+	KindInterrupt = l2.KindInterrupt
+	KindEpoch     = l2.KindEpoch
 )
-
-// maxLineBytes bounds one recorded line.
-const maxLineBytes = 1 << 20
 
 // entryWidth is OKX's [price, size, deprecated "0", order count] entry.
 const entryWidth = 4
@@ -39,16 +35,13 @@ type Event struct {
 // line is the recorded shape: an original OKX push plus the recorder's
 // receivedAtMs (and epoch), or a control line with a kind.
 type line struct {
-	Kind *string `json:"kind"`
-	Arg  *struct {
+	l2.Envelope
+	Arg *struct {
 		Channel string `json:"channel"`
 		InstID  string `json:"instId"`
 	} `json:"arg"`
-	Action       *string     `json:"action"`
-	Data         []frameData `json:"data"`
-	ReceivedAtMS *int64      `json:"receivedAtMs"`
-	Epoch        *string     `json:"epoch"`
-	Reason       *string     `json:"reason"`
+	Action *string     `json:"action"`
+	Data   []frameData `json:"data"`
 }
 
 type frameData struct {
@@ -61,36 +54,14 @@ type frameData struct {
 
 // DecodeLine decodes and validates one recorded line.
 func DecodeLine(raw []byte) (Event, error) {
-	if len(raw) > maxLineBytes {
-		return Event{}, fmt.Errorf("okx: line of %d bytes exceeds %d", len(raw), maxLineBytes)
-	}
 	var w line
-	if err := json.Unmarshal(raw, &w); err != nil {
-		return Event{}, fmt.Errorf("okx: decode: %w", err)
+	c, err := w.Envelope.Decode(raw, &w, "okx")
+	if err != nil {
+		return Event{}, err
 	}
-	if w.ReceivedAtMS == nil {
-		return Event{}, fmt.Errorf("okx: receivedAtMs is required")
-	}
-	ev := Event{ReceivedAtMS: *w.ReceivedAtMS}
-	if w.Epoch != nil {
-		ev.Epoch = *w.Epoch
-	}
-	if w.Kind != nil {
-		switch *w.Kind {
-		case KindInterrupt:
-			ev.Kind = KindInterrupt
-			if w.Reason != nil {
-				ev.Reason = *w.Reason
-			}
-			return ev, nil
-		case KindEpoch:
-			if ev.Epoch == "" {
-				return Event{}, fmt.Errorf("okx: epoch line requires an epoch id")
-			}
-			ev.Kind = KindEpoch
-			return ev, nil
-		}
-		return Event{}, fmt.Errorf("okx: unknown kind %q", *w.Kind)
+	ev := Event{Kind: c.Kind, Epoch: c.Epoch, Reason: c.Reason, ReceivedAtMS: c.ReceivedAtMS}
+	if c.Kind != "" {
+		return ev, nil
 	}
 	if w.Arg == nil || w.Action == nil {
 		return Event{}, fmt.Errorf("okx: push requires arg and action")
@@ -129,4 +100,8 @@ func DecodeLine(raw []byte) (Event, error) {
 	ev.Kind, ev.InstID, ev.EventMS = *w.Action, w.Arg.InstID, ts
 	ev.PrevSeq, ev.Seq = *d.PrevSeqID, *d.SeqID
 	return ev, nil
+}
+
+func (ev Event) control() l2.Control {
+	return l2.Control{Kind: ev.Kind, Epoch: ev.Epoch, Reason: ev.Reason, ReceivedAtMS: ev.ReceivedAtMS}
 }
