@@ -11,6 +11,171 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const accountBoundElsewhere = `-- name: AccountBoundElsewhere :one
+SELECT EXISTS (
+    SELECT FROM arb.telegram_bindings
+    WHERE telegram_user_id = $1 AND user_id <> $2
+      AND state IN ('active', 'blocked')
+)::boolean AS bound
+`
+
+type AccountBoundElsewhereParams struct {
+	TelegramUserID int64
+	UserID         pgtype.UUID
+}
+
+func (q *Queries) AccountBoundElsewhere(ctx context.Context, arg AccountBoundElsewhereParams) (bool, error) {
+	row := q.db.QueryRow(ctx, accountBoundElsewhere, arg.TelegramUserID, arg.UserID)
+	var bound bool
+	err := row.Scan(&bound)
+	return bound, err
+}
+
+const blockBinding = `-- name: BlockBinding :exec
+UPDATE arb.telegram_bindings
+SET state = 'blocked', updated_at = now()
+WHERE user_id = $1 AND chat_id = $2 AND state = 'active'
+`
+
+type BlockBindingParams struct {
+	UserID pgtype.UUID
+	ChatID int64
+}
+
+// The user blocked the bot (403): the identity stays proven, so channel
+// membership is kept; a new /start reactivates the binding.
+func (q *Queries) BlockBinding(ctx context.Context, arg BlockBindingParams) error {
+	_, err := q.db.Exec(ctx, blockBinding, arg.UserID, arg.ChatID)
+	return err
+}
+
+const boundAccountForUpdate = `-- name: BoundAccountForUpdate :one
+SELECT telegram_user_id FROM arb.telegram_bindings
+WHERE user_id = $1
+FOR UPDATE
+`
+
+func (q *Queries) BoundAccountForUpdate(ctx context.Context, userID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, boundAccountForUpdate, userID)
+	var telegram_user_id int64
+	err := row.Scan(&telegram_user_id)
+	return telegram_user_id, err
+}
+
+const channelRightsLost = `-- name: ChannelRightsLost :exec
+UPDATE arb.telegram_settings
+SET rights_ok = false, rights_error = $1, rights_checked_at = $2
+WHERE id = 1 AND channel_chat_id = $3
+`
+
+type ChannelRightsLostParams struct {
+	Reason pgtype.Text
+	Now    pgtype.Timestamptz
+	ChatID pgtype.Int8
+}
+
+func (q *Queries) ChannelRightsLost(ctx context.Context, arg ChannelRightsLostParams) error {
+	_, err := q.db.Exec(ctx, channelRightsLost, arg.Reason, arg.Now, arg.ChatID)
+	return err
+}
+
+const channelSettings = `-- name: ChannelSettings :one
+SELECT channel_chat_id, updated_at FROM arb.telegram_settings WHERE id = 1
+`
+
+type ChannelSettingsRow struct {
+	ChannelChatID pgtype.Int8
+	UpdatedAt     pgtype.Timestamptz
+}
+
+func (q *Queries) ChannelSettings(ctx context.Context) (ChannelSettingsRow, error) {
+	row := q.db.QueryRow(ctx, channelSettings)
+	var i ChannelSettingsRow
+	err := row.Scan(&i.ChannelChatID, &i.UpdatedAt)
+	return i, err
+}
+
+const claimDelivery = `-- name: ClaimDelivery :one
+UPDATE arb.notify_deliveries AS d
+SET state = 'sending', attempts = d.attempts + 1, attempt_started_at = $1::timestamptz,
+    chat_id = $2::bigint, updated_at = now()
+FROM arb.notify_rules r, arb.telegram_settings s
+WHERE d.delivery_id = $3 AND r.rule_id = d.rule_id AND s.id = 1
+  AND d.state IN ('pending', 'retry_wait') AND d.next_attempt_at <= $1::timestamptz
+  AND d.attempts < $4::integer
+  AND s.sender_state = 'running'
+  AND r.deleted_at IS NULL AND r.enabled AND r.rule_version = d.rule_version
+  AND d.expires_at_ms > $5::bigint + d.min_remaining_ms
+  AND CASE d.target
+      WHEN 'bot' THEN
+          EXISTS (SELECT FROM arb.users u WHERE u.user_id = d.user_id AND u.disabled_at IS NULL)
+          AND EXISTS (SELECT FROM arb.grants g WHERE g.user_id = d.user_id AND g.scope = 'bot')
+          AND EXISTS (SELECT FROM arb.telegram_bindings b
+                      WHERE b.user_id = d.user_id AND b.state = 'active' AND b.chat_id = $2::bigint)
+      ELSE s.channel_chat_id = $2::bigint AND s.rights_ok
+      END
+  AND NOT EXISTS (
+      SELECT FROM arb.notify_deliveries a
+      WHERE a.rule_id = d.rule_id AND a.route_key = d.route_key AND a.delivery_id <> d.delivery_id
+        AND a.state IN ('sending', 'sent', 'unknown')
+        AND a.attempt_started_at > $1::timestamptz - make_interval(secs => r.min_interval_s))
+RETURNING d.attempts, d.attempt_started_at, d.user_id, d.expires_at_ms, d.min_remaining_ms, d.payload
+`
+
+type ClaimDeliveryParams struct {
+	Now         pgtype.Timestamptz
+	ChatID      int64
+	DeliveryID  int64
+	MaxAttempts int32
+	NowMs       int64
+}
+
+type ClaimDeliveryRow struct {
+	Attempts         int32
+	AttemptStartedAt pgtype.Timestamptz
+	UserID           pgtype.UUID
+	ExpiresAtMs      int64
+	MinRemainingMs   int32
+	Payload          []byte
+}
+
+// Claims one due delivery for a send to chat_id, re-checking at the
+// effect boundary everything that may have changed since it was read:
+// the rule and its version, expiry with the delivery's minimum remaining
+// validity, the owner's grant, account and binding to that same chat (or
+// the configured channel with the bot's rights), the running sender, and
+// send-time suppression by an attempted delivery of the rule and route
+// within min_interval_s.
+func (q *Queries) ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (ClaimDeliveryRow, error) {
+	row := q.db.QueryRow(ctx, claimDelivery,
+		arg.Now,
+		arg.ChatID,
+		arg.DeliveryID,
+		arg.MaxAttempts,
+		arg.NowMs,
+	)
+	var i ClaimDeliveryRow
+	err := row.Scan(
+		&i.Attempts,
+		&i.AttemptStartedAt,
+		&i.UserID,
+		&i.ExpiresAtMs,
+		&i.MinRemainingMs,
+		&i.Payload,
+	)
+	return i, err
+}
+
+const clearInviteLink = `-- name: ClearInviteLink :exec
+UPDATE arb.channel_memberships SET invite_link = NULL
+WHERE membership_id = $1
+`
+
+func (q *Queries) ClearInviteLink(ctx context.Context, membershipID int64) error {
+	_, err := q.db.Exec(ctx, clearInviteLink, membershipID)
+	return err
+}
+
 const closeEpisodeStates = `-- name: CloseEpisodeStates :execrows
 UPDATE arb.notify_rule_state
 SET closed = true, above = false, last_revision = GREATEST(last_revision, $1), updated_at = now()
@@ -63,6 +228,67 @@ func (q *Queries) CloseOlderEpisodeStates(ctx context.Context, arg CloseOlderEpi
 		return nil, err
 	}
 	return items, nil
+}
+
+const confirmMember = `-- name: ConfirmMember :one
+UPDATE arb.channel_memberships AS m
+SET state = CASE
+        WHEN EXISTS (SELECT FROM arb.telegram_bindings b JOIN arb.users u ON u.user_id = b.user_id
+                     WHERE b.user_id = m.user_id AND b.telegram_user_id = m.telegram_user_id
+                       AND b.state IN ('active', 'blocked') AND u.disabled_at IS NULL)
+         AND EXISTS (SELECT FROM arb.grants g WHERE g.user_id = m.user_id AND g.scope = 'channel')
+        THEN 'member' ELSE 'removing' END,
+    last_error = NULL, updated_at = $1
+WHERE m.membership_id = $2 AND m.state = 'link_issued'
+RETURNING m.user_id, m.state
+`
+
+type ConfirmMemberParams struct {
+	Now          pgtype.Timestamptz
+	MembershipID int64
+}
+
+type ConfirmMemberRow struct {
+	UserID pgtype.UUID
+	State  string
+}
+
+// Telegram confirmed the account in the channel: member while the
+// identity and grant still hold, otherwise straight to removal.
+func (q *Queries) ConfirmMember(ctx context.Context, arg ConfirmMemberParams) (ConfirmMemberRow, error) {
+	row := q.db.QueryRow(ctx, confirmMember, arg.Now, arg.MembershipID)
+	var i ConfirmMemberRow
+	err := row.Scan(&i.UserID, &i.State)
+	return i, err
+}
+
+const consumeBindingToken = `-- name: ConsumeBindingToken :one
+UPDATE arb.telegram_binding_tokens AS t
+SET consumed_at = $1
+FROM arb.users u
+WHERE t.token_hash = $2 AND t.consumed_at IS NULL AND t.expires_at > $1
+  AND u.user_id = t.user_id AND u.disabled_at IS NULL
+  AND EXISTS (SELECT FROM arb.grants g WHERE g.user_id = t.user_id AND g.scope = 'bot')
+RETURNING t.user_id, u.username
+`
+
+type ConsumeBindingTokenParams struct {
+	Now       pgtype.Timestamptz
+	TokenHash []byte
+}
+
+type ConsumeBindingTokenRow struct {
+	UserID   pgtype.UUID
+	Username string
+}
+
+// Consumes an unexpired, unused binding token of an enabled user with the
+// bot grant, atomically: a concurrent consumer finds it used.
+func (q *Queries) ConsumeBindingToken(ctx context.Context, arg ConsumeBindingTokenParams) (ConsumeBindingTokenRow, error) {
+	row := q.db.QueryRow(ctx, consumeBindingToken, arg.Now, arg.TokenHash)
+	var i ConsumeBindingTokenRow
+	err := row.Scan(&i.UserID, &i.Username)
+	return i, err
 }
 
 const consumerOffset = `-- name: ConsumerOffset :one
@@ -120,6 +346,27 @@ func (q *Queries) DeleteDeliveriesBefore(ctx context.Context, arg DeleteDeliveri
 	return result.RowsAffected(), nil
 }
 
+const deleteRemovedMembershipsBefore = `-- name: DeleteRemovedMembershipsBefore :execrows
+DELETE FROM arb.channel_memberships AS d
+WHERE d.ctid IN (
+    SELECT s.ctid FROM arb.channel_memberships AS s
+    WHERE s.state = 'removed' AND s.updated_at < $1 LIMIT $2
+)
+`
+
+type DeleteRemovedMembershipsBeforeParams struct {
+	Cutoff pgtype.Timestamptz
+	Batch  int32
+}
+
+func (q *Queries) DeleteRemovedMembershipsBefore(ctx context.Context, arg DeleteRemovedMembershipsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRemovedMembershipsBefore, arg.Cutoff, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteStreamGapsBefore = `-- name: DeleteStreamGapsBefore :execrows
 DELETE FROM arb.notify_stream_gaps AS d
 WHERE d.ctid IN (
@@ -161,6 +408,71 @@ func (q *Queries) DeliveryCounts(ctx context.Context) ([]DeliveryCountsRow, erro
 	for rows.Next() {
 		var i DeliveryCountsRow
 		if err := rows.Scan(&i.State, &i.Deliveries); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const disableSender = `-- name: DisableSender :exec
+UPDATE arb.telegram_settings
+SET sender_state = 'disabled', sender_error = NULL, sender_checked_at = $1,
+    rights_ok = false, rights_error = NULL
+WHERE id = 1
+`
+
+// No bot token: nothing is sent and nothing about the channel is known.
+func (q *Queries) DisableSender(ctx context.Context, now pgtype.Timestamptz) error {
+	_, err := q.db.Exec(ctx, disableSender, now)
+	return err
+}
+
+const dueCandidates = `-- name: DueCandidates :many
+SELECT c.delivery_id, c.target, c.chat::bigint AS chat_id
+FROM (
+    SELECT DISTINCT ON (chat)
+        d.delivery_id, d.target, d.next_attempt_at,
+        CASE WHEN d.target = 'channel' THEN s.channel_chat_id ELSE b.chat_id END AS chat
+    FROM arb.notify_deliveries d
+    JOIN arb.telegram_settings s ON s.id = 1
+    LEFT JOIN arb.telegram_bindings b ON d.target = 'bot' AND b.user_id = d.user_id AND b.state = 'active'
+    WHERE s.sender_state = 'running'
+      AND d.state IN ('pending', 'retry_wait') AND d.next_attempt_at <= $1::timestamptz
+    ORDER BY chat, d.next_attempt_at, d.delivery_id
+) c
+WHERE c.chat IS NOT NULL
+ORDER BY c.next_attempt_at, c.delivery_id
+LIMIT $2
+`
+
+type DueCandidatesParams struct {
+	Now   pgtype.Timestamptz
+	Batch int32
+}
+
+type DueCandidatesRow struct {
+	DeliveryID int64
+	Target     string
+	ChatID     int64
+}
+
+// The oldest due delivery of each chat while the sender runs, oldest
+// first, without claiming anything. The chat comes from the row's target:
+// the owner's active binding, or the configured channel.
+func (q *Queries) DueCandidates(ctx context.Context, arg DueCandidatesParams) ([]DueCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, dueCandidates, arg.Now, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DueCandidatesRow
+	for rows.Next() {
+		var i DueCandidatesRow
+		if err := rows.Scan(&i.DeliveryID, &i.Target, &i.ChatID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -240,6 +552,24 @@ func (q *Queries) EligibleRules(ctx context.Context) ([]EligibleRulesRow, error)
 	return items, nil
 }
 
+const expireMembershipLink = `-- name: ExpireMembershipLink :exec
+UPDATE arb.channel_memberships
+SET state = 'removing', last_error = NULL, updated_at = $1
+WHERE membership_id = $2 AND state = 'link_issued'
+`
+
+type ExpireMembershipLinkParams struct {
+	Now          pgtype.Timestamptz
+	MembershipID int64
+}
+
+// An issued link expired and Telegram shows the account outside the
+// channel: the request ends through the usual removal.
+func (q *Queries) ExpireMembershipLink(ctx context.Context, arg ExpireMembershipLinkParams) error {
+	_, err := q.db.Exec(ctx, expireMembershipLink, arg.Now, arg.MembershipID)
+	return err
+}
+
 const fencedTotal = `-- name: FencedTotal :one
 SELECT COALESCE(sum(fenced_count), 0)::bigint AS fenced FROM arb.notify_partition_epochs
 `
@@ -249,6 +579,77 @@ func (q *Queries) FencedTotal(ctx context.Context) (int64, error) {
 	var fenced int64
 	err := row.Scan(&fenced)
 	return fenced, err
+}
+
+const finishDelivery = `-- name: FinishDelivery :execrows
+UPDATE arb.notify_deliveries
+SET state               = $1::text,
+    last_error          = $2,
+    next_attempt_at     = $3,
+    attempts            = attempts - $4::integer,
+    telegram_message_id = $5,
+    sent_at             = CASE WHEN $1::text = 'sent' THEN $6::timestamptz END,
+    latency_ms          = CASE WHEN $1::text = 'sent' THEN $7::bigint - calculated_at_ms END,
+    updated_at          = now()
+WHERE delivery_id = $8 AND state = 'sending'
+  AND attempts = $9 AND attempt_started_at = $10
+`
+
+type FinishDeliveryParams struct {
+	State            string
+	LastError        pgtype.Text
+	NextAttemptAt    pgtype.Timestamptz
+	Refund           int32
+	MessageID        pgtype.Int8
+	Now              pgtype.Timestamptz
+	NowMs            int64
+	DeliveryID       int64
+	Attempts         int32
+	AttemptStartedAt pgtype.Timestamptz
+}
+
+// Writes the outcome of one claim. The fence (still sending, same attempt
+// number and start) makes a stale writer change nothing. A halted send
+// returns its attempt (refund 1).
+func (q *Queries) FinishDelivery(ctx context.Context, arg FinishDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishDelivery,
+		arg.State,
+		arg.LastError,
+		arg.NextAttemptAt,
+		arg.Refund,
+		arg.MessageID,
+		arg.Now,
+		arg.NowMs,
+		arg.DeliveryID,
+		arg.Attempts,
+		arg.AttemptStartedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertAudit = `-- name: InsertAudit :exec
+INSERT INTO arb.access_audit (actor_user_id, action, target, detail)
+VALUES ($1, $2, $3, $4)
+`
+
+type InsertAuditParams struct {
+	ActorUserID pgtype.UUID
+	Action      string
+	Target      string
+	Detail      []byte
+}
+
+func (q *Queries) InsertAudit(ctx context.Context, arg InsertAuditParams) error {
+	_, err := q.db.Exec(ctx, insertAudit,
+		arg.ActorUserID,
+		arg.Action,
+		arg.Target,
+		arg.Detail,
+	)
+	return err
 }
 
 const insertDelivery = `-- name: InsertDelivery :execrows
@@ -309,6 +710,217 @@ func (q *Queries) InsertStreamGap(ctx context.Context, arg InsertStreamGapParams
 	return err
 }
 
+const issueMembershipLink = `-- name: IssueMembershipLink :exec
+UPDATE arb.channel_memberships
+SET state = 'link_issued', invite_link = $1, link_expires_at = $2,
+    last_error = NULL, updated_at = $3
+WHERE membership_id = $4 AND state = 'link_requested'
+`
+
+type IssueMembershipLinkParams struct {
+	InviteLink    pgtype.Text
+	LinkExpiresAt pgtype.Timestamptz
+	Now           pgtype.Timestamptz
+	MembershipID  int64
+}
+
+func (q *Queries) IssueMembershipLink(ctx context.Context, arg IssueMembershipLinkParams) error {
+	_, err := q.db.Exec(ctx, issueMembershipLink,
+		arg.InviteLink,
+		arg.LinkExpiresAt,
+		arg.Now,
+		arg.MembershipID,
+	)
+	return err
+}
+
+const issuedMembershipForJoin = `-- name: IssuedMembershipForJoin :one
+SELECT m.membership_id
+FROM arb.channel_memberships m
+JOIN arb.telegram_settings s ON s.id = 1
+WHERE m.telegram_user_id = $1 AND s.channel_chat_id = $2::bigint AND s.rights_ok
+  AND m.state = 'link_issued' AND m.link_expires_at > $3
+  AND ($4::text = '' OR m.invite_link = $4::text)
+  AND EXISTS (SELECT FROM arb.telegram_bindings b JOIN arb.users u ON u.user_id = b.user_id
+              WHERE b.user_id = m.user_id AND b.telegram_user_id = m.telegram_user_id
+                AND b.state IN ('active', 'blocked') AND u.disabled_at IS NULL)
+  AND EXISTS (SELECT FROM arb.grants g WHERE g.user_id = m.user_id AND g.scope = 'channel')
+`
+
+type IssuedMembershipForJoinParams struct {
+	TelegramUserID int64
+	ChatID         int64
+	Now            pgtype.Timestamptz
+	InviteLink     string
+}
+
+// The issued membership a join request may be approved for: the
+// configured channel with the bot's rights, the same Telegram account and
+// link, an unexpired link, and a user who still holds the channel grant
+// with that account bound.
+func (q *Queries) IssuedMembershipForJoin(ctx context.Context, arg IssuedMembershipForJoinParams) (int64, error) {
+	row := q.db.QueryRow(ctx, issuedMembershipForJoin,
+		arg.TelegramUserID,
+		arg.ChatID,
+		arg.Now,
+		arg.InviteLink,
+	)
+	var membership_id int64
+	err := row.Scan(&membership_id)
+	return membership_id, err
+}
+
+const linkFailed = `-- name: LinkFailed :exec
+UPDATE arb.channel_memberships
+SET last_error = $1, updated_at = $2
+WHERE membership_id = $3 AND state IN ('link_requested', 'link_issued')
+`
+
+type LinkFailedParams struct {
+	Reason       pgtype.Text
+	Now          pgtype.Timestamptz
+	MembershipID int64
+}
+
+// A link creation, or the check of an expired link, failed: visible and
+// retried after the backoff.
+func (q *Queries) LinkFailed(ctx context.Context, arg LinkFailedParams) error {
+	_, err := q.db.Exec(ctx, linkFailed, arg.Reason, arg.Now, arg.MembershipID)
+	return err
+}
+
+const lockTelegramAccount = `-- name: LockTelegramAccount :exec
+SELECT pg_advisory_xact_lock(hashtextextended('arb.telegram_account:' || $1::bigint::text, 0))
+`
+
+// Serializes bindings of one Telegram account until the transaction ends.
+func (q *Queries) LockTelegramAccount(ctx context.Context, telegramUserID int64) error {
+	_, err := q.db.Exec(ctx, lockTelegramAccount, telegramUserID)
+	return err
+}
+
+const markMembershipRemoved = `-- name: MarkMembershipRemoved :one
+UPDATE arb.channel_memberships
+SET state = 'removed', invite_link = NULL, last_error = NULL, updated_at = $1
+WHERE membership_id = $2 AND state IN ('removing', 'revoke_failed')
+RETURNING user_id
+`
+
+type MarkMembershipRemovedParams struct {
+	Now          pgtype.Timestamptz
+	MembershipID int64
+}
+
+func (q *Queries) MarkMembershipRemoved(ctx context.Context, arg MarkMembershipRemovedParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, markMembershipRemoved, arg.Now, arg.MembershipID)
+	var user_id pgtype.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const markMembershipsRemoving = `-- name: MarkMembershipsRemoving :execrows
+UPDATE arb.channel_memberships AS m
+SET state = 'removing', updated_at = $1
+WHERE m.state IN ('link_requested', 'link_issued', 'member') AND (
+    NOT EXISTS (SELECT FROM arb.telegram_bindings b JOIN arb.users u ON u.user_id = b.user_id
+                WHERE b.user_id = m.user_id AND b.telegram_user_id = m.telegram_user_id
+                  AND b.state IN ('active', 'blocked') AND u.disabled_at IS NULL)
+    OR NOT EXISTS (SELECT FROM arb.grants g WHERE g.user_id = m.user_id AND g.scope = 'channel')
+    OR (m.state = 'link_requested' AND m.created_at <= $1::timestamptz - interval '24 hours'))
+`
+
+// Removal triggers: the user's bound account differs from the
+// membership's, the binding is absent or revoked (a blocked one still
+// proves the identity), the channel grant is gone, the user is disabled,
+// or a request got no link within 24 hours. An expired issued link is not
+// a trigger here: the account may have joined through it while both the
+// approval response and the member update were lost, so the reconciler
+// asks Telegram first (ExpireMembershipLink).
+func (q *Queries) MarkMembershipsRemoving(ctx context.Context, now pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, markMembershipsRemoving, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const membershipsToReconcile = `-- name: MembershipsToReconcile :many
+SELECT m.membership_id, m.user_id, m.telegram_user_id, m.state, m.invite_link, m.link_expires_at,
+       s.channel_chat_id::bigint AS channel_chat_id
+FROM arb.channel_memberships m
+JOIN arb.telegram_settings s ON s.id = 1
+WHERE s.channel_chat_id IS NOT NULL AND (
+    m.state = 'removing'
+    OR (m.state = 'revoke_failed' AND s.rights_ok AND m.updated_at <= $1
+        AND m.membership_id <> ALL (coalesce($2::bigint[], '{}')))
+    OR (m.state = 'link_issued' AND m.link_expires_at <= $3
+        AND (m.last_error IS NULL OR m.updated_at <= $1))
+    OR (m.state = 'link_requested' AND s.rights_ok
+        AND (m.last_error IS NULL OR m.updated_at <= $1)
+        AND EXISTS (SELECT FROM arb.telegram_bindings b JOIN arb.users u ON u.user_id = b.user_id
+                    WHERE b.user_id = m.user_id AND b.telegram_user_id = m.telegram_user_id
+                      AND b.state = 'active' AND u.disabled_at IS NULL)
+        AND EXISTS (SELECT FROM arb.grants g WHERE g.user_id = m.user_id AND g.scope = 'channel')))
+ORDER BY m.updated_at, m.membership_id
+LIMIT $4
+`
+
+type MembershipsToReconcileParams struct {
+	RetryBefore pgtype.Timestamptz
+	BackingOff  []int64
+	Now         pgtype.Timestamptz
+	Batch       int32
+}
+
+type MembershipsToReconcileRow struct {
+	MembershipID   int64
+	UserID         pgtype.UUID
+	TelegramUserID int64
+	State          string
+	InviteLink     pgtype.Text
+	LinkExpiresAt  pgtype.Timestamptz
+	ChannelChatID  int64
+}
+
+// Work for the reconciler, oldest first: removals; failed removals due
+// for a retry while the bot has its rights, except those the leader holds
+// back with a longer backoff; requests of an active binding that need a
+// link while the bot has its rights; and issued links that expired, to be
+// settled by getChatMember. A failed link step is retried after
+// retry_before.
+func (q *Queries) MembershipsToReconcile(ctx context.Context, arg MembershipsToReconcileParams) ([]MembershipsToReconcileRow, error) {
+	rows, err := q.db.Query(ctx, membershipsToReconcile,
+		arg.RetryBefore,
+		arg.BackingOff,
+		arg.Now,
+		arg.Batch,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MembershipsToReconcileRow
+	for rows.Next() {
+		var i MembershipsToReconcileRow
+		if err := rows.Scan(
+			&i.MembershipID,
+			&i.UserID,
+			&i.TelegramUserID,
+			&i.State,
+			&i.InviteLink,
+			&i.LinkExpiresAt,
+			&i.ChannelChatID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const oldestDue = `-- name: OldestDue :one
 SELECT COALESCE((extract(epoch FROM now() - min(created_at)) * 1000)::bigint, 0)::bigint AS age_ms
 FROM arb.notify_deliveries
@@ -321,6 +933,23 @@ func (q *Queries) OldestDue(ctx context.Context) (int64, error) {
 	var age_ms int64
 	err := row.Scan(&age_ms)
 	return age_ms, err
+}
+
+const openMembershipOfAccount = `-- name: OpenMembershipOfAccount :one
+SELECT membership_id, state FROM arb.channel_memberships
+WHERE telegram_user_id = $1 AND state <> 'removed'
+`
+
+type OpenMembershipOfAccountRow struct {
+	MembershipID int64
+	State        string
+}
+
+func (q *Queries) OpenMembershipOfAccount(ctx context.Context, telegramUserID int64) (OpenMembershipOfAccountRow, error) {
+	row := q.db.QueryRow(ctx, openMembershipOfAccount, telegramUserID)
+	var i OpenMembershipOfAccountRow
+	err := row.Scan(&i.MembershipID, &i.State)
+	return i, err
 }
 
 const partitionEpoch = `-- name: PartitionEpoch :one
@@ -439,6 +1068,23 @@ func (q *Queries) RefreshDelivery(ctx context.Context, arg RefreshDeliveryParams
 	return result.RowsAffected(), nil
 }
 
+const revokeFailed = `-- name: RevokeFailed :exec
+UPDATE arb.channel_memberships
+SET state = 'revoke_failed', last_error = $1, updated_at = $2
+WHERE membership_id = $3 AND state IN ('removing', 'revoke_failed')
+`
+
+type RevokeFailedParams struct {
+	Reason       pgtype.Text
+	Now          pgtype.Timestamptz
+	MembershipID int64
+}
+
+func (q *Queries) RevokeFailed(ctx context.Context, arg RevokeFailedParams) error {
+	_, err := q.db.Exec(ctx, revokeFailed, arg.Reason, arg.Now, arg.MembershipID)
+	return err
+}
+
 const ruleStatesForUpdate = `-- name: RuleStatesForUpdate :many
 SELECT rule_id, episode_id, rule_version, route_key, partition, owner_epoch, last_revision, above, closed, updated_at FROM arb.notify_rule_state
 WHERE episode_id = $1 AND rule_id = ANY($2::uuid[])
@@ -480,6 +1126,36 @@ func (q *Queries) RuleStatesForUpdate(ctx context.Context, arg RuleStatesForUpda
 		return nil, err
 	}
 	return items, nil
+}
+
+const saveChannelRights = `-- name: SaveChannelRights :exec
+UPDATE arb.telegram_settings
+SET channel_title = $1, rights = $2, rights_ok = $3,
+    rights_error = $4, rights_checked_at = $5
+WHERE id = 1 AND channel_chat_id IS NOT DISTINCT FROM $6
+`
+
+type SaveChannelRightsParams struct {
+	Title         pgtype.Text
+	Rights        []byte
+	RightsOk      bool
+	RightsError   pgtype.Text
+	Now           pgtype.Timestamptz
+	ChannelChatID pgtype.Int8
+}
+
+// Stores the rights check of the channel it was made for; a channel the
+// admin changed meanwhile is checked again.
+func (q *Queries) SaveChannelRights(ctx context.Context, arg SaveChannelRightsParams) error {
+	_, err := q.db.Exec(ctx, saveChannelRights,
+		arg.Title,
+		arg.Rights,
+		arg.RightsOk,
+		arg.RightsError,
+		arg.Now,
+		arg.ChannelChatID,
+	)
+	return err
 }
 
 const saveConsumerOffset = `-- name: SaveConsumerOffset :exec
@@ -537,6 +1213,32 @@ func (q *Queries) SaveRuleState(ctx context.Context, arg SaveRuleStateParams) er
 		arg.Above,
 	)
 	return err
+}
+
+const setSenderState = `-- name: SetSenderState :one
+WITH previous AS (
+    SELECT sender_state FROM arb.telegram_settings WHERE id = 1 FOR UPDATE
+)
+UPDATE arb.telegram_settings AS s
+SET sender_state = $1, sender_error = $2, sender_checked_at = $3
+FROM previous
+WHERE s.id = 1
+RETURNING previous.sender_state AS previous_state
+`
+
+type SetSenderStateParams struct {
+	State string
+	Error pgtype.Text
+	Now   pgtype.Timestamptz
+}
+
+// Records the sender state and returns the previous one, so a change can
+// be audited.
+func (q *Queries) SetSenderState(ctx context.Context, arg SetSenderStateParams) (string, error) {
+	row := q.db.QueryRow(ctx, setSenderState, arg.State, arg.Error, arg.Now)
+	var previous_state string
+	err := row.Scan(&previous_state)
+	return previous_state, err
 }
 
 const storedOffset = `-- name: StoredOffset :one
@@ -603,39 +1305,44 @@ WITH verdicts AS (
                     SELECT FROM arb.notify_deliveries a
                     WHERE a.rule_id = d.rule_id AND a.route_key = d.route_key
                       AND a.state IN ('sending', 'sent', 'unknown')
-                      AND a.attempt_started_at > now() - make_interval(secs => r.min_interval_s))
+                      AND a.attempt_started_at > $1::timestamptz - make_interval(secs => r.min_interval_s))
                 THEN 'suppressed'
-            WHEN d.expires_at_ms <= $1::bigint + d.min_remaining_ms
+            WHEN d.expires_at_ms <= $2::bigint + d.min_remaining_ms
                 THEN 'expired'
+            WHEN d.attempts >= $3::integer
+                THEN 'failed'
         END AS verdict
     FROM arb.notify_deliveries d
     JOIN arb.notify_rules r ON r.rule_id = d.rule_id
-    WHERE d.state IN ('pending', 'retry_wait') AND d.next_attempt_at <= now()
+    WHERE d.state IN ('pending', 'retry_wait') AND d.next_attempt_at <= $1::timestamptz
 ),
 due AS (
     SELECT v.delivery_id, v.verdict FROM verdicts v
     WHERE v.verdict IS NOT NULL
     ORDER BY v.next_attempt_at
-    LIMIT $2
+    LIMIT $4
 ),
 locked AS (
     SELECT d.delivery_id, due.verdict
     FROM arb.notify_deliveries d
     JOIN due ON due.delivery_id = d.delivery_id
-    WHERE d.state IN ('pending', 'retry_wait') AND d.next_attempt_at <= now()
-      AND (due.verdict <> 'expired' OR d.expires_at_ms <= $1::bigint + d.min_remaining_ms)
+    WHERE d.state IN ('pending', 'retry_wait') AND d.next_attempt_at <= $1::timestamptz
+      AND (due.verdict <> 'expired' OR d.expires_at_ms <= $2::bigint + d.min_remaining_ms)
     FOR UPDATE OF d SKIP LOCKED
 )
 UPDATE arb.notify_deliveries AS d
-SET state = locked.verdict, updated_at = now()
+SET state = locked.verdict, updated_at = now(),
+    last_error = CASE WHEN locked.verdict = 'failed' THEN 'retries_exhausted' ELSE d.last_error END
 FROM locked
 WHERE d.delivery_id = locked.delivery_id
 RETURNING d.delivery_id, d.state
 `
 
 type SweepDueParams struct {
-	NowMs int64
-	Batch int32
+	Now         pgtype.Timestamptz
+	NowMs       int64
+	MaxAttempts int32
+	Batch       int32
 }
 
 type SweepDueRow struct {
@@ -646,13 +1353,20 @@ type SweepDueRow struct {
 // Classifies due deliveries that can no longer be sent, in the order of
 // the delivery state machine: superseded (rule deleted, disabled or
 // edited), revoked (grant, user, binding or channel), suppressed (the rule
-// and route were attempted within min_interval_s), expired. Rows that can
+// and route were attempted within min_interval_s), expired, failed (the
+// attempt budget is spent: retries_exhausted). Times come from the
+// caller's clock. Rows that can
 // still be sent stay due and are never locked: verdicts are computed
 // first, and only a batch of classified rows is locked (skipping rows a
 // sender holds) and rechecked on its current version, so a concurrent
 // refresh of the expiry or a claim wins.
 func (q *Queries) SweepDue(ctx context.Context, arg SweepDueParams) ([]SweepDueRow, error) {
-	rows, err := q.db.Query(ctx, sweepDue, arg.NowMs, arg.Batch)
+	rows, err := q.db.Query(ctx, sweepDue,
+		arg.Now,
+		arg.NowMs,
+		arg.MaxAttempts,
+		arg.Batch,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -669,4 +1383,63 @@ func (q *Queries) SweepDue(ctx context.Context, arg SweepDueParams) ([]SweepDueR
 		return nil, err
 	}
 	return items, nil
+}
+
+const sweepStaleSends = `-- name: SweepStaleSends :execrows
+UPDATE arb.notify_deliveries
+SET state = 'unknown', last_error = 'send outcome unavailable', updated_at = now()
+WHERE state = 'sending' AND attempt_started_at < $1
+`
+
+// A claim older than the send timeout plus the leader overlap bound has
+// no live sender left: its outcome is unknown, and it is never resent.
+func (q *Queries) SweepStaleSends(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, sweepStaleSends, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const telegramStatus = `-- name: TelegramStatus :one
+SELECT sender_state, rights_ok, rights_error FROM arb.telegram_settings WHERE id = 1
+`
+
+type TelegramStatusRow struct {
+	SenderState string
+	RightsOk    bool
+	RightsError pgtype.Text
+}
+
+// The sender and channel state on /status.
+func (q *Queries) TelegramStatus(ctx context.Context) (TelegramStatusRow, error) {
+	row := q.db.QueryRow(ctx, telegramStatus)
+	var i TelegramStatusRow
+	err := row.Scan(&i.SenderState, &i.RightsOk, &i.RightsError)
+	return i, err
+}
+
+const upsertBinding = `-- name: UpsertBinding :exec
+INSERT INTO arb.telegram_bindings (user_id, telegram_user_id, telegram_username, chat_id, state)
+VALUES ($1, $2, $3, $2, 'active')
+ON CONFLICT (user_id) DO UPDATE
+SET telegram_user_id  = EXCLUDED.telegram_user_id,
+    telegram_username = EXCLUDED.telegram_username,
+    chat_id           = EXCLUDED.chat_id,
+    state             = 'active',
+    bound_at          = now(),
+    updated_at        = now()
+`
+
+type UpsertBindingParams struct {
+	UserID         pgtype.UUID
+	TelegramUserID int64
+	Username       pgtype.Text
+}
+
+// Binds the user's private chat; a binding of another account is replaced
+// (the reconciler then removes that account from the channel).
+func (q *Queries) UpsertBinding(ctx context.Context, arg UpsertBindingParams) error {
+	_, err := q.db.Exec(ctx, upsertBinding, arg.UserID, arg.TelegramUserID, arg.Username)
+	return err
 }

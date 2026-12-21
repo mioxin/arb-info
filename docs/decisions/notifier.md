@@ -1,6 +1,6 @@
 # Notifier (stage 10, epic #39)
 
-Status: part 1 (task #40, PR A) implemented: schema, the `arb_notifier` role, the fenced lifecycle consumer, rule evaluation and the delivery outbox. Telegram sending, bindings and the channel follow in part 2 (PR B), which extends this record with the sender, the state machines and the rollback procedure. The contract is in `docs/contracts/v1/README.md`, "Notifier".
+Status: task #40 implemented. Part 1 (PR A): schema, the `arb_notifier` role, the fenced lifecycle consumer, rule evaluation and the delivery outbox. Part 2 (PR B): the Telegram sender, bindings, the update poller and the private channel. Measured results follow with the stage 10 acceptance run (PR E). The contract is in `docs/contracts/v1/README.md`, "Notifier".
 
 ## Part 1 decisions
 
@@ -22,3 +22,120 @@ Status: part 1 (task #40, PR A) implemented: schema, the `arb_notifier` role, th
 | `arb_app`: SELECT, INSERT, UPDATE of admin columns on `telegram_settings` | no INSERT | The migration seeds the singleton row, so the API only updates its own columns. This is stricter than the matrix. |
 | `arb_app` privileges start from nothing on the new tables | also no privileges on their identity sequences | 00002's default privileges grant sequence USAGE as well. Identity inserts need no sequence privilege. |
 | Wake the sender after every successful `Tx` | wake only after a commit that inserted or refreshed a delivery | Narrower, and still strictly after the commit: other commits change nothing to send. |
+
+## Part 2: the Telegram side (PR B)
+
+### Decisions (D1–D5 of the stage 10 plan)
+
+- **D1, one leader for everything Telegram.** The leader that holds the advisory lock also runs the sender, the update poller, the token and rights checks and the membership reconciler, under the same errgroup as the consumer. Telegram allows one `getUpdates` caller per bot and rate-limits per bot, so a second active process would only collide. When the term ends, the sender waits for its workers before the next election, so a new term never finds orphan sends. Every Telegram call waits while the term is stale (`Lease.Valid`), and stops while the sender is halted.
+- **D2, PostgreSQL outbox.** The consumer only inserts deliveries. One dispatcher reads due deliveries without claiming them (the oldest per chat), takes the rate limits, and hands each row to a bounded worker pool (`SENDER_WORKERS`, default 6, 4–8). A worker claims its one row with a conditional `UPDATE` that re-checks every send condition (rule and version, expiry with the minimum remaining validity, grant, account, binding to the same chat or channel with rights, running sender, send-time suppression). Right before the call it re-checks the term, the sender and the validity in Go. The outcome write is fenced on `(state = 'sending', attempts, attempt_started_at)`, so a stale writer changes nothing. Nothing is `sent` without Telegram's `message_id`, and an `unknown` send is never repeated.
+- **D3, rules** are unchanged from part 1. Send-time suppression completes them: a pending delivery is suppressed when another delivery of the same rule and route was attempted (`sending`, `sent`, `unknown`) within `min_interval_s`.
+- **D4, identities.**
+  - Binding: a deep link `/start <token>` in a private chat (`from.id == chat.id`) consumes a single-use token of an enabled user with the `bot` grant, atomically. A Telegram account bound to another platform user is refused (audited as `telegram.bind_refused`). Binding a new account replaces the user's old one (audited as `telegram.bind` with the previous account), and the reconciler removes the old account from the channel. A typed chat ID is never accepted.
+  - Updates arrive by long polling (`message`, `chat_join_request`, `chat_member`), one handler at a time. Delivery is at least once and handlers are idempotent. No local offset is kept: Telegram keeps the confirmed offset.
+  - Channel: per-user join-request links, approved only for the configured channel, the account of an issued membership row and its link, while the user holds the `channel` grant with that account bound. A row becomes `member` only after Telegram confirms the approval.
+- **D5, test double.** `internal/notify/telegramtest` is a Bot API fake with fault injection (status and description, `retry_after`, a lost response that still takes effect, delays, raw results, faults that persist until cleared). It records every call with its text and the per-chat concurrency. `cmd/telegram-fake` serves it on loopback only. The client library is `github.com/go-telegram/bot` v1.32.0 (no dependencies, typed errors, `WithServerURL`, `WithHTTPClient`, `WithErrorsHandler`, no hidden retries), behind the narrow `telegram.Bot` interface.
+
+### Delivery state machine
+
+| From | Event | To |
+| --- | --- | --- |
+| (insert) | a threshold crossing committed by the consumer | `pending` |
+| `pending`, `retry_wait` | the episode is withdrawn, its epoch closed, or the value falls below the re-arm level (consumer transaction) | `superseded` |
+| `pending`, `retry_wait` | sweep: the rule was deleted, disabled or edited | `superseded` |
+| `pending`, `retry_wait` | sweep: the owner lost `bot`, was disabled, or has no active binding; or the channel is unset or `rights_ok = false` | `revoked` |
+| `pending`, `retry_wait` | sweep: another delivery of the same rule and route was attempted within `min_interval_s` | `suppressed` |
+| `pending`, `retry_wait` | sweep: `expires_at_ms ≤ now + min_remaining_ms` (the consumer refreshes the expiry while the opportunity lives) | `expired` |
+| `pending`, `retry_wait` | sweep: due with 5 attempts spent (a `retry_wait` row once its backoff, at most 30 s, has passed) | `failed` (`retries_exhausted`) |
+| `pending`, `retry_wait` | single-row claim after the rate limits | `sending` |
+| `sending` | the term is stale or the sender halted right before the call | `pending`, attempt returned |
+| `sending` | validity ran out right before the call | `expired`, no call |
+| `sending` | `ok: true` with a `message_id` | `sent` (`message_id`, `sent_at`, `latency_ms = sent_at − calculated_at_ms`) |
+| `sending` | 429 with `retry_after` | always `retry_wait` at `now + retry_after + jitter`; the chat pauses, and three 429s in 10 s pause every chat |
+| `sending` | a transport error before the request was written | `retry_wait`, backoff 1 s doubling to 30 s; `pending` with the attempt returned when the term ended during the call |
+| `sending` | 401 or 404 (token revoked or wrong) | `pending`, attempt returned; the sender halts |
+| `sending` | 403 | `failed` (`bot_blocked`); a personal binding becomes `blocked`, the channel gets `rights_ok = false` |
+| `sending` | another 4xx (bad request, not enough rights, chat not found) | `failed`; missing rights or an unknown channel set `rights_ok = false`; a personal chat that is not found blocks the binding, as a 403 does |
+| `sending` | an error after the request was written, a 5xx, an unparsable answer, or `ok: true` without `message_id` | `unknown`, never resent |
+| `sending` | sweep: older than the 10 s send timeout plus the 7 s overlap bound | `unknown` |
+
+Rate limits are kept in the leader's memory: 25 messages per second globally, one per second per private chat, 20 per minute for the channel, at most 10,000 chat limiters with idle eviction. They are taken before the claim, never while a row is `sending`. A chat that is not ready is skipped, so it never blocks other chats, and a chat has at most one send in flight. Candidates are the oldest due row of each chat (`DISTINCT ON`), which gives per-chat order and never locks rows; its costs at MVP scale are a sort of all due rows every 250 ms, and, when more than 50 chats are due but not ready (a channel at one per 3 s, a chat paused by a 429), ready chats beyond the batch wait for the next tick.
+
+The membership side shares these limits: every Bot API call it makes (approvals, member checks, links, bans) waits for a global token and any global 429 pause, and for a proven term and a running sender; a 429 it receives pauses that chat. `/start` replies also take the private chat's per-chat limit and in-flight slot: the "invalid link" answer, which anyone can trigger at will, is dropped when the chat is not ready, and a confirmation waits at most three per-chat intervals.
+
+The sender's `running` flag in memory can briefly disagree with `sender_state` after a halt or a resume; candidates and claims both require the stored `sender_state = 'running'`, so the database decides, and the membership side follows the flag for at most one probe period (60 s).
+
+The alert text is plain text: asset, venues, view, net profit, return, data and calculation times, "valid until HH:MM:SS UTC", a link `WEB_BASE_URL/#/signals/<episode>` and `ref D<delivery_id>`.
+
+### Token, sender state and rights
+
+- The token is read once from `TELEGRAM_BOT_TOKEN_FILE`; `TELEGRAM_BOT_TOKEN` is refused at start. Without a file the sender is `disabled` and nothing is sent; the consumer and the sweep still run, so deliveries end honestly.
+- `TELEGRAM_API_URL` defaults to `https://api.telegram.org`. An override needs `TELEGRAM_ALLOW_INSECURE_API_URL=1` and a loopback IP literal (`127.0.0.1`, `[::1]`; not `localhost`, which would trust name resolution), because every request path carries the token.
+- Redaction: the HTTP client replaces the token in every transport error and refuses redirects; the errors handler logs only the error class and an update ID; `last_error` columns hold the error class and Telegram's description with URLs and `arbt_` tokens removed, at most 200 characters; log attributes never carry URLs, bodies, update texts or binding tokens. `WithDebug` is never used (a test scans the module).
+- `getMe` runs at the start of every term, every minute and whenever the admin changes the channel. A rejected token halts the sender (`sender_state = 'halted'`, audited as `telegram.sender.halted`); a later success resumes it (`telegram.sender.resumed`) without a restart. While halted, rows stay `pending` and expire normally; the reconciler and the update handlers wait.
+- The rights check runs after each successful `getMe`: the configured chat must be a channel without a public username, and the bot an administrator that can post messages, invite users and restrict members. The result and its reason are stored in `telegram_settings`, shown to the admin, and on `/status`.
+
+### Membership state machine
+
+| From | Event | To |
+| --- | --- | --- |
+| (insert by the API) | the user asks to join | `link_requested` |
+| `link_requested` | the reconciler created the 24-hour join-request link (active binding, `channel` grant, rights) | `link_issued` |
+| `link_requested` | no link within 24 hours | `removing` |
+| `link_issued` | the approval returned `ok`; or it failed in any way (a lost response, "already a participant") and `getChatMember` shows the account; or a `chat_member` join of that account was confirmed by `getChatMember` | `member` |
+| `link_issued` | the link expired: `getChatMember` shows the account present (an approval whose response and member update were both lost) | `member` (or `removing` without the grant) |
+| `link_issued` | the link expired and `getChatMember` shows the account absent | `removing`; a failed check is retried after 5 s, never assumed |
+| `link_requested`, `link_issued`, `member` | the bound account differs, the binding is absent or revoked, the `channel` grant is gone, or the user is disabled | `removing` |
+| `removing`, `revoke_failed` | the link revoked, `banChatMember`, `unbanChatMember{only_if_banned}`, and `getChatMember` shows the account gone | `removed` (audited as `channel.member.remove`) |
+| `removing`, `revoke_failed` | missing rights, 403 or another Telegram error | `revoke_failed` with the sanitized reason; retried only while `rights_ok`, after 5 s doubling to 5 min per failure (kept by the leader, restarted with each term) |
+
+- A `blocked` binding (the user blocked the bot) is not a removal trigger: the identity is still proven, and a pending join request of that account is still approved. A new link is issued only for an `active` binding, as D4/C1 specifies (the user asks in the web with an active binding); a user who blocked the bot unblocks it with `/start` first.
+- Locking: one mutex serializes the Telegram steps of the update handlers and the reconciler, so approvals and removals never interleave their calls. Database transitions are not under that mutex (`MarkMembershipsRemoving` runs outside it); they stay safe because every membership `UPDATE` is conditional on the row's current state. Keep those predicates.
+- An account that joins without an open membership row is untracked: it is removed (ban, then unban) and audited as `channel.member.untracked_removed`. A join is a change from outside the chat (left or kicked) to member or restricted; other changes, such as an admin demoting a co-admin or lifting a restriction, are ignored, as are administrators and the creator. An account whose link was issued is tracked even before its approval was confirmed: a lost approval response is settled by `getChatMember` on the join, never by a ban.
+- **Untracked-member caveat.** Members who joined before the notifier managed the channel and never change status cannot be listed through the Bot API. Start with a fresh private channel, or remove the existing members once.
+- **Bound.** A committed revocation reaches Telegram within 10 s per user while the bot keeps its rights (the reconciler runs every second). Bulk removals are subject to Telegram's rate limits; failures stay visible as `revoke_failed`.
+
+### Revocation propagation
+
+| Cause | Personal alerts | Channel |
+| --- | --- | --- |
+| `bot` grant removed or user disabled | the cache stops inserting within 2 s; claim and sweep revoke the rest before any call | user disabled: membership removed |
+| binding unlinked | `revoked` | membership removed |
+| binding replaced by another account | the new chat from then on | the old account removed before the new one may join |
+| the user blocked the bot (403) | `failed`, binding `blocked`; a new `/start` reactivates it | unchanged |
+| `channel` grant removed | — | `removed` within 10 s; `revoke_failed` visible to the admin |
+| the bot lost its rights, or the channel became public | channel deliveries `revoked` while `rights_ok = false` | `revoke_failed` until fixed, then completed |
+| the token was revoked (401) | the sender halts, rows stay `pending` and expire; resumes after a successful probe | the reconciler waits and resumes the same way |
+
+### Residual risks
+
+- **A leaked deep link.** Anyone who obtains an unused binding link can redeem it within its 10 minutes. Issuance needs a web session, the token is single-use, the bot confirms the platform username, the web shows the bound account, and every binding is audited.
+- **Lost updates.** Telegram keeps updates for 24 hours; a longer outage loses join requests and `/start` messages (the user requests a new link). Also lost: an update whose handler fails on a database error, and the update in flight when the term ends (the library has already confirmed its offset). A lost join request stays pending in Telegram: the user cancels it there and asks again, or it ends with the link's 24-hour expiry. A lost member update after an approval is no longer harmful: the approval itself and the expired-link check confirm membership through `getChatMember`.
+- **Channel change (known limitation, follow-up before the channel-change endpoint in C2).** `channel_memberships` has no channel column, so every membership refers to the configured channel. After an admin changes it: old-channel members stay in the old channel; their `member` rows make them tracked in the new one, so they may join it by any link without being removed as untracked; and their later removals act on the new channel, not the old one. Follow-up: channel-scoped memberships (a `channel_chat_id` column set at link issue, removals on the row's own channel, and `m.channel_chat_id IS DISTINCT FROM s.channel_chat_id` as a removal trigger), which removes old-channel members fail-closed. Until then, change the channel only after removing its members (rollback step 1).
+- **`unknown` may hide one missed alert**; by design it never causes a duplicate.
+
+### Deviations from the plan in part 2
+
+| Plan | Implemented | Reason |
+| --- | --- | --- |
+| `internal/notify/updates.go` and `channel.go` as separate components | one `membership` type: update handlers in `updates.go`, rights check and reconciler in `channel.go` | Both change the same membership rows and share one lock, so join approvals and removals never interleave on the leader. |
+| The sender marks exhausted retries `failed` | the sweep does (`retry_wait` with 5 attempts, once due) | One place classifies every due row that can no longer be sent. |
+| `TELEGRAM_*` read in `cmd/notifier` | read by `notify.LoadConfig`, which `cmd/notifier` calls | The existing configuration path of the process. |
+| Reconciler every 2 s | every 1 s | Keeps the 10 s per-user bound with room for one failed attempt. |
+| Telegram tests as unit tests with a fake clock | PostgreSQL-backed tests with a fake clock (they run in `make qa-lifecycle`), plus pure unit tests for the limiters and the outcome classifier | The claim, the sweep and the fences are SQL; every time they compare is passed from the injected clock, so the tests are deterministic. |
+| `/start` replies only on success or refusal | also "invalid, expired or already used" for a token that does not bind, within the per-chat limit and dropped when the chat is not ready | The user otherwise gets no answer; the limit keeps it from being an amplifier. |
+| Removal triggers include an expired issued link | an expired link is first checked with `getChatMember` | A member whose approval response and member update were both lost is confirmed, not banned (pre-mortem 15). |
+
+## Local verification
+
+`cmd/telegram-fake -listen 127.0.0.1:18081` serves the fake. Point the notifier at it with `TELEGRAM_API_URL=http://127.0.0.1:18081` and `TELEGRAM_ALLOW_INSECURE_API_URL=1`. Its control endpoints (documented in `internal/notify/telegramtest`) queue faults and updates, set a chat's privacy, the bot's rights and member statuses, and list the recorded calls. The recorded calls contain message texts and are a declared exception of the leak scan.
+
+## Rollback
+
+1. Remove the channel members the notifier added while their identities are still known: the admin removes them, or a follow-up `notifierctl` does. Otherwise Telegram membership outlives the database state.
+2. Stop the notifier.
+3. `nats consumer rm SIGNALS notifier`.
+4. `goose down` 00007, which revokes every grant it made.
+5. As the database operator: `DROP OWNED BY arb_notifier; DROP ROLE arb_notifier`.
+6. Deploy the previous release; its notifier is the health-only stub.
+7. Topology files with `fee_source` and `reviewed_on` roll back together with the binaries.
