@@ -8,6 +8,10 @@ Planned access channels are a web interface, REST API, WebSocket API, and Telegr
 
 The project is in the design phase. The platform provides analytics only. It does not execute trades, manage funds, or store exchange trading credentials. Estimates do not guarantee execution or returns.
 
+## Local CI
+
+Run `make ci-quick` between fixes: `go vet`, unit tests with the race detector, `govulncheck` and the whitespace check against `origin/dev`, without Docker. Run `make ci-local` once before pushing: it runs every pull request workflow check in sequence and stops at the first failure. It reads the pinned tool versions from `.github/workflows` and needs Docker, `jq`, Python 3 with venv, Node and npm at the versions the workflows pin, `govulncheck` and `trivy`; Go may download the toolchain the workflows pin in `GOTOOLCHAIN`. Both targets check the working tree, not the pushed commit. Skip steps by name with `CI_SKIP`, for example `make ci-local CI_SKIP="qa-smoke"`.
+
 ## Stage 1 acceptance
 
 From a Git checkout with Python 3.10 or later, venv and GNU Make, run the contract and reference-fixture checks with these commands.

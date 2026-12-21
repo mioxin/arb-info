@@ -34,29 +34,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/stage1"
           "$RUNNER_TEMP/stage1/bin/pip" install --only-binary=:all: --no-deps ruamel.yaml==0.19.1
-          "$RUNNER_TEMP/stage1/bin/python" - <<'PY'
-          import json
-          from pathlib import Path
-
-          from ruamel.yaml import YAML
-
-          def reject_constant(value):
-              raise ValueError(f"Invalid JSON constant: {value}")
-
-          yaml = YAML(typ="safe", pure=True)
-
-          paths = [Path("catalog.yaml")]
-          for root in ("docs/contracts", "testdata/reference"):
-              paths.extend(sorted(Path(root).rglob("*")))
-          for path in paths:
-              if path.is_file() and path.suffix in {".json", ".yaml", ".yml"}:
-                  print(f"Parsing {path}", flush=True)
-                  with path.open(encoding="utf-8") as source:
-                      if path.suffix == ".json":
-                          json.load(source, parse_constant=reject_constant)
-                      else:
-                          yaml.load(source)
-          PY
+          "$RUNNER_TEMP/stage1/bin/python" qa/syntax.py
 
       - name: Verify integrated contracts
         id: acceptance
