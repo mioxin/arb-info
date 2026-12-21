@@ -1,16 +1,5 @@
-/build/qa-contracts/report.json
-/build/qa-book/
-/build/api
-/build/arbitrage-engine
-/build/market-data
-/build/notifier
+/build/
 /frontend/node_modules/
 /qa/slice/browser/node_modules/
 /frontend/dist/
-/build/qa-pricing/
-/build/qa-slice/
-/build/qa-lifecycle/
-/build/qa-replay/
-/build/qa-access/
-/build/qa-coverage/
 /.omo/

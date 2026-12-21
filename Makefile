@@ -43,3 +43,13 @@ qa-access:
 .PHONY: qa-coverage
 qa-coverage:
 	bash qa/coverage/run.sh
+
+# Local mirror of the PR workflows: ci-quick between fixes, ci-local before
+# pushing. CI_SKIP="qa-smoke ..." skips steps by name.
+.PHONY: ci-quick
+ci-quick:
+	bash qa/ci-local.sh quick
+
+.PHONY: ci-local
+ci-local:
+	bash qa/ci-local.sh full
