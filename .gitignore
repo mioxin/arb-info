@@ -1,5 +1,6 @@
 /build/
 /frontend/node_modules/
 /qa/slice/browser/node_modules/
+/qa/channels/browser/node_modules/
 /frontend/dist/
 /.omo/

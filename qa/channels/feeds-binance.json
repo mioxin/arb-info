@@ -1,0 +1,9 @@
+{
+  "mode": "synthetic",
+  "catalog_version": 1,
+  "max_age_ms": 5000,
+  "markets": [
+    {"exchange": "binance", "instrument": "BTC/USDT", "asset_id": "synthetic:BTC", "base_asset_id": "synthetic:BTC", "quote_asset_id": "synthetic:USDT", "synthetic": {"seed": 1, "rate_per_second": 2, "mid_cents": 10000, "levels": 20}},
+    {"exchange": "binance", "instrument": "ETH/USDT", "asset_id": "synthetic:ETH", "base_asset_id": "synthetic:ETH", "quote_asset_id": "synthetic:USDT", "synthetic": {"seed": 2, "rate_per_second": 2, "mid_cents": 5000, "levels": 20}}
+  ]
+}

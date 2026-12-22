@@ -40,6 +40,10 @@ qa-replay:
 qa-access:
 	bash qa/access/run.sh
 
+.PHONY: qa-channels
+qa-channels:
+	bash qa/channels/run.sh
+
 .PHONY: qa-coverage
 qa-coverage:
 	bash qa/coverage/run.sh

@@ -1,0 +1,39 @@
+# Web workspace (stage 10, task #41)
+
+`frontend/` is a static single-page application: React, react-query for requests, react-table for the live table, react-router with hash routes, plain CSS. It calls the API on its own origin with the session cookie. The API contract is in [docs/contracts/v1](../contracts/v1/README.md).
+
+## Decisions
+
+- **One origin.** An ingress sends `/v1` to the API and everything else to the static files. The `__Host-` cookie, the cross-origin check and the WebSocket origin check work unchanged; there is no CORS.
+- **Hash routes.** The static server needs no fallback route, and an invitation (`#/register?invite=...`) stays in the fragment, which browsers never send. After a registration the address is replaced, so the token also leaves the history entry.
+- **Secrets stay in page state.** A new key, invitation or binding link is shown once and is gone when the page is left. Nothing is written to `localStorage`, `sessionStorage` or IndexedDB. A logout, a 401, close code 4401 or another user in the same browser drops all cached data.
+- **Decimals stay strings.** Money and percentages are shown as the API sent them. Sorting and filtering compare them exactly (`src/decimal.ts`), never as floating point.
+- **Live table.** A stream starts from a snapshot and applies changes at consecutive cursors. A gap, a disconnect or no snapshot within 10 s reconnects with jittered backoff of at most 30 s. While the stream is not live, rows are marked out of date; expired rows disappear by the server's clock.
+- **Silent connections.** A connection can die without a close event, and a quiet market sends no frames, so silence alone proves nothing. The page polls `/v1/clock` every 5 s with a timeout of 4 s. After three polls in a row without an answer (no response or a 5xx; a 429 is an answer) and 10 s without a frame, the stream is marked lost and reconnects: at most 20 s after the connection died. While frames arrive, a failing clock changes nothing. On a quiet stream one series of clock failures causes a single reconnect; if the new connection gets its snapshot, the clock is not used against it until it has answered again. In that state a second silent failure is not noticed, but rows still expire.
+- **Refused upgrades.** Browsers hide the status of a refused WebSocket upgrade, so the client repeats the request over plain HTTP to tell a lost session (401) from too many open streams (429) or an outage (503).
+- **Failures.** Reads are retried a few times and honour `Retry-After`. Changes are sent once and never repeated; their button waits until `Retry-After` has passed. The API's own reasons (409, unconfigured 503) are shown as they are. After every change, failed or not, its list is read again. When a create got no answer, the page says that the entry may exist and asks to check the list first.
+- **Confirmations.** Changes that cannot be undone take a second click, including the removal of a grant: adding `api` or `channel` back restores neither the revoked keys nor the channel membership.
+
+An admin cannot list another user's keys: the API has no such endpoint. Removing the `api` grant or disabling the user revokes them.
+
+## Production ingress (stage 11)
+
+The static server cannot set response headers, so the ingress must. It has to send a `Content-Security-Policy` for the static files that allows scripts, styles and connections (including the WebSocket) from the own origin only, with `frame-ancestors 'none'` against clickjacking. Neither header exists in the QA stands.
+
+## Verification: `make qa-channels`
+
+A disposable PostgreSQL, Redis and NATS stack, the real services on synthetic feeds, the Telegram double and the frontend image, behind Traefik on `https://127.0.0.1:<port>`. Traefik serves its generated certificate, so the browser applies its real rules to the Secure `__Host-` cookie and no server check is relaxed. Traefik uses the host network: the proxy and the API behind it then listen on the loopback interface only. Every venue has its own `market-data` process, so one venue can stop. The archive store is absent on purpose, and `market-data` logs its failed uploads.
+
+Playwright (`qa/channels/browser`) checks:
+
+1. **registration**: an operator's invitation opens one account; no request URL, storage or address keeps it; a second use is refused;
+2. **filters and presets**: filters narrow the table; another preset or size replaces it; every shown value equals `GET /v1/signals` at the same revision, digit for digit;
+3. **withdrawal**: when a venue stops, its rows go within the age limit plus the sweep, the others stay, and they return with the venue;
+4. **keys**: a key created in the interface reads signals; after its revocation REST answers 401 and an open `wsclient` stream closes with 4401 within 5 s;
+5. **binding**: only the private chat that sends the unused token is linked; a group message, a replayed or invented token and an account linked to another user are refused;
+
+and further sorting by a decimal column, the limit on binding links, a skipped cursor, a lost and a silent connection, a create whose answer is lost, a change of user in one browser, rules and the delivery log (`unknown`, `sent`, an invalid rule), history paging, and the admin's invitations, grants, channel, members and account disabling. Reconnects, close codes and backoff also have unit tests with a fake WebSocket (`frontend/test`).
+
+**Leak scan.** Every password, invitation, session, key and binding token of the run, the database passwords and the bot token are searched for in all service, proxy, database (every statement) and browser logs and evidence files, as text and in hex, together with anything shaped like a platform token. A file with a match is deleted and the run fails. The scan runs however the scenarios ended; if it cannot finish, all evidence files are deleted. The run also fails when the scan misses a planted secret or token, or when a kind of secret was never recorded. CI uploads nothing from a cancelled run, which may have stopped before its scan. Playwright records no trace, video or automatic screenshot; its failure descriptions stay in a private directory that is deleted. The Telegram double receives binding tokens as input and is not scanned beyond its log.
+
+The evidence is in `.omo/evidence/qa-channels/`; CI keeps it as the `stage-10-channels` artifact.

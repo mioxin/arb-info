@@ -154,6 +154,25 @@ func main() {
 		state.verifierOnce.Do(func() { close(state.verifierCh) })
 		writeJSON(w, map[string]bool{"ready": true})
 	})
+	// The workspace needs a signed-in user and a view. The stand has no
+	// accounts, so it answers with a fixed member and its only view.
+	mux.HandleFunc("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"user_id": "00000000-0000-0000-0000-000000000001", "username": "slice", "role": "member", "grants": []string{},
+		})
+	})
+	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]string{
+			"preset_version": cfg.Engine.PresetVersion, "requested_quote": cfg.Engine.RequestedQuote,
+		})
+	})
+	mux.HandleFunc("GET /v1/presets", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, []map[string]any{{
+			"preset_version": cfg.Engine.PresetVersion, "quote_asset_id": "synthetic:USDT",
+			"quote_budgets": []string{cfg.Engine.RequestedQuote},
+			"fee_source":    "synthetic replay case", "reviewed_on": "2026-12-22",
+		}})
+	})
 	mux.Handle("/", staticHandler(*staticDir, *pace))
 
 	listener, err := net.Listen("tcp", *addr)

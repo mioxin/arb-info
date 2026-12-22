@@ -1,0 +1,22 @@
+# One origin for the workspace and the API, as behind the production
+# ingress. TLS uses Traefik's generated certificate, so the browser applies
+# its real rules to the Secure __Host- session cookie.
+http:
+  routers:
+    api:
+      rule: PathPrefix(`/v1`)
+      service: api
+      tls: {}
+    web:
+      rule: PathPrefix(`/`)
+      service: web
+      tls: {}
+  services:
+    api:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:{{ env "QA_API_PORT" }}
+    web:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:{{ env "QA_FRONTEND_PORT" }}
