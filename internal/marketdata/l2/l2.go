@@ -121,7 +121,6 @@ func OrderedLevels(entries [][]string, side string, width int, snapshot bool) ([
 
 func levels(entries [][]string, side string, width int, snapshot bool, seen map[string]bool) ([]book.Level, error) {
 	out := make([]book.Level, 0, len(entries))
-
 	for _, e := range entries {
 		if len(e) != width {
 			return nil, fmt.Errorf("malformed %s entry %v: want %d fields", side, e, width)
@@ -166,7 +165,8 @@ func (b *Book) Replace(bids, asks []book.Level, eventMS, receivedMS int64) {
 	b.ReplaceAt(bids, asks, max(b.lastEventMS, eventMS), max(b.lastReceivedMS, receivedMS))
 }
 
-// ReplaceAt records the supplied clocks exactly, including delayed capture times.
+// ReplaceAt records the supplied clocks exactly. Bybit needs it: its
+// checkpoints keep a delayed capture time instead of the latest one.
 func (b *Book) ReplaceAt(bids, asks []book.Level, eventMS, receivedMS int64) {
 	b.bids, b.asks = sideMap(bids), sideMap(asks)
 	b.snapshotted = true
@@ -180,7 +180,7 @@ func (b *Book) Update(bids, asks []book.Level, eventMS, receivedMS int64) {
 	b.UpdateAt(bids, asks, max(b.lastEventMS, eventMS), max(b.lastReceivedMS, receivedMS))
 }
 
-// UpdateAt records the supplied clocks exactly, including delayed capture times.
+// UpdateAt records the supplied clocks exactly, for Bybit like ReplaceAt.
 func (b *Book) UpdateAt(bids, asks []book.Level, eventMS, receivedMS int64) {
 	applySide(b.bids, bids)
 	applySide(b.asks, asks)
@@ -195,7 +195,8 @@ func (b *Book) ObserveReceived(receivedMS int64) {
 	}
 }
 
-// InvalidateAt records a distinct interruption and its capture time.
+// InvalidateAt records the cause and capture time even when the book is
+// already invalid. Bybit needs it: each of its interruptions is a new version.
 func (b *Book) InvalidateAt(cause string, receivedMS int64) {
 	b.invalidCause = cause
 	b.lastReceivedMS = receivedMS

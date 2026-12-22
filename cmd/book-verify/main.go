@@ -1,8 +1,9 @@
 // Command book-verify replays one synthetic depth-stream case and verifies
 // its checkpoints. -venue binance (the default) uses the Binance driver in
-// internal/book; okx and bitget cases replay through the archive Reducer
-// seam (internal/marketdata/bookcase). It exits nonzero on any violation and always writes the
-// observation report, so the qa-book gate can retain the evidence.
+// internal/book; bybit, okx and bitget cases replay through the archive
+// Reducer seam (internal/marketdata/bookcase). It exits nonzero on any
+// violation and always writes the observation report, so the qa-book gate can
+// retain the evidence.
 package main
 
 import (
@@ -17,10 +18,10 @@ import (
 
 func main() {
 	casePath := flag.String("case", "", "path to the case JSON file")
-	venue := flag.String("venue", "binance", "case driver: binance, okx or bitget")
+	venue := flag.String("venue", "binance", "case driver: binance, bybit, okx or bitget")
 	flag.Parse()
 	if *casePath == "" {
-		fmt.Fprintln(os.Stderr, "usage: book-verify [-venue binance|okx|bitget] -case <case.json>")
+		fmt.Fprintln(os.Stderr, "usage: book-verify [-venue binance|bybit|okx|bitget] -case <case.json>")
 		os.Exit(2)
 	}
 	var (
@@ -38,7 +39,7 @@ func main() {
 		}
 		name, events = c.Name, len(evs)
 		observations, runErr = book.Run(c, evs)
-	case "okx", "bitget":
+	case "bybit", "okx", "bitget":
 		c, lines, err := bookcase.Load(*casePath)
 		if err == nil && c.Config.Venue != *venue {
 			err = fmt.Errorf("case venue %q is not %q", c.Config.Venue, *venue)

@@ -8,25 +8,25 @@ import (
 	"os"
 
 	"github.com/mioxin/arb-info/internal/book"
+	"github.com/mioxin/arb-info/internal/marketdata/l2"
 )
 
-// Loader caps keep fixture ingestion bounded: no line, event or byte count
-// can grow without limit.
+// Loader caps keep fixture ingestion bounded: neither the event nor the byte
+// count can grow without limit.
 const (
-	maxLineBytes  = 1 << 20
 	maxTotalBytes = 64 << 20
 	maxEvents     = 1 << 20
 )
 
-// FrameKind enumerates the replay stream's control vocabulary. Depth
-// payloads keep the venue's documented wire fields (topic, type, ts, cts,
-// data with s/u/seq/b/a) so replay exercises the same decode path as native
-// transport: an original Bybit frame decodes without a recorder envelope.
+// Event kinds: the two wire frame types (Bybit calls its update a delta) and
+// the recorder's control lines. Depth payloads keep the venue's documented
+// wire fields (topic, type, ts, cts, data with s/u/seq/b/a) so replay
+// exercises the same decode path as native transport.
 const (
-	KindSnapshot  = "snapshot"
+	KindSnapshot  = l2.KindSnapshot
 	KindDelta     = "delta"
-	KindInterrupt = "interrupt"
-	KindEpoch     = "epoch"
+	KindInterrupt = l2.KindInterrupt
+	KindEpoch     = l2.KindEpoch
 )
 
 // Frame is one decoded Bybit v5 orderbook.50 wire frame.
@@ -60,15 +60,12 @@ type Event struct {
 // eventWire is the on-disk line shape: an original Bybit frame plus the
 // recorder's receivedAtMs, or a control line with a kind field.
 type eventWire struct {
-	Kind         *string    `json:"kind"`
-	Topic        *string    `json:"topic"`
-	Type         *string    `json:"type"`
-	TS           *int64     `json:"ts"`
-	CTS          *int64     `json:"cts"`
-	Data         *FrameData `json:"data"`
-	ReceivedAtMS *int64     `json:"receivedAtMs"`
-	Reason       *string    `json:"reason"`
-	Epoch        *string    `json:"epoch"`
+	l2.Envelope
+	Topic *string    `json:"topic"`
+	Type  *string    `json:"type"`
+	TS    *int64     `json:"ts"`
+	CTS   *int64     `json:"cts"`
+	Data  *FrameData `json:"data"`
 }
 
 // LoadEvents reads one NDJSON replay file. Lines decode without a
@@ -108,27 +105,13 @@ func readEvents(r io.Reader) ([]Event, error) {
 
 // resolve validates the decoded line shape and converts it to an Event.
 func resolve(w eventWire, n int) (Event, error) {
-	if w.ReceivedAtMS == nil {
-		return Event{}, fmt.Errorf("bybit: event %d: receivedAtMs is required", n)
+	c, err := w.Control()
+	if err != nil {
+		return Event{}, fmt.Errorf("bybit: event %d: %w", n, err)
 	}
-	if w.Kind != nil {
-		switch *w.Kind {
-		case KindInterrupt:
-			ev := Event{Kind: KindInterrupt, ReceivedAtMS: *w.ReceivedAtMS}
-			if w.Reason != nil {
-				ev.Reason = *w.Reason
-			}
-			if w.Epoch != nil {
-				ev.Epoch = *w.Epoch
-			}
-			return ev, nil
-		case KindEpoch:
-			if w.Epoch == nil || *w.Epoch == "" {
-				return Event{}, fmt.Errorf("bybit: event %d: epoch id is required", n)
-			}
-			return Event{Kind: KindEpoch, Epoch: *w.Epoch, ReceivedAtMS: *w.ReceivedAtMS}, nil
-		}
-		return Event{}, fmt.Errorf("bybit: event %d: unknown kind %q", n, *w.Kind)
+	ev := Event{Kind: c.Kind, Epoch: c.Epoch, Reason: c.Reason, ReceivedAtMS: c.ReceivedAtMS}
+	if c.Kind != "" {
+		return ev, nil
 	}
 	if w.Topic == nil || w.Type == nil || w.TS == nil || w.CTS == nil || w.Data == nil {
 		return Event{}, fmt.Errorf("bybit: event %d: frame requires topic, type, ts and data", n)
@@ -138,18 +121,14 @@ func resolve(w eventWire, n int) (Event, error) {
 	default:
 		return Event{}, fmt.Errorf("bybit: event %d: unknown frame type %q", n, *w.Type)
 	}
-	ev := Event{
-		Kind:         *w.Type,
-		Frame:        Frame{Topic: *w.Topic, Type: *w.Type, TS: *w.TS, CTS: *w.CTS, Data: *w.Data},
-		ReceivedAtMS: *w.ReceivedAtMS,
-	}
-	if w.Epoch != nil {
-		ev.Epoch = *w.Epoch
-	}
+	ev.Kind = *w.Type
+	ev.Frame = Frame{Topic: *w.Topic, Type: *w.Type, TS: *w.TS, CTS: *w.CTS, Data: *w.Data}
 	return ev, nil
 }
 
-// Apply feeds one recorded event into the Book.
+// Apply feeds one recorded event into the Book. It does not use l2's Admit:
+// a retired epoch's snapshot or interrupt is an error here, only its delta is
+// skipped, and invalidation follows Bybit's recovery cutoff.
 func (b *Book) Apply(ev Event) error {
 	if ev.Kind != KindEpoch {
 		skip, err := b.core.Owned(ev.Epoch)

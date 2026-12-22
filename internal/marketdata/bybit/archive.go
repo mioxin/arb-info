@@ -1,7 +1,6 @@
 package bybit
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -101,12 +100,9 @@ func clonePairs(pairs [][]string) [][]string {
 // DecodeLine decodes one archived line with the field rules LoadEvents
 // applies; unlike the streaming loader it rejects trailing data.
 func DecodeLine(line []byte) (Event, error) {
-	if len(line) > maxLineBytes {
-		return Event{}, fmt.Errorf("bybit: line of %d bytes exceeds %d", len(line), maxLineBytes)
-	}
 	var w eventWire
-	if err := json.Unmarshal(line, &w); err != nil {
-		return Event{}, fmt.Errorf("bybit: decode event: %w", err)
+	if err := l2.DecodeLine(line, &w); err != nil {
+		return Event{}, fmt.Errorf("bybit: %w", err)
 	}
 	return resolve(w, 0)
 }

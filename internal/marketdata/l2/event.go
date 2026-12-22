@@ -29,16 +29,23 @@ type Control struct {
 	ReceivedAtMS        int64
 }
 
-// Decode unmarshals the whole line once, including any venue fields on wire.
-func (w *Envelope) Decode(raw []byte, wire any, venue string) (Control, error) {
+// DecodeLine unmarshals one recorded line of bounded size into the venue's
+// wire struct and rejects trailing data.
+func DecodeLine(raw []byte, wire any) error {
 	if len(raw) > maxLineBytes {
-		return Control{}, fmt.Errorf("%s: line of %d bytes exceeds %d", venue, len(raw), maxLineBytes)
+		return fmt.Errorf("line of %d bytes exceeds %d", len(raw), maxLineBytes)
 	}
 	if err := json.Unmarshal(raw, wire); err != nil {
-		return Control{}, fmt.Errorf("%s: decode: %w", venue, err)
+		return fmt.Errorf("decode: %w", err)
 	}
+	return nil
+}
+
+// Control validates the recorder fields. An empty Kind marks a venue push,
+// whose own fields the venue validates.
+func (w Envelope) Control() (Control, error) {
 	if w.ReceivedAtMS == nil {
-		return Control{}, fmt.Errorf("%s: receivedAtMs is required", venue)
+		return Control{}, fmt.Errorf("receivedAtMs is required")
 	}
 	c := Control{ReceivedAtMS: *w.ReceivedAtMS}
 	if w.Epoch != nil {
@@ -55,53 +62,50 @@ func (w *Envelope) Decode(raw []byte, wire any, venue string) (Control, error) {
 		}
 	case KindEpoch:
 		if c.Epoch == "" {
-			return Control{}, fmt.Errorf("%s: epoch line requires an epoch id", venue)
+			return Control{}, fmt.Errorf("epoch id is required")
 		}
 	default:
-		return Control{}, fmt.Errorf("%s: unknown kind %q", venue, c.Kind)
+		return Control{}, fmt.Errorf("unknown kind %q", c.Kind)
 	}
 	return c, nil
 }
 
-// Dispatch checks ownership before touching the active stream. Invalid updates
-// invalidate their base, while invalid snapshots leave the prior book intact.
-func Dispatch[E any](b *Book, venue string, c Control, ev E, check, snapshot, update func(E) error, reset func()) error {
+// Admit applies a control line to the book, or decides whether the venue may
+// apply its snapshot or update: apply is false for a frame of a retired epoch
+// and for an update without a valid base. check validates the frame's identity
+// and clocks. An invalid update invalidates its base, while an invalid
+// snapshot leaves the prior book intact.
+func (b *Book) Admit(c Control, check func() error) (apply bool, err error) {
 	if c.Kind == KindEpoch {
-		if err := b.NewEpoch(c.Epoch, c.ReceivedAtMS); err != nil {
-			return fmt.Errorf("%s: %w", venue, err)
-		}
-		reset()
-		return nil
+		return false, b.NewEpoch(c.Epoch, c.ReceivedAtMS)
 	}
 	skip, err := b.Owned(c.Epoch)
 	if skip {
-		return nil
+		return false, nil
 	}
 	if err == nil && (c.Kind == KindSnapshot || c.Kind == KindUpdate) {
-		err = check(ev)
+		err = check()
 	}
 	if err != nil {
 		if c.Kind == KindUpdate {
 			b.Invalidate(book.ReasonInvalidBook, c.ReceivedAtMS)
 		}
-		return fmt.Errorf("%s: %w", venue, err)
+		return false, err
 	}
 	switch c.Kind {
 	case KindInterrupt:
-		return b.Interrupt(c.Reason, c.ReceivedAtMS)
+		return false, b.Interrupt(c.Reason, c.ReceivedAtMS)
 	case KindSnapshot:
-		return snapshot(ev)
+		return true, nil
 	case KindUpdate:
-		if b.Live() {
-			return update(ev)
-		}
-		return nil
-	default:
-		return fmt.Errorf("%s: unknown event kind %q", venue, c.Kind)
+		return b.Live(), nil
 	}
+	return false, fmt.Errorf("unknown event kind %q", c.Kind)
 }
 
-// ReplaceSnapshot accepts the first snapshot and snapshots newer than the base.
+// ReplaceSnapshot installs a snapshot unless it is a repeat or a straggler,
+// which must not roll the book back or renew freshness. A snapshot after a
+// sequence reset has a lower sequence but a newer time, and is applied.
 func (b *Book) ReplaceSnapshot(bids, asks []book.Level, eventMS, receivedMS int64, seqNotNewer bool) bool {
 	if b.Superseded(eventMS, seqNotNewer) {
 		return false

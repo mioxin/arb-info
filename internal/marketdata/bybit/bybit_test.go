@@ -758,3 +758,67 @@ func TestRepeatedPriceAndDelayedCapture(t *testing.T) {
 		t.Fatalf("ordered updates and capture time: %+v", got)
 	}
 }
+
+// TestCheckpointKeepsBybitExceptions pins the rules that differ from l2's
+// defaults: using the default instead would silently change checkpoint bytes.
+// Every case starts from a live book captured at 1100, at version 1.
+func TestCheckpointKeepsBybitExceptions(t *testing.T) {
+	type fields struct {
+		InvalidCause    string
+		BookVersion     int64
+		LastReceivedMS  int64
+		InvalidatedAtMS int64
+	}
+	newer := snapFrame([][]string{{"100", "2"}}, [][]string{{"101", "2"}}, 1001)
+	newer.Data.U, newer.Data.Seq = 2, 2
+	for _, tc := range []struct {
+		name    string
+		events  []Event
+		wantErr bool // of the last event
+		want    fields
+	}{
+		{
+			name:   "a snapshot keeps its earlier capture time",
+			events: []Event{{Kind: KindSnapshot, Frame: newer, ReceivedAtMS: 1050}},
+			want:   fields{BookVersion: 2, LastReceivedMS: 1050},
+		},
+		{
+			name: "a second interrupt replaces cause and clock",
+			events: []Event{
+				{Kind: KindInterrupt, Reason: "disconnect", ReceivedAtMS: 1110},
+				{Kind: KindInterrupt, Reason: "queue_overflow", ReceivedAtMS: 1120},
+			},
+			want: fields{InvalidCause: "queue_overflow", BookVersion: 3, LastReceivedMS: 1120, InvalidatedAtMS: 1120},
+		},
+		{
+			name:   "an epoch switch leaves a syncing cause",
+			events: []Event{{Kind: KindEpoch, Epoch: "bybit-book-2", ReceivedAtMS: 1110}},
+			want:   fields{InvalidCause: book.ReasonSyncing, BookVersion: 2, LastReceivedMS: 1110},
+		},
+		{
+			name: "a delta of an unknown epoch invalidates",
+			events: []Event{{Kind: KindDelta, Epoch: "bybit-book-9", ReceivedAtMS: 1110,
+				Frame: deltaFrame([][]string{{"100", "9"}}, nil, 1105)}},
+			wantErr: true,
+			want:    fields{InvalidCause: book.ReasonInvalidBook, BookVersion: 2, LastReceivedMS: 1110, InvalidatedAtMS: 1110},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := New(testConfig())
+			if err := b.ApplySnapshot(snapFrame([][]string{{"100", "1"}}, [][]string{{"101", "1"}}, 1000), 1100); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			for _, ev := range tc.events {
+				err = b.Apply(ev)
+			}
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("last event: error %v, want error %v", err, tc.wantErr)
+			}
+			s := b.Save()
+			if got := (fields{s.InvalidCause, s.BookVersion, s.LastReceivedMS, s.InvalidatedAtMS}); got != tc.want {
+				t.Fatalf("saved %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

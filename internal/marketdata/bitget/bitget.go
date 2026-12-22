@@ -47,8 +47,20 @@ func New(cfg l2.Config) *Book {
 
 // Apply feeds one recorded event into the Book.
 func (b *Book) Apply(ev Event) error {
-	return l2.Dispatch(b.core, "bitget", ev.control(), ev, b.check, b.snapshot, b.update,
-		func() { b.hasSeq, b.bridged, b.lastPseq, b.lastSeq = false, false, 0, 0 })
+	apply, err := b.core.Admit(ev.control(), func() error { return b.check(ev) })
+	if err != nil {
+		return fmt.Errorf("bitget: %w", err)
+	}
+	if ev.Kind == KindEpoch {
+		b.hasSeq, b.bridged, b.lastPseq, b.lastSeq = false, false, 0, 0
+	}
+	if !apply {
+		return nil
+	}
+	if ev.Kind == KindSnapshot {
+		return b.snapshot(ev)
+	}
+	return b.update(ev)
 }
 
 func (b *Book) check(ev Event) error {

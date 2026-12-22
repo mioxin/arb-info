@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/mioxin/arb-info/internal/archive"
-
 	"github.com/mioxin/arb-info/internal/marketdata/l2"
 )
 

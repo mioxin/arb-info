@@ -2,7 +2,6 @@ package bitget
 
 import (
 	"bytes"
-
 	"fmt"
 	"strconv"
 
@@ -71,9 +70,12 @@ type frameData struct {
 // DecodeLine decodes and validates one recorded line.
 func DecodeLine(raw []byte) (Event, error) {
 	var w line
-	c, err := w.Envelope.Decode(raw, &w, "bitget")
+	if err := l2.DecodeLine(raw, &w); err != nil {
+		return Event{}, fmt.Errorf("bitget: %w", err)
+	}
+	c, err := w.Control()
 	if err != nil {
-		return Event{}, err
+		return Event{}, fmt.Errorf("bitget: %w", err)
 	}
 	ev := Event{Kind: c.Kind, Epoch: c.Epoch, Reason: c.Reason, ReceivedAtMS: c.ReceivedAtMS}
 	if c.Kind != "" {

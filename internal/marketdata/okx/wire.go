@@ -55,9 +55,12 @@ type frameData struct {
 // DecodeLine decodes and validates one recorded line.
 func DecodeLine(raw []byte) (Event, error) {
 	var w line
-	c, err := w.Envelope.Decode(raw, &w, "okx")
+	if err := l2.DecodeLine(raw, &w); err != nil {
+		return Event{}, fmt.Errorf("okx: %w", err)
+	}
+	c, err := w.Control()
 	if err != nil {
-		return Event{}, err
+		return Event{}, fmt.Errorf("okx: %w", err)
 	}
 	ev := Event{Kind: c.Kind, Epoch: c.Epoch, Reason: c.Reason, ReceivedAtMS: c.ReceivedAtMS}
 	if c.Kind != "" {

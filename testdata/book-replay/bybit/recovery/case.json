@@ -1,0 +1,179 @@
+{
+ "name": "bybit-recovery",
+ "description": "Deltas set absolute sizes and a repeated snapshot is ignored; every interrupt is a new version; a snapshot taken before the loss is kept out and a fresh one recovers; an epoch switch empties the book, a straggler of the retired epoch is skipped, and the new epoch's snapshot, captured before the switch was recorded, keeps its own capture time.",
+ "format": "bybit-orderbook-v1",
+ "config": {
+  "mode": "synthetic",
+  "venue": "bybit",
+  "symbol": "BTCUSDT",
+  "instrument": "BTC/USDT",
+  "base_asset_id": "synthetic:BTC",
+  "quote_asset_id": "synthetic:USDT",
+  "catalog_version": 1,
+  "epoch": "bybit-book-1",
+  "max_age_ms": 500
+ },
+ "events": "events.ndjson",
+ "checkpoints": [
+  {
+   "afterEvent": 4,
+   "nowMs": 1021,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bybit",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "bybit-book-1",
+    "book_version": 3,
+    "source_sequence": {"u": "3", "seq": "12"},
+    "source_time_ms": 1020,
+    "received_at_ms": 1021,
+    "quality": "ready",
+    "bids": [{"price": "100.00", "quantity": "5"}, {"price": "99", "quantity": "4"}],
+    "asks": [{"price": "100.5", "quantity": "1"}, {"price": "101", "quantity": "3"}]
+   }
+  },
+  {
+   "afterEvent": 6,
+   "nowMs": 1031,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bybit",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "bybit-book-1",
+    "book_version": 4,
+    "source_sequence": {"u": "3", "seq": "12"},
+    "source_time_ms": 1020,
+    "received_at_ms": 1030,
+    "quality": "invalid",
+    "bids": [],
+    "asks": [],
+    "reason": "disconnect"
+   }
+  },
+  {
+   "afterEvent": 7,
+   "nowMs": 1035,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bybit",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "bybit-book-1",
+    "book_version": 5,
+    "source_sequence": {"u": "3", "seq": "12"},
+    "source_time_ms": 1020,
+    "received_at_ms": 1035,
+    "quality": "invalid",
+    "bids": [],
+    "asks": [],
+    "reason": "queue_overflow"
+   }
+  },
+  {
+   "afterEvent": 8,
+   "nowMs": 1041,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bybit",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "bybit-book-1",
+    "book_version": 6,
+    "source_sequence": {"u": "5", "seq": "14"},
+    "source_time_ms": 1040,
+    "received_at_ms": 1041,
+    "quality": "ready",
+    "bids": [{"price": "100.0", "quantity": "1"}, {"price": "99.5", "quantity": "2"}],
+    "asks": [{"price": "100.5", "quantity": "1"}, {"price": "101", "quantity": "3"}]
+   }
+  },
+  {
+   "afterEvent": 10,
+   "nowMs": 1051,
+   "expectReady": false,
+   "expectReason": "invalid_book",
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bybit",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "bybit-book-2",
+    "book_version": 7,
+    "source_sequence": {},
+    "source_time_ms": null,
+    "received_at_ms": 1050,
+    "quality": "invalid",
+    "bids": [],
+    "asks": [],
+    "reason": "syncing"
+   }
+  },
+  {
+   "afterEvent": 11,
+   "nowMs": 1051,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bybit",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "bybit-book-2",
+    "book_version": 8,
+    "source_sequence": {"u": "1", "seq": "1"},
+    "source_time_ms": 1046,
+    "received_at_ms": 1048,
+    "quality": "ready",
+    "bids": [{"price": "100.0", "quantity": "1"}, {"price": "99.5", "quantity": "2"}],
+    "asks": [{"price": "100.5", "quantity": "1"}, {"price": "101", "quantity": "3"}]
+   }
+  },
+  {
+   "afterEvent": 12,
+   "nowMs": 1071,
+   "expectReady": true,
+   "expectState": {
+    "type": "book.state.v1",
+    "mode": "synthetic",
+    "venue": "bybit",
+    "instrument": "BTC/USDT",
+    "base_asset_id": "synthetic:BTC",
+    "quote_asset_id": "synthetic:USDT",
+    "catalog_version": 1,
+    "epoch": "bybit-book-2",
+    "book_version": 9,
+    "source_sequence": {"u": "2", "seq": "2"},
+    "source_time_ms": 1070,
+    "received_at_ms": 1071,
+    "quality": "ready",
+    "bids": [{"price": "100.0", "quantity": "1"}, {"price": "99.9", "quantity": "1"}, {"price": "99.5", "quantity": "2"}],
+    "asks": [{"price": "100.5", "quantity": "1"}, {"price": "101", "quantity": "3"}]
+   }
+  }
+ ]
+}
