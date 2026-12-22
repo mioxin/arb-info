@@ -28,7 +28,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== frontend build =="
-(cd frontend && npm ci --ignore-scripts && npm run build) > "$out/frontend.log" 2>&1
+(cd frontend && npm ci --ignore-scripts && npm test && npm run build) > "$out/frontend.log" 2>&1
 echo "PASS frontend build"
 
 echo "== browser dependencies =="

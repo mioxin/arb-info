@@ -21,7 +21,7 @@ done
 docker build -t arb-frontend:stage2 frontend
 ```
 
-Backend images start /service as UID 65532 on port 8080. Use /service health and /service ready for container probes. The static frontend image runs BusyBox httpd on port 8080 as the same unprivileged UID. The workspace displays the catalog's synthetic mode and awaits signal integration.
+Backend images start /service as UID 65532 on port 8080. Use /service health and /service ready for container probes. The static frontend image runs BusyBox httpd on port 8080 as the same unprivileged UID. The workspace calls the API at `/v1` on its own origin, so serve both behind one HTTPS ingress; [docs/decisions/web.md](decisions/web.md) describes it.
 
 The scratch backend images do not contain a system CA bundle. For HTTPS readiness probes, place a PEM bundle containing the trusted root certificates on the Docker host, make it readable by container UID 65532, and mount it read-only:
 

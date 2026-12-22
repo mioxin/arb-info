@@ -1,0 +1,179 @@
+{
+  "mode": "synthetic",
+  "model_version": "prefunded-1",
+  "catalog_version": 1,
+  "max_age_ms": 5000,
+  "max_leg_difference_ms": 10000,
+  "assets": [
+    {
+      "asset_id": "synthetic:BTC",
+      "venues": [
+        "binance",
+        "okx",
+        "bybit"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "BTC/USDT",
+          "base_asset_id": "synthetic:BTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "okx": {
+          "instrument": "BTC/USDT",
+          "base_asset_id": "synthetic:BTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "BTC/USDT",
+          "base_asset_id": "synthetic:BTC",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "1000"
+    },
+    {
+      "asset_id": "synthetic:ETH",
+      "venues": [
+        "binance",
+        "bybit"
+      ],
+      "markets": {
+        "binance": {
+          "instrument": "ETH/USDT",
+          "base_asset_id": "synthetic:ETH",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        },
+        "bybit": {
+          "instrument": "ETH/USDT",
+          "base_asset_id": "synthetic:ETH",
+          "quote_asset_id": "synthetic:USDT",
+          "price_tick": "0.01",
+          "quantity_step": "0.00001",
+          "min_quantity": "0.00001",
+          "min_notional": "5"
+        }
+      },
+      "prefunded_sell_base": "1000"
+    }
+  ],
+  "presets": [
+    {
+      "preset_version": "fee-low",
+      "sizes": [
+        "100",
+        "500"
+      ],
+      "fees": {
+        "binance": {
+          "buy": {
+            "rate_fraction": "0.0005",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.0005",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        },
+        "bybit": {
+          "buy": {
+            "rate_fraction": "0.0005",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.0005",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        },
+        "okx": {
+          "buy": {
+            "rate_fraction": "0.0005",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.0005",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        }
+      },
+      "execution_buffer_quote": "0",
+      "rebalancing_quote": "0",
+      "fee_source": "QA schedule: flat 0.05% taker fee",
+      "reviewed_on": "2026-12-22"
+    },
+    {
+      "preset_version": "fee-high",
+      "sizes": [
+        "100",
+        "500"
+      ],
+      "fees": {
+        "binance": {
+          "buy": {
+            "rate_fraction": "0.003",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.003",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        },
+        "bybit": {
+          "buy": {
+            "rate_fraction": "0.003",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.003",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        },
+        "okx": {
+          "buy": {
+            "rate_fraction": "0.003",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          },
+          "sell": {
+            "rate_fraction": "0.003",
+            "asset_id": "synthetic:USDT",
+            "settlement": "quote"
+          }
+        }
+      },
+      "execution_buffer_quote": "0",
+      "rebalancing_quote": "0",
+      "fee_source": "QA schedule: flat 0.3% taker fee",
+      "reviewed_on": "2026-12-22"
+    }
+  ],
+  "default_view": {
+    "preset_version": "fee-low",
+    "requested_quote": "100"
+  }
+}
