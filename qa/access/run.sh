@@ -52,6 +52,23 @@ ARB_TEST_POSTGRES_DSN="$app_dsn" go test -race -count=1 ./internal/access/ 2>&1 
 test "${PIPESTATUS[0]}" -eq 0
 echo "PASS access integration tests"
 
+echo "== notify API integration tests =="
+# The notify endpoints as the real arb_app role, with arb_notifier playing
+# the notifier's side: authorization, rule cap and versions, the channel
+# change race, purges, and the plan of the per-user delivery list (EXPLAIN
+# ANALYZE, recorded in the log; the admin role runs ANALYZE). They clear
+# the notify tables, so they run alone; none of them may skip here.
+ARB_TEST_POSTGRES_DSN="$app_dsn" \
+ARB_TEST_NOTIFIER_DSN="postgres://arb_notifier:$QA_PG_NOTIFIER_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable" \
+ARB_TEST_POSTGRES_ADMIN_DSN="$admin_dsn" \
+    go test -race -count=1 -v ./internal/notify/notifyapi/ 2>&1 | tee "$report/notifyapi-tests.log"
+test "${PIPESTATUS[0]}" -eq 0
+if grep -q -- '--- SKIP' "$report/notifyapi-tests.log"; then
+    echo "notify API integration tests skipped" >&2
+    exit 1
+fi
+echo "PASS notify API integration tests"
+
 echo "== access scenarios =="
 POSTGRES_DSN="$app_dsn" \
 POSTGRES_ADMIN_DSN="$admin_dsn" \

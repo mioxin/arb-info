@@ -453,6 +453,38 @@ func TestSenderRejected(t *testing.T) {
 	})
 }
 
+// After a channel change the old channel's rights do not count: a delivery
+// waits, neither sent nor revoked, until the new channel is checked. The
+// notifier's clock, ten minutes ahead here, does not matter.
+func TestSenderWaitsForRightsOfNewChannel(t *testing.T) {
+	const next = testChannel - 1
+	f := newFixture(t)
+	f.channel(t)
+	f.execApp(t, `INSERT INTO arb.notify_rules (target, preset_version, requested_quote, metric, threshold)
+		VALUES ('channel', 'fees-v1', '1000', 'net_profit_quote', 1)`)
+	c, seq := f.startConsumer(t)
+	f.deliveryOf(t, c, seq, testEpisode, time.Now().Add(time.Hour).UnixMilli())
+	h := newTG(t, f)
+	h.clock.Advance(10 * time.Minute)
+	if err := h.members.checkRights(t.Context(), mustProbe(t, h)); err != nil {
+		t.Fatal(err)
+	}
+	f.execApp(t, `UPDATE arb.telegram_settings SET channel_chat_id = $1, updated_at = clock_timestamp()`, next)
+	h.sweep(t)
+	h.dispatch(t)
+	if got := h.onlyState(t); got != "pending" || h.sends() != 0 {
+		t.Fatalf("before the check of the new channel: state %s, %d sends", got, h.sends())
+	}
+	if err := h.members.checkRights(t.Context(), mustProbe(t, h)); err != nil {
+		t.Fatal(err)
+	}
+	h.clock.Advance(5 * time.Second) // the channel's rate limit
+	h.dispatch(t)
+	if got := h.value(t, `SELECT state || ' ' || chat_id::text FROM arb.notify_deliveries`); got != fmt.Sprintf("sent %d", next) || h.sends() != 1 {
+		t.Fatalf("after the check: %s, %d sends", got, h.sends())
+	}
+}
+
 // An outcome write of a stale claim (another attempt number or start)
 // changes nothing.
 func TestSenderStaleOutcome(t *testing.T) {

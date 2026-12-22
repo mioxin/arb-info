@@ -67,10 +67,13 @@ echo "== notifier integration tests =="
 # (including SIGSTOP failover of real processes) and durable replay. They
 # clear the notifier tables and remove the SIGNALS stream when done, so the
 # scenarios below start from a clean stream; none of them may skip here.
+# notifyapi's tests clear the same tables and go test runs packages in
+# parallel, so they have their own step in qa/access/run.sh.
+mapfile -t notifier_packages < <(go list ./internal/notify/... | grep -v '/notifyapi$')
 ARB_TEST_POSTGRES_DSN="$postgres_dsn" \
 ARB_TEST_NOTIFIER_DSN="postgres://arb_notifier:$QA_PG_NOTIFIER_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable" \
 ARB_TEST_NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \
-    go test -race -count=1 -v ./internal/notify/... 2>&1 | tee "$report/notifier-tests.log"
+    go test -race -count=1 -v "${notifier_packages[@]}" 2>&1 | tee "$report/notifier-tests.log"
 test "${PIPESTATUS[0]}" -eq 0
 if grep -q -- '--- SKIP' "$report/notifier-tests.log"; then
     echo "notifier integration tests skipped" >&2

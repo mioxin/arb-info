@@ -13,14 +13,15 @@ const (
 	InvitationPrefix = "arbi_"
 	SessionPrefix    = "arbs_"
 	KeyPrefix        = "arbk_"
+	BindingPrefix    = "arbt_" // Telegram binding links (internal/notify/notifyapi)
 )
 
 // secretBytes is the entropy of every token: 256 bits, so a fast hash is a
 // sufficient verifier.
 const secretBytes = 32
 
-// newSecret returns a fresh prefixed token and its SHA-256 verifier.
-func newSecret(prefix string) (string, []byte) {
+// NewSecret returns a fresh prefixed token and its SHA-256 verifier.
+func NewSecret(prefix string) (string, []byte) {
 	b := make([]byte, secretBytes)
 	_, _ = rand.Read(b) // crypto/rand.Read never fails
 	token := prefix + base64.RawURLEncoding.EncodeToString(b)

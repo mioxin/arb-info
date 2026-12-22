@@ -28,7 +28,7 @@ Out of scope, with owners: Telegram binding and channel delivery, and the login/
 | `user_settings` | `user_id`, `preset_version`, `requested_quote`, `updated_at` |
 | `access_audit` | `audit_id`, `at`, `actor_user_id`, `action`, `target`, `detail jsonb` (never secrets); `arb_app` gets INSERT and SELECT only (`REVOKE UPDATE, DELETE`) |
 
-Secrets are 32 random bytes from `crypto/rand`, base64url, with a type prefix so scanners and the leak check find them: invitation `arbi_…`, session `arbs_…`, key `arbk_…`. They are high-entropy, so SHA-256 is the right verifier (a slow hash only helps low-entropy secrets) and lookups are by the unique hash; no secret is compared or logged in clear. Keys are displayed by `key_id` and name, never by secret bytes. Every other time handling uses PostgreSQL `now()`.
+Secrets are 32 random bytes from `crypto/rand`, base64url, with a type prefix so scanners and the leak check find them: invitation `arbi_…`, session `arbs_…`, key `arbk_…`, and since stage 10 the Telegram binding token `arbt_…`. They are high-entropy, so SHA-256 is the right verifier (a slow hash only helps low-entropy secrets) and lookups are by the unique hash; no secret is compared or logged in clear. Keys are displayed by `key_id` and name, never by secret bytes. Every other time handling uses PostgreSQL `now()`.
 
 ## Flows
 
@@ -39,12 +39,12 @@ Secrets are 32 random bytes from `crypto/rand`, base64url, with a type prefix so
 - **Settings** `GET/PUT /v1/settings` for the caller only, validated against the topology views. A key needs scope `read` to read and `settings` to write. A row exists only after the first `PUT`; until then `GET` returns the topology default.
 - **Identity** `GET /v1/me` returns the caller's id, name, role and grants.
 - **Admin** (role `admin`, web session only): `POST /v1/admin/invitations`, `DELETE /v1/admin/invitations/{id}`, `GET /v1/admin/users`, `PUT/DELETE /v1/admin/users/{id}/grants/{scope}`, `POST /v1/admin/users/{id}/disable`, `DELETE /v1/admin/keys/{id}`. Removing the `api` grant also revokes every key of that user in the same transaction (owner decision), so granting it again cannot revive a forgotten or leaked key; a grant change that changes nothing writes no audit row. The last active admin cannot be disabled. Every change writes `access_audit` in the same transaction.
-- **Housekeeping.** Each replica deletes sessions and invitations expired, and keys revoked, more than 7 days ago once an hour (idempotent). Key lists show the newest 100.
+- **Housekeeping.** Each replica deletes sessions and invitations expired, and keys revoked, more than 7 days ago once an hour (idempotent); one failing purge does not stop the others. The notify API's purges run beside it (`notifier.md`, part 3). Key lists show the newest 100.
 
 ## Authorization at the API boundary
 
 - Middleware composed in `lifecycle.NewAPI` (the stage 5 stand keeps using `api.NewServer` unchanged) resolves the caller from `Authorization: Bearer arbk_…` or the session cookie into a `Principal{user, role, grants, kind, scopes, settings}` with **one indexed query** per request, with a 1 s timeout and no cache, so a committed revocation of a key, session, grant or user fails the next request on every replica. A database error is **503** with `Retry-After`, never 401 and never allow. Credentials are never accepted in a query string.
-- API keys authenticate only the data endpoints (`/v1/signals`, `/v1/stream`, later `/v1/history`), `/v1/settings` and `GET /v1/me`, and always require the `api` grant. Web sessions reach the data endpoints without an extra grant (the web UI is every member's base product), plus key management, logout and, for admins, `/v1/admin/*`. A saved view that left the topology falls back to the default view.
+- API keys authenticate only the data endpoints (`/v1/signals`, `/v1/stream`, later `/v1/history`), `/v1/settings`, `GET /v1/me` and, with the `settings` scope for reads too, `/v1/rules` and `/v1/deliveries` (stage 10), and always require the `api` grant. Web sessions reach the data endpoints without an extra grant (the web UI is every member's base product), plus key management, logout and, for admins, `/v1/admin/*`. A saved view that left the topology falls back to the default view.
 - `last_used_at` is written only when older than one minute.
 - 401 for a missing, invalid, revoked or expired credential; 403 for a missing grant, scope or role.
 
@@ -83,7 +83,7 @@ RFC 9106 second recommended option: `m = 64 MiB, t = 3, p = 4`, 16-byte salt, 32
 
 ## Compatibility
 
-- `api` already receives `database.env` in Compose and already goes unready without PostgreSQL; it now opens a pgx pool (`MaxConns 8`) plus one connection for the stream sweep. Since stage 10 it also opens a history pool (`MaxConns 4`, `plan_cache_mode=force_custom_plan`, `statement_timeout=5s`) for `GET /v1/history`, so history reads cannot starve credential checks: up to 13 server connections per API replica, which `max_connections` must cover. An asset-only history filter has no index of its own; with few assets each covers a large share of the events, and the statement timeout caps the worst case. Credential checks run under a 1 s timeout and every other database operation, transactions included, under 2 s.
+- `api` already receives `database.env` in Compose and already goes unready without PostgreSQL; it now opens a pgx pool (`MaxConns 8`) plus one connection for the stream sweep. Since stage 10 it also opens a log pool (`MaxConns 4`, `plan_cache_mode=force_custom_plan`, `statement_timeout=5s`) for the long lists, `GET /v1/history`, `GET /v1/deliveries` and `GET /v1/admin/deliveries`, so these reads cannot starve credential checks; they share its 4 connections with each other: up to 13 server connections per API replica, which `max_connections` must cover. An asset-only history filter has no index of its own; with few assets each covers a large share of the events, and the statement timeout caps the worst case. Credential checks run under a 1 s timeout and every other database operation, transactions included, under 2 s.
 - Follow-up (least privilege, spec §6): the engine and notifier share the `arb_app` role with `api`, so they could read password hashes and write grants. A dedicated access role belongs to the deployment hardening stage.
 - No authentication bypass exists. The stage 6 lifecycle harness seeds a user with the `api` grant and a key through `internal/access` and sends it as a bearer.
 - The contract (`docs/contracts/v1/README.md`, `openapi.yaml`) records the auth, key, settings and admin paths, the cookie name `__Host-arb_session`, the 5 s revocation bound and close codes 4401/1011.
@@ -100,7 +100,8 @@ A disposable PostgreSQL, Redis and NATS stack; the real engine plus two `api` re
 6. **fail closed**: with PostgreSQL frozen (`docker compose pause`), REST answers 503 (not 401) and open streams close within 5 s; after `unpause` the key works again;
 7. **rate limit and failed logins**: with the limit set to 30 a minute, logins beyond the burst from one address get 429 with `Retry-After` (a token or two may refill while slow hashing spends the burst); after 10 failed logins for one username from one client that client gets 429 even with the right password, while the owner logs in from another address;
 8. **CSRF**: a cross-origin `Sec-Fetch-Site: cross-site` POST with a valid cookie is refused; a cross-origin WS upgrade is refused;
-9. **secret leakage**: every secret of the run (passwords, invitations, session tokens, keys) is searched for in all service logs, PostgreSQL logs, harness output, `accessctl` output and evidence files; none may appear (evidence keeps only SHA-256 prefixes).
+   - **notify endpoints** (scenario 7c, stage 10): binding links need a web session and the `bot` grant and are limited to 5; rules need a session or a `settings` key; another member's rule is 404; members get 403 on the notify admin endpoints; an admin ends another user's unused links. Before the scenarios the gate runs the `notifyapi` tests as `arb_app` on the same PostgreSQL;
+9. **secret leakage**: every secret of the run (passwords, invitations, session tokens, keys, binding tokens) is searched for in all service logs, PostgreSQL logs, harness output, `accessctl` output and evidence files; none may appear (evidence keeps only SHA-256 prefixes).
 
 ## Review outcome
 

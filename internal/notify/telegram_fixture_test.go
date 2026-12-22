@@ -198,7 +198,7 @@ func (f *fixture) bindingToken(t *testing.T, user pgtype.UUID, ttl time.Duration
 func (f *fixture) channel(t *testing.T) {
 	t.Helper()
 	f.execApp(t, `UPDATE arb.telegram_settings SET channel_chat_id = $1, updated_at = now() WHERE id = 1`, testChannel)
-	f.exec(t, `UPDATE arb.telegram_settings SET rights_ok = true WHERE id = 1`)
+	f.exec(t, `UPDATE arb.telegram_settings SET rights_ok = true, rights_checked_at = clock_timestamp() WHERE id = 1`)
 }
 
 func (f *fixture) value(t *testing.T, query string, args ...any) string {

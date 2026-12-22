@@ -134,7 +134,7 @@ func (h *harness) run(ctx context.Context) bool {
 	// Stop the services first, so their logs are complete for the scan.
 	h.stopServices()
 	h.scenario("9 secret leakage",
-		"no issued password, invitation, session token or key appears in service, database or harness logs or evidence",
+		"no issued password, invitation, session token, key or Telegram binding token appears in service, database or harness logs or evidence",
 		func() (string, error) { return h.leakScan(ctx) })
 	return h.writeReport()
 }
@@ -154,6 +154,7 @@ func (h *harness) start(ctx context.Context) error {
 			"API_TRUSTED_PROXIES=127.0.0.1/32",
 			"API_INSECURE_COOKIES=1",
 			fmt.Sprintf("API_RATE_AUTH_PER_MINUTE=%d", authPerMinute),
+			"TELEGRAM_BOT_USERNAME=" + botUsername,
 		}); err != nil {
 			return err
 		}
@@ -343,7 +344,7 @@ func (h *harness) leakScan(ctx context.Context) (string, error) {
 				leaks = append(leaks, fmt.Sprintf("%s contains secret %s", src, fingerprint(s)))
 			}
 		}
-		for _, prefix := range []string{"arbi_", "arbs_", "arbk_"} {
+		for _, prefix := range []string{"arbi_", "arbs_", "arbk_", "arbt_"} {
 			if containsToken(text, prefix) {
 				leaks = append(leaks, fmt.Sprintf("%s contains a %s token", src, prefix))
 			}

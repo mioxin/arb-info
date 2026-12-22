@@ -447,6 +447,22 @@ paths:
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { $ref: '#/components/responses/notFound' }
         '409': { description: The last active admin cannot be disabled }
+  /v1/admin/users/{user_id}/telegram:
+    delete:
+      operationId: adminUnlinkTelegram
+      summary: Unlink a user's Telegram account and end the user's unused binding links (admin)
+      description: >-
+        Works for a disabled user too; until then nobody else can link that account. Unsent personal alerts are
+        revoked and a channel membership is removed.
+      security: [{ webSession: [] }]
+      parameters: [{ $ref: '#/components/parameters/userId' }]
+      responses:
+        '204': { description: Unlinked }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { description: The user has neither a linked Telegram account nor an unused binding link }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/keys/{key_id}:
     delete:
       operationId: adminRevokeKey
@@ -458,8 +474,400 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { $ref: '#/components/responses/notFound' }
+  /v1/telegram/binding:
+    get:
+      operationId: getTelegramBinding
+      summary: Read the Telegram account linked to the caller
+      security: [{ webSession: [] }]
+      responses:
+        '200':
+          description: The linked account; every other field is null when the state is none
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, telegram_user_id, telegram_username, bound_at]
+                properties:
+                  state: { enum: [none, active, blocked], description: 'blocked: the user blocked the bot; /start in the bot chat reactivates it' }
+                  telegram_user_id: { type: [integer, 'null'] }
+                  telegram_username: { type: [string, 'null'], description: Without @ }
+                  bound_at: { type: [string, 'null'], format: date-time }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
+    post:
+      operationId: createTelegramBindingLink
+      summary: Issue a one-time link that binds a Telegram account to the caller
+      description: >-
+        Needs the bot grant. The link opens the bot, works once and for 10 minutes, and is returned only here.
+        Whoever opens it first binds their Telegram account, so treat it as a secret. At most 5 at once per user,
+        then one more every 2 minutes.
+      security: [{ webSession: [] }]
+      responses:
+        '201':
+          description: The link
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [link, expires_at]
+                properties:
+                  link: { type: string, format: uri, description: 'https://t.me/<bot>?start=arbt_...' }
+                  expires_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { description: 'Telegram binding is not configured on this deployment (no bot username), or the storage is unavailable (then with Retry-After)' }
+    delete:
+      operationId: unlinkTelegram
+      summary: Unlink the caller's Telegram account and end the caller's unused binding links
+      description: Needs no grant. Unsent personal alerts are revoked and a channel membership is removed.
+      security: [{ webSession: [] }]
+      responses:
+        '204': { description: Unlinked }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { description: Neither a linked Telegram account nor an unused binding link exists }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/telegram/channel/join:
+    get:
+      operationId: getChannelMembership
+      summary: Read the caller's membership of the private channel
+      security: [{ webSession: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/membership' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
+    post:
+      operationId: requestChannelMembership
+      summary: Ask for a join link to the private channel
+      description: >-
+        Needs the channel grant and an active Telegram binding. The link is created asynchronously: poll the GET
+        until the state is link_issued. Repeating an open request returns it unchanged, whatever the bot's rights
+        are; a new request needs the bot's confirmed rights in the channel.
+      security: [{ webSession: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/membership' }
+        '201': { $ref: '#/components/responses/membership' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '409': { description: 'No channel is configured, the bot''s rights in it are not confirmed yet, no Telegram account is actively linked, or a previous membership of the user or of the account is still being removed' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/rules:
+    get:
+      operationId: listMyRules
+      summary: List the caller's alert rules, oldest first (a key needs the settings scope)
+      responses:
+        '200':
+          description: Every rule of the caller; the per-user cap bounds the list, so next is always null
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/rulePage' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
+    post:
+      operationId: createMyRule
+      summary: Create an alert rule delivered to the caller by the bot (a key needs the settings scope)
+      description: Needs the bot grant. At most 20 rules per user.
+      requestBody: { $ref: '#/components/requestBodies/rule' }
+      responses:
+        '201': { $ref: '#/components/responses/rule' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '409': { description: Rule limit reached }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/rules/{rule_id}:
+    parameters: [{ $ref: '#/components/parameters/ruleId' }]
+    put:
+      operationId: replaceMyRule
+      summary: Replace one of the caller's rules under a new rule version (a key needs the settings scope)
+      description: >-
+        Needs the bot grant. An omitted optional field takes its default, not its previous value. Unsent
+        deliveries of the previous version are superseded. Another user's rule and a shared rule are 404.
+      requestBody: { $ref: '#/components/requestBodies/rule' }
+      responses:
+        '200': { $ref: '#/components/responses/rule' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+    delete:
+      operationId: deleteMyRule
+      summary: Delete one of the caller's rules (a key needs the settings scope)
+      description: Needs no grant. The rule's deliveries stay in the delivery log.
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/deliveries:
+    get:
+      operationId: listMyDeliveries
+      summary: List the deliveries of the caller's rules, newest first (a key needs the settings scope)
+      description: Deliveries are kept for 30 days, those of deleted rules too. Channel deliveries are not listed.
+      parameters:
+        - $ref: '#/components/parameters/afterId'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: One page of the delivery log
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliveries, next]
+                properties:
+                  deliveries: { type: array, items: { $ref: '#/components/schemas/delivery' } }
+                  next: { $ref: '#/components/schemas/next' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/admin/rules:
+    get:
+      operationId: listSharedRules
+      summary: List the shared rules, delivered to the private channel, oldest first (admin)
+      security: [{ webSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/afterRule'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: One page of shared rules
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/rulePage' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
+    post:
+      operationId: createSharedRule
+      summary: Create a shared rule (admin)
+      security: [{ webSession: [] }]
+      requestBody: { $ref: '#/components/requestBodies/rule' }
+      responses:
+        '201': { $ref: '#/components/responses/rule' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/admin/rules/{rule_id}:
+    parameters: [{ $ref: '#/components/parameters/ruleId' }]
+    put:
+      operationId: replaceSharedRule
+      summary: Replace a shared rule under a new rule version (admin)
+      description: As for a personal rule. A personal rule is 404 here.
+      security: [{ webSession: [] }]
+      requestBody: { $ref: '#/components/requestBodies/rule' }
+      responses:
+        '200': { $ref: '#/components/responses/rule' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+    delete:
+      operationId: deleteSharedRule
+      summary: Delete a shared rule (admin)
+      security: [{ webSession: [] }]
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '404': { $ref: '#/components/responses/notFound' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/admin/telegram/channel:
+    get:
+      operationId: getTelegramChannel
+      summary: Read the private channel, the bot's rights in it and the sender state (admin)
+      security: [{ webSession: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/channel' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
+    put:
+      operationId: putTelegramChannel
+      summary: Set, change or clear the private channel (admin)
+      description: >-
+        A different channel can be set, or the channel cleared, only when every membership is removed; setting
+        the same one again always succeeds. The notifier then checks the bot's rights; until it has confirmed
+        them, new join requests are refused and channel alerts wait.
+      security: [{ webSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel_chat_id]
+              additionalProperties: false
+              properties:
+                channel_chat_id: { type: [integer, 'null'], minimum: -9007199254740991, maximum: -1, description: The channel's chat ID; null clears it }
+      responses:
+        '200': { $ref: '#/components/responses/channel' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '409': { description: 'The channel still has members: remove the channel grants, wait until every member is removed, then change the channel' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/admin/telegram/members:
+    get:
+      operationId: listChannelMembers
+      summary: List the channel memberships, newest first, without their invite links (admin)
+      security: [{ webSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/afterId'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: One page of memberships, removed ones included until they are purged
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [members, next]
+                properties:
+                  members:
+                    type: array
+                    items:
+                      type: object
+                      required: [membership_id, user_id, username, telegram_user_id, state, link_expires_at, last_error, created_at, updated_at]
+                      properties:
+                        membership_id: { type: integer }
+                        user_id: { type: string, format: uuid }
+                        username: { type: string }
+                        telegram_user_id: { type: integer }
+                        state: { $ref: '#/components/schemas/membershipState' }
+                        link_expires_at: { type: [string, 'null'], format: date-time }
+                        last_error: { type: [string, 'null'], description: 'Why the last Telegram step failed, sanitized' }
+                        created_at: { type: string, format: date-time }
+                        updated_at: { type: string, format: date-time }
+                  next: { $ref: '#/components/schemas/next' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/admin/deliveries:
+    get:
+      operationId: listAllDeliveries
+      summary: List every delivery, personal and channel, newest first (admin)
+      security: [{ webSession: [] }]
+      parameters:
+        - $ref: '#/components/parameters/afterId'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: One page of the delivery log
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliveries, next]
+                properties:
+                  deliveries:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/delivery'
+                        - type: object
+                          required: [user_id, username, telegram_message_id]
+                          properties:
+                            user_id: { type: [string, 'null'], format: uuid, description: Null for a channel delivery }
+                            username: { type: [string, 'null'] }
+                            telegram_message_id: { type: [integer, 'null'] }
+                  next: { $ref: '#/components/schemas/next' }
+        '400': { $ref: '#/components/responses/badRequest' }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
 components:
+  requestBodies:
+    rule:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ruleInput' }
   schemas:
+    next: { type: [string, 'null'], description: Token of the next page (pass it back as after) or null on the last page }
+    signedDecimal: { type: string, pattern: '^-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,8})?$', description: Decimal string with at most 18 integer and 8 fractional digits }
+    ruleInput:
+      type: object
+      required: [preset_version, requested_quote, metric, threshold]
+      additionalProperties: false
+      properties:
+        preset_version: { type: string, minLength: 1, maxLength: 128 }
+        requested_quote: { $ref: 'common.schema.json#/$defs/positive', description: A budget size the preset offers }
+        assets: { type: array, items: { type: string }, default: [], description: Base asset IDs of the deployment; empty for all }
+        venues: { type: array, items: { type: string }, default: [], description: 'Venues of the deployment; a route matches when both of its venues are listed, so name at least two, or none for all' }
+        metric: { enum: [net_profit_quote, return_pct] }
+        threshold: { $ref: '#/components/schemas/signedDecimal' }
+        rearm_below: { oneOf: [{ $ref: '#/components/schemas/signedDecimal' }, { type: 'null' }], default: null, description: 'The rule re-arms below this value; not above the threshold, which is the default' }
+        min_interval_s: { type: integer, minimum: 60, maximum: 86400, default: 600, description: Least time between two alerts of one route }
+        enabled: { type: boolean, default: true }
+    rule:
+      type: object
+      required: [rule_id, rule_version, preset_version, requested_quote, assets, venues, metric, threshold, rearm_below, min_interval_s, enabled, created_at, updated_at, valid, reason]
+      properties:
+        rule_id: { type: string, format: uuid }
+        rule_version: { type: integer, minimum: 1, description: Raised by every edit }
+        preset_version: { type: string }
+        requested_quote: { $ref: 'common.schema.json#/$defs/positive' }
+        assets: { type: array, items: { type: string } }
+        venues: { type: array, items: { type: string } }
+        metric: { enum: [net_profit_quote, return_pct] }
+        threshold: { $ref: '#/components/schemas/signedDecimal' }
+        rearm_below: { oneOf: [{ $ref: '#/components/schemas/signedDecimal' }, { type: 'null' }] }
+        min_interval_s: { type: integer }
+        enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        valid: { type: boolean, description: 'False when the deployment no longer offers the rule''s preset and size, so it cannot match' }
+        reason: { type: [string, 'null'], description: 'Why the rule is not valid, for example "preset retired"' }
+    rulePage:
+      type: object
+      required: [rules, next]
+      properties:
+        rules: { type: array, items: { $ref: '#/components/schemas/rule' } }
+        next: { $ref: '#/components/schemas/next' }
+    deliveryState:
+      enum: [pending, sending, retry_wait, sent, unknown, failed, expired, superseded, revoked, suppressed]
+      description: >-
+        unknown means the send was attempted and its outcome is not known: the message may or may not have
+        arrived, and it is never sent again. Only sent is confirmed by Telegram.
+    delivery:
+      type: object
+      required: [delivery_id, rule_id, rule_version, target, state, attempts, payload, calculated_at_ms, expires_at_ms, sent_at, latency_ms, last_error, created_at, updated_at]
+      properties:
+        delivery_id: { type: integer }
+        rule_id: { type: string, format: uuid }
+        rule_version: { type: integer }
+        target: { enum: [bot, channel] }
+        state: { $ref: '#/components/schemas/deliveryState' }
+        attempts: { type: integer, minimum: 0 }
+        payload: { type: object, description: The alert's content as stored by the notifier }
+        calculated_at_ms: { $ref: 'common.schema.json#/$defs/counter' }
+        expires_at_ms: { $ref: 'common.schema.json#/$defs/counter' }
+        sent_at: { type: [string, 'null'], format: date-time }
+        latency_ms: { type: [integer, 'null'] }
+        last_error: { type: [string, 'null'], description: Sanitized reason of the last failure }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    membershipState: { enum: [link_requested, link_issued, member, removing, revoke_failed, removed] }
     grant: { enum: [api, bot, channel] }
     scope: { enum: [read, settings] }
     settings:
@@ -481,7 +889,7 @@ components:
         last_used_at: { type: string, format: date-time }
         secret: { type: string, description: 'arbk_ secret, present only when issued' }
   securitySchemes:
-    platformKey: { type: http, scheme: bearer, description: 'ArbAnalytics platform key (arbk_...). Needs the api grant; reaches only the data endpoints and /v1/settings.' }
+    platformKey: { type: http, scheme: bearer, description: 'ArbAnalytics platform key (arbk_...). Needs the api grant; reaches only the data endpoints and, with the settings scope for writes, /v1/settings; /v1/rules and /v1/deliveries always need the settings scope.' }
     webSession: { type: apiKey, in: cookie, name: __Host-arb_session, description: Web session from /v1/auth/login. Unsafe cross-origin browser requests are refused. }
   parameters:
     preset:
@@ -503,6 +911,21 @@ components:
       name: limit
       in: query
       schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    afterId:
+      name: after
+      in: query
+      schema: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+      description: The next token of the previous page.
+    afterRule:
+      name: after
+      in: query
+      schema: { type: string, minLength: 1, maxLength: 53 }
+      description: The next token of the previous page.
+    ruleId:
+      name: rule_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     keyId:
       name: key_id
       in: path
@@ -519,6 +942,44 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/key' }
+    rule:
+      description: The rule as stored
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/rule' }
+    membership:
+      description: 'The membership: 201 for a new request, 200 for the existing one'
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [state, telegram_user_id, invite_link, link_expires_at, last_error, created_at, updated_at]
+            properties:
+              state: { oneOf: [{ const: none }, { $ref: '#/components/schemas/membershipState' }], description: 'none: nothing was requested, and every other field is null' }
+              telegram_user_id: { type: [integer, 'null'] }
+              invite_link: { type: [string, 'null'], description: 'The caller''s own join-request link, only while the state is link_issued' }
+              link_expires_at: { type: [string, 'null'], format: date-time }
+              last_error: { type: [string, 'null'], description: 'Why the last Telegram step failed, sanitized' }
+              created_at: { type: [string, 'null'], format: date-time }
+              updated_at: { type: [string, 'null'], format: date-time }
+    channel:
+      description: The configured channel with the notifier's last checks
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [channel_chat_id, updated_at, channel_title, rights, rights_ok, rights_error, rights_checked_at, sender_state, sender_error, sender_checked_at]
+            properties:
+              channel_chat_id: { type: [integer, 'null'] }
+              updated_at: { type: string, format: date-time, description: When the channel was last changed }
+              channel_title: { type: [string, 'null'] }
+              rights: { type: [object, 'null'], description: The bot's rights as last read from Telegram }
+              rights_ok: { type: boolean, description: False until this channel has been checked and the bot has every right it needs }
+              rights_error: { type: [string, 'null'] }
+              rights_checked_at: { type: [string, 'null'], format: date-time, description: Null until the notifier has checked this channel }
+              sender_state: { enum: [disabled, running, halted], description: 'halted: Telegram rejected the bot token' }
+              sender_error: { type: [string, 'null'] }
+              sender_checked_at: { type: [string, 'null'], format: date-time }
     notFound:
       description: No such resource owned by the caller
     crossOrigin:

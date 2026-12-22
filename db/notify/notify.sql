@@ -261,7 +261,10 @@ LIMIT sqlc.arg(batch);
 -- validity, the owner's grant, account and binding to that same chat (or
 -- the configured channel with the bot's rights), the running sender, and
 -- send-time suppression by an attempted delivery of the rule and route
--- within min_interval_s.
+-- within min_interval_s. Rights checked before the channel last changed
+-- are another channel's: rights_ok counts only when the check is not older
+-- than updated_at, here and below. The sweep ignores that, so deliveries
+-- wait for the next check instead of being revoked.
 UPDATE arb.notify_deliveries AS d
 SET state = 'sending', attempts = d.attempts + 1, attempt_started_at = sqlc.arg(now)::timestamptz,
     chat_id = sqlc.arg(chat_id)::bigint, updated_at = now()
@@ -278,7 +281,7 @@ WHERE d.delivery_id = sqlc.arg(delivery_id) AND r.rule_id = d.rule_id AND s.id =
           AND EXISTS (SELECT FROM arb.grants g WHERE g.user_id = d.user_id AND g.scope = 'bot')
           AND EXISTS (SELECT FROM arb.telegram_bindings b
                       WHERE b.user_id = d.user_id AND b.state = 'active' AND b.chat_id = sqlc.arg(chat_id)::bigint)
-      ELSE s.channel_chat_id = sqlc.arg(chat_id)::bigint AND s.rights_ok
+      ELSE s.channel_chat_id = sqlc.arg(chat_id)::bigint AND s.rights_ok AND s.rights_checked_at >= s.updated_at
       END
   AND NOT EXISTS (
       SELECT FROM arb.notify_deliveries a
@@ -312,7 +315,7 @@ WHERE user_id = sqlc.arg(user_id) AND chat_id = sqlc.arg(chat_id) AND state = 'a
 
 -- name: ChannelRightsLost :exec
 UPDATE arb.telegram_settings
-SET rights_ok = false, rights_error = sqlc.arg(reason), rights_checked_at = sqlc.arg(now)
+SET rights_ok = false, rights_error = sqlc.arg(reason), rights_checked_at = clock_timestamp()
 WHERE id = 1 AND channel_chat_id = sqlc.arg(chat_id);
 
 -- name: SetSenderState :one
@@ -383,10 +386,12 @@ SELECT channel_chat_id, updated_at FROM arb.telegram_settings WHERE id = 1;
 
 -- name: SaveChannelRights :exec
 -- Stores the rights check of the channel it was made for; a channel the
--- admin changed meanwhile is checked again.
+-- admin changed meanwhile is checked again. The time is PostgreSQL's, like
+-- updated_at, with which it is compared: the notifier's clock, if ahead,
+-- would let an old channel's check pass for the new one.
 UPDATE arb.telegram_settings
 SET channel_title = sqlc.narg(title), rights = sqlc.arg(rights), rights_ok = sqlc.arg(rights_ok),
-    rights_error = sqlc.narg(rights_error), rights_checked_at = sqlc.arg(now)
+    rights_error = sqlc.narg(rights_error), rights_checked_at = clock_timestamp()
 WHERE id = 1 AND channel_chat_id IS NOT DISTINCT FROM sqlc.narg(channel_chat_id);
 
 -- name: IssuedMembershipForJoin :one
@@ -397,7 +402,8 @@ WHERE id = 1 AND channel_chat_id IS NOT DISTINCT FROM sqlc.narg(channel_chat_id)
 SELECT m.membership_id
 FROM arb.channel_memberships m
 JOIN arb.telegram_settings s ON s.id = 1
-WHERE m.telegram_user_id = sqlc.arg(telegram_user_id) AND s.channel_chat_id = sqlc.arg(chat_id)::bigint AND s.rights_ok
+WHERE m.telegram_user_id = sqlc.arg(telegram_user_id) AND s.channel_chat_id = sqlc.arg(chat_id)::bigint
+  AND s.rights_ok AND s.rights_checked_at >= s.updated_at
   AND m.state = 'link_issued' AND m.link_expires_at > sqlc.arg(now)
   AND (sqlc.arg(invite_link)::text = '' OR m.invite_link = sqlc.arg(invite_link)::text)
   AND EXISTS (SELECT FROM arb.telegram_bindings b JOIN arb.users u ON u.user_id = b.user_id
@@ -453,11 +459,12 @@ FROM arb.channel_memberships m
 JOIN arb.telegram_settings s ON s.id = 1
 WHERE s.channel_chat_id IS NOT NULL AND (
     m.state = 'removing'
-    OR (m.state = 'revoke_failed' AND s.rights_ok AND m.updated_at <= sqlc.arg(retry_before)
+    OR (m.state = 'revoke_failed' AND s.rights_ok AND s.rights_checked_at >= s.updated_at
+        AND m.updated_at <= sqlc.arg(retry_before)
         AND m.membership_id <> ALL (coalesce(sqlc.arg(backing_off)::bigint[], '{}')))
     OR (m.state = 'link_issued' AND m.link_expires_at <= sqlc.arg(now)
         AND (m.last_error IS NULL OR m.updated_at <= sqlc.arg(retry_before)))
-    OR (m.state = 'link_requested' AND s.rights_ok
+    OR (m.state = 'link_requested' AND s.rights_ok AND s.rights_checked_at >= s.updated_at
         AND (m.last_error IS NULL OR m.updated_at <= sqlc.arg(retry_before))
         AND EXISTS (SELECT FROM arb.telegram_bindings b JOIN arb.users u ON u.user_id = b.user_id
                     WHERE b.user_id = m.user_id AND b.telegram_user_id = m.telegram_user_id

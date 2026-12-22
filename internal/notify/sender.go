@@ -316,8 +316,7 @@ func (s *sender) finish(ctx context.Context, c claim, o outcome) error {
 			return q.BlockBinding(ctx, notifydb.BlockBindingParams{UserID: c.UserID, ChatID: c.chat})
 		case o.rightsLost && c.target == targetChannel:
 			return q.ChannelRightsLost(ctx, notifydb.ChannelRightsLostParams{
-				Reason: pgtype.Text{String: o.reason, Valid: true}, Now: timestamptz(now),
-				ChatID: pgtype.Int8{Int64: c.chat, Valid: true},
+				Reason: pgtype.Text{String: o.reason, Valid: true}, ChatID: pgtype.Int8{Int64: c.chat, Valid: true},
 			})
 		}
 		return nil

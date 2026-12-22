@@ -49,7 +49,7 @@ type ListHistoryRow struct {
 
 // Read queries of internal/api: the retained signal history.
 // Newest first, keyset on (recorded_at, episode_id, revision). Every filter
-// is optional (NULL). The API's history pool plans each call with its own
+// is optional (NULL). The API's log pool plans each call with its own
 // parameters (plan_cache_mode = force_custom_plan): the NULL checks fold
 // away, the LEFT JOIN is removed when no view filter is set (the asset
 // filter uses the event's own partition), and

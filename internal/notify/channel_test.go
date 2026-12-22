@@ -114,6 +114,45 @@ func TestRightsCheck(t *testing.T) {
 	check(false, reasonRights)
 }
 
+// Rights checked before the channel last changed open nothing: no link is
+// issued, no join approved and no failed removal retried until the next
+// check.
+func TestMembershipWaitsForRightsOfNewChannel(t *testing.T) {
+	f := newFixture(t)
+	h := newTG(t, f)
+	f.channel(t)
+	requester := f.user(t)
+	f.grant(t, requester, "channel")
+	requested := f.account(t, requester)
+	f.execApp(t, `INSERT INTO arb.channel_memberships (user_id, telegram_user_id) VALUES ($1, $2)`, requester, requested)
+	_, issued, link := h.issued(t, true)
+	leaver, failed, _ := h.issued(t, false)
+	f.exec(t, `UPDATE arb.channel_memberships SET state = 'revoke_failed', updated_at = now() - interval '1 minute' WHERE user_id = $1`, leaver)
+	f.execApp(t, `UPDATE arb.telegram_settings SET updated_at = clock_timestamp()`)
+
+	h.reconcile(t)
+	h.members.JoinRequest(t.Context(), telegram.JoinRequest{ChatID: testChannel, FromID: issued, InviteLink: link})
+	for account, want := range map[int64]string{requested: "link_requested", issued: "link_issued", failed: "revoke_failed"} {
+		if got := h.membershipState(t, account); got != want {
+			t.Errorf("before the check: %s, want %s", got, want)
+		}
+	}
+	if h.fake.Member(testChannel, issued) != "left" || h.fake.Count("banChatMember") != 0 {
+		t.Error("Telegram membership changed before the check")
+	}
+
+	if err := h.members.checkRights(t.Context(), mustProbe(t, h)); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile(t)
+	h.members.JoinRequest(t.Context(), telegram.JoinRequest{ChatID: testChannel, FromID: issued, InviteLink: link})
+	for account, want := range map[int64]string{requested: "link_issued", issued: "member", failed: "removed"} {
+		if got := h.membershipState(t, account); got != want {
+			t.Errorf("after the check: %s, want %s", got, want)
+		}
+	}
+}
+
 func mustProbe(t *testing.T, h *tg) telegram.Me {
 	t.Helper()
 	me, err := h.send.probe(t.Context())
