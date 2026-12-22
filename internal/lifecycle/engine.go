@@ -573,7 +573,7 @@ func (e *Engine) runConsumers(ctx context.Context, runs []consumerRun) error {
 			}
 			return signals.Consume(gctx, c.cons, signals.ConsumeConfig{
 				Prefetch: 1, RetryMin: 100 * time.Millisecond, RetryMax: 5 * time.Second,
-				AckWait: e.opts.AckWait, Logger: log.With("consumer", c.name),
+				AckWait: e.opts.AckWait, Connected: e.subConn.IsConnected, Logger: log.With("consumer", c.name),
 			}, c.handle)
 		})
 	}

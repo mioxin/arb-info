@@ -409,6 +409,7 @@ func TestConsumeHandsBack(t *testing.T) {
 		start, handled := time.Now(), 0
 		err := signals.Consume(ctx, c, signals.ConsumeConfig{
 			Prefetch: 1, RetryMin: time.Millisecond, RetryMax: time.Millisecond, AckWait: DefaultAckWait,
+			Connected: js.Conn().IsConnected,
 		}, func(_ context.Context, _ signals.Event, d signals.Delivery) error {
 			handled++
 			if d.StreamSeq != next {

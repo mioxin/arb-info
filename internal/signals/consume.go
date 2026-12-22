@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -53,12 +54,18 @@ type ConsumeConfig struct {
 	// in-flight message past its deadline, and a consumer host that lost
 	// its role stops within that bound.
 	AckWait time.Duration
-	Logger  *slog.Logger
+	// Connected reports whether the connection the consumer uses is up.
+	Connected func() bool
+	Logger    *slog.Logger
 }
 
 // drainTimeout bounds the wait for messages in flight when ctx ends, which
 // a lost connection would otherwise hold up.
 const drainTimeout = 2 * time.Second
+
+// pullRecheck is how long a message may take before the pull request
+// behind it is checked.
+const pullRecheck = 100 * time.Millisecond
 
 // Consume handles messages strictly in delivery order until ctx ends; one
 // delivered but not handled by then is handed back for redelivery. A
@@ -66,7 +73,7 @@ const drainTimeout = 2 * time.Second
 // so later messages never overtake a failing one; an undecodable message or
 // a permanent error is terminated and logged.
 func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, handle Handler) error {
-	if cfg.Prefetch <= 0 || cfg.RetryMin <= 0 || cfg.RetryMax < cfg.RetryMin || cfg.AckWait/3 <= 0 {
+	if cfg.Prefetch <= 0 || cfg.RetryMin <= 0 || cfg.RetryMax < cfg.RetryMin || cfg.AckWait/3 <= 0 || cfg.Connected == nil {
 		return errors.New("signals: invalid consume configuration")
 	}
 	logger := cfg.Logger
@@ -93,8 +100,32 @@ func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, ha
 			logger.Warn("event nak failed", "subject", d.Subject, "stream_seq", d.StreamSeq, "error", err)
 		}
 	}
+	// nats.go 1.56 skips the next pull request while its last one is still
+	// being marked as sent. With one message per request nothing then asks
+	// for more until the missing heartbeat ends the consumer after 30 s. A
+	// second Next sends the skipped request if the mark was cleared within
+	// 100 ms (pullRecheck). It has no time limit, so that a silent server is
+	// still noticed by its heartbeat.
+	//
+	// Each Next has its own heartbeat timer, and only the call that receives
+	// the disconnect event stops it. While the connection is down the calls
+	// therefore stay short: an unlimited one that missed the event would end
+	// the consumer after 30 s of outage.
+	next := func() (jetstream.Msg, error) {
+		for {
+			msg, err := it.Next(jetstream.NextMaxWait(pullRecheck))
+			switch {
+			case !errors.Is(err, nats.ErrTimeout):
+				return msg, err
+			case cfg.Connected():
+				return it.Next(jetstream.NextContext(draining))
+			case draining.Err() != nil:
+				return nil, draining.Err()
+			}
+		}
+	}
 	for {
-		msg, err := it.Next(jetstream.NextContext(draining))
+		msg, err := next()
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, jetstream.ErrMsgIteratorClosed) {
 				return nil
