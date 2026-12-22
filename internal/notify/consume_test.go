@@ -186,6 +186,16 @@ func TestConsumerExpiredEvents(t *testing.T) {
 	if d := f.deliveries(t); len(d) != 0 || h.stats.ExpiredSkipped.Load() != 1 {
 		t.Fatalf("expired event: deliveries %+v, skipped %d", d, h.stats.ExpiredSkipped.Load())
 	}
+	// Still valid, but for less than the 500 ms a send requires: the alert
+	// belongs to the next revision, which can be sent.
+	h.handle(t, upsertEvent(t, "1", testEpisode, 2, "9", time.Now().UnixMilli()+400), 3)
+	if d := f.deliveries(t); len(d) != 0 || h.stats.ExpiredSkipped.Load() != 2 {
+		t.Fatalf("event too late to send: deliveries %+v, skipped %d", d, h.stats.ExpiredSkipped.Load())
+	}
+	h.handle(t, upsertEvent(t, "1", testEpisode, 3, "9", 0), 4)
+	if d := f.deliveries(t); len(d) != 1 || d[0].State != "pending" || d[0].ArmingRevision != 3 {
+		t.Fatalf("deliveries %+v, want one armed by revision 3", d)
+	}
 }
 
 // TestConsumerRuleDeletedInFlight deletes a rule while an event that

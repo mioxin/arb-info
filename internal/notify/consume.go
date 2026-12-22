@@ -176,11 +176,13 @@ func (s *txStore) CloseOlder(ctx context.Context, m fenced.Message) error {
 	return err
 }
 
-// upsert applies the rule transitions of one upsert. Expired events are
-// skipped, so the durable's first start (DeliverAll over the stream's
-// retention) cannot flood alerts.
+// upsert applies the rule transitions of one upsert. Events without the
+// validity a send requires are skipped, so the durable's first start
+// (DeliverAll over the stream's retention) cannot flood alerts, and a late
+// event cannot arm a rule with an alert that expires unsent, which would
+// silence it for the rest of the episode.
 func (s *txStore) upsert(ctx context.Context, m fenced.Message, sig engine.Signal) error {
-	if sig.ExpiresAtMS < s.c.now().UnixMilli() {
+	if sig.ExpiresAtMS <= s.c.now().UnixMilli()+rules.MinRemaining(sig.MaxAgeMS) {
 		s.effects.expired++
 		return nil
 	}
