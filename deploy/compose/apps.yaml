@@ -54,6 +54,9 @@ services:
       <<: *broker
       REDIS_URL: redis://redis:6379/0
       TOPOLOGY_FILE: /etc/arb/topology.json
+      # The bot's public username for binding links, without @. Empty: the
+      # API issues none. The API never gets the bot token.
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
     volumes: [./deploy/topology/demo.json:/etc/arb/topology.json:ro]
     depends_on:
       nats: {condition: service_healthy}

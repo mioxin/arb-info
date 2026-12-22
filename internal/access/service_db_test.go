@@ -296,6 +296,39 @@ func TestAuditIsAppendOnly(t *testing.T) {
 	}
 }
 
+// TestHousekeepFailuresAreIndependent blocks the session purge until it
+// times out: the invitations are purged all the same.
+func TestHousekeepFailuresAreIndependent(t *testing.T) {
+	s, pool := testService(t)
+	_, a := member(t, s)
+	inv, err := s.CreateInvitation(t.Context(), pgtype.UUID{}, RoleMember, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `UPDATE arb.invitations SET created_at = now() - interval '9 days', expires_at = now() - interval '8 days'
+		WHERE invitation_id = $1`, inv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `UPDATE arb.sessions SET expires_at = now() - interval '8 days' WHERE user_id = $1`, a.UserID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), `SELECT 1 FROM arb.sessions WHERE user_id = $1 FOR UPDATE`, a.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Housekeep(t.Context()); err == nil {
+		t.Fatal("the blocked session purge reported no error")
+	}
+	var left int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM arb.invitations WHERE invitation_id = $1`, inv.ID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("the failed session purge stopped the invitation purge: %d left, %v", left, err)
+	}
+}
+
 // TestKeyIssuanceRacesGrantRemoval checks that a key request waiting behind
 // a concurrent removal of the api grant sees the removal: it must not issue
 // a key that the removal's revocation missed and a later grant would revive.

@@ -88,8 +88,7 @@ func (m *membership) saveRights(ctx context.Context, channel pgtype.Int8, title 
 	}
 	return m.q.SaveChannelRights(ctx, notifydb.SaveChannelRightsParams{
 		Title: pgtype.Text{String: title, Valid: title != ""}, Rights: raw, RightsOk: reason == "",
-		RightsError: pgtype.Text{String: reason, Valid: reason != ""}, Now: timestamptz(m.clock.Now()),
-		ChannelChatID: channel,
+		RightsError: pgtype.Text{String: reason, Valid: reason != ""}, ChannelChatID: channel,
 	})
 }
 

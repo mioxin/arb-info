@@ -26,13 +26,13 @@ const (
 	maxMillis       = 1<<53 - 1
 )
 
-// HistoryPoolConfig derives the history pool from the API's pool settings.
-// History pages get their own small pool, so they cannot starve the
-// credential checks. Every call is planned with its own filter values:
-// only then do ListHistory's optional filters fold away and PostgreSQL
-// choose between the recorded-time walk and a rare view's episodes. A
-// statement is bounded like a request.
-func HistoryPoolConfig(base *pgxpool.Config) *pgxpool.Config {
+// LogPoolConfig derives the pool of the long lists, signal history and
+// notify deliveries, from the API's pool settings. They get their own
+// small pool, so they cannot starve the credential checks. Every call is
+// planned with its own filter values: only then do ListHistory's optional
+// filters fold away and PostgreSQL choose between the recorded-time walk
+// and a rare view's episodes. A statement is bounded like a request.
+func LogPoolConfig(base *pgxpool.Config) *pgxpool.Config {
 	c := base.Copy()
 	c.MaxConns = 4
 	if c.ConnConfig.RuntimeParams == nil {

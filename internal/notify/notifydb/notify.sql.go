@@ -64,18 +64,17 @@ func (q *Queries) BoundAccountForUpdate(ctx context.Context, userID pgtype.UUID)
 
 const channelRightsLost = `-- name: ChannelRightsLost :exec
 UPDATE arb.telegram_settings
-SET rights_ok = false, rights_error = $1, rights_checked_at = $2
-WHERE id = 1 AND channel_chat_id = $3
+SET rights_ok = false, rights_error = $1, rights_checked_at = clock_timestamp()
+WHERE id = 1 AND channel_chat_id = $2
 `
 
 type ChannelRightsLostParams struct {
 	Reason pgtype.Text
-	Now    pgtype.Timestamptz
 	ChatID pgtype.Int8
 }
 
 func (q *Queries) ChannelRightsLost(ctx context.Context, arg ChannelRightsLostParams) error {
-	_, err := q.db.Exec(ctx, channelRightsLost, arg.Reason, arg.Now, arg.ChatID)
+	_, err := q.db.Exec(ctx, channelRightsLost, arg.Reason, arg.ChatID)
 	return err
 }
 
@@ -112,7 +111,7 @@ WHERE d.delivery_id = $3 AND r.rule_id = d.rule_id AND s.id = 1
           AND EXISTS (SELECT FROM arb.grants g WHERE g.user_id = d.user_id AND g.scope = 'bot')
           AND EXISTS (SELECT FROM arb.telegram_bindings b
                       WHERE b.user_id = d.user_id AND b.state = 'active' AND b.chat_id = $2::bigint)
-      ELSE s.channel_chat_id = $2::bigint AND s.rights_ok
+      ELSE s.channel_chat_id = $2::bigint AND s.rights_ok AND s.rights_checked_at >= s.updated_at
       END
   AND NOT EXISTS (
       SELECT FROM arb.notify_deliveries a
@@ -145,7 +144,10 @@ type ClaimDeliveryRow struct {
 // validity, the owner's grant, account and binding to that same chat (or
 // the configured channel with the bot's rights), the running sender, and
 // send-time suppression by an attempted delivery of the rule and route
-// within min_interval_s.
+// within min_interval_s. Rights checked before the channel last changed
+// are another channel's: rights_ok counts only when the check is not older
+// than updated_at, here and below. The sweep ignores that, so deliveries
+// wait for the next check instead of being revoked.
 func (q *Queries) ClaimDelivery(ctx context.Context, arg ClaimDeliveryParams) (ClaimDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, claimDelivery,
 		arg.Now,
@@ -738,7 +740,8 @@ const issuedMembershipForJoin = `-- name: IssuedMembershipForJoin :one
 SELECT m.membership_id
 FROM arb.channel_memberships m
 JOIN arb.telegram_settings s ON s.id = 1
-WHERE m.telegram_user_id = $1 AND s.channel_chat_id = $2::bigint AND s.rights_ok
+WHERE m.telegram_user_id = $1 AND s.channel_chat_id = $2::bigint
+  AND s.rights_ok AND s.rights_checked_at >= s.updated_at
   AND m.state = 'link_issued' AND m.link_expires_at > $3
   AND ($4::text = '' OR m.invite_link = $4::text)
   AND EXISTS (SELECT FROM arb.telegram_bindings b JOIN arb.users u ON u.user_id = b.user_id
@@ -851,11 +854,12 @@ FROM arb.channel_memberships m
 JOIN arb.telegram_settings s ON s.id = 1
 WHERE s.channel_chat_id IS NOT NULL AND (
     m.state = 'removing'
-    OR (m.state = 'revoke_failed' AND s.rights_ok AND m.updated_at <= $1
+    OR (m.state = 'revoke_failed' AND s.rights_ok AND s.rights_checked_at >= s.updated_at
+        AND m.updated_at <= $1
         AND m.membership_id <> ALL (coalesce($2::bigint[], '{}')))
     OR (m.state = 'link_issued' AND m.link_expires_at <= $3
         AND (m.last_error IS NULL OR m.updated_at <= $1))
-    OR (m.state = 'link_requested' AND s.rights_ok
+    OR (m.state = 'link_requested' AND s.rights_ok AND s.rights_checked_at >= s.updated_at
         AND (m.last_error IS NULL OR m.updated_at <= $1)
         AND EXISTS (SELECT FROM arb.telegram_bindings b JOIN arb.users u ON u.user_id = b.user_id
                     WHERE b.user_id = m.user_id AND b.telegram_user_id = m.telegram_user_id
@@ -1131,8 +1135,8 @@ func (q *Queries) RuleStatesForUpdate(ctx context.Context, arg RuleStatesForUpda
 const saveChannelRights = `-- name: SaveChannelRights :exec
 UPDATE arb.telegram_settings
 SET channel_title = $1, rights = $2, rights_ok = $3,
-    rights_error = $4, rights_checked_at = $5
-WHERE id = 1 AND channel_chat_id IS NOT DISTINCT FROM $6
+    rights_error = $4, rights_checked_at = clock_timestamp()
+WHERE id = 1 AND channel_chat_id IS NOT DISTINCT FROM $5
 `
 
 type SaveChannelRightsParams struct {
@@ -1140,19 +1144,19 @@ type SaveChannelRightsParams struct {
 	Rights        []byte
 	RightsOk      bool
 	RightsError   pgtype.Text
-	Now           pgtype.Timestamptz
 	ChannelChatID pgtype.Int8
 }
 
 // Stores the rights check of the channel it was made for; a channel the
-// admin changed meanwhile is checked again.
+// admin changed meanwhile is checked again. The time is PostgreSQL's, like
+// updated_at, with which it is compared: the notifier's clock, if ahead,
+// would let an old channel's check pass for the new one.
 func (q *Queries) SaveChannelRights(ctx context.Context, arg SaveChannelRightsParams) error {
 	_, err := q.db.Exec(ctx, saveChannelRights,
 		arg.Title,
 		arg.Rights,
 		arg.RightsOk,
 		arg.RightsError,
-		arg.Now,
 		arg.ChannelChatID,
 	)
 	return err

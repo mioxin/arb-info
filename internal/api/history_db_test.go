@@ -22,7 +22,7 @@ import (
 )
 
 // historyPool connects to ARB_TEST_POSTGRES_DSN, a disposable migrated
-// database, with the production history pool settings. Rows use a fresh
+// database, with the production log pool settings. Rows use a fresh
 // run prefix and are deleted afterwards, so other tests' rows do not
 // matter.
 func historyPool(t *testing.T) (*pgxpool.Pool, string) {
@@ -35,7 +35,7 @@ func historyPool(t *testing.T) (*pgxpool.Pool, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := pgxpool.NewWithConfig(context.Background(), HistoryPoolConfig(base))
+	pool, err := pgxpool.NewWithConfig(context.Background(), LogPoolConfig(base))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestHistoryRareViewPlan(t *testing.T) {
 	}
 	var mode string
 	if err := pool.QueryRow(t.Context(), "SHOW plan_cache_mode").Scan(&mode); err != nil || mode != "force_custom_plan" {
-		t.Fatalf("history pool plan_cache_mode %q, %v", mode, err)
+		t.Fatalf("log pool plan_cache_mode %q, %v", mode, err)
 	}
 
 	statement := func(q url.Values) *captured {

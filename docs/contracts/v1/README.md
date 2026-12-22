@@ -55,6 +55,27 @@ An alert rule watches one view (`preset_version`, canonical `requested_quote`) a
 
 Deliveries are a PostgreSQL outbox and the delivery log: `pending` or `retry_wait` until sent, then `sending` and one of `sent`, `unknown`, `failed`, `expired`, or, without an attempt, `superseded` (rule edited, disabled or deleted; episode ended), `revoked` (grant, user, binding or channel), `suppressed` or `expired`. A delivery is `sent` only with Telegram's message ID; an ambiguous send is `unknown` and never resent. Exactly-once delivery is not promised.
 
+### Notify endpoints
+
+| Endpoint | Credential | Notes |
+| --- | --- | --- |
+| `GET/POST/DELETE /v1/telegram/binding` | web session | `POST` needs the `bot` grant and returns a one-time `https://t.me/<bot>?start=…` link, valid for 10 minutes and shown only there; `503` when the deployment has no bot username. `DELETE` unlinks the account and ends unused links; `404` when there is neither. |
+| `GET/POST /v1/telegram/channel/join` | web session | `POST` needs the `channel` grant and an active binding: `201` for a new request, `200` for the open one, `409` when no channel is configured, the bot's rights in it are not confirmed yet, no account is linked, or a previous membership is still being removed. An open request is answered with `200` even while the rights are not confirmed. Poll `GET` for the invite link, which only its own user sees. |
+| `GET/POST /v1/rules`, `PUT/DELETE /v1/rules/{id}` | web session, or a key with `settings` | Personal rules. Creating and editing need the `bot` grant; listing and deleting do not. At most 20 per user (`409`). Another user's rule and a shared rule are `404`. |
+| `GET /v1/deliveries` | web session, or a key with `settings` | The caller's personal deliveries only. |
+| `GET/POST /v1/admin/rules`, `PUT/DELETE /v1/admin/rules/{id}` | admin web session | Shared rules, delivered to the channel. A personal rule is `404` here. |
+| `GET/PUT /v1/admin/telegram/channel`, `GET /v1/admin/telegram/members`, `GET /v1/admin/deliveries` | admin web session | The channel with the bot's rights and the sender state, the memberships without invite links, and every delivery. |
+| `DELETE /v1/admin/users/{id}/telegram` | admin web session | Unlinks a user's Telegram account and ends the user's unused links, also for a disabled user, whose account nobody else can link until then. `404` when there is neither. |
+
+- A `PUT` of a rule replaces it whole (an omitted optional field takes its default) and raises `rule_version`. A deleted rule leaves the lists at once; its deliveries stay readable. A rule whose preset or size the deployment no longer offers has `valid: false` and a `reason`, and never matches.
+- `threshold` and `rearm_below` are decimal strings with an optional minus sign, at most 18 integer and 8 fractional digits, without an exponent. Unknown fields, assets, venues, presets and sizes are refused with `400`, and so is a single-venue filter, which no route could match.
+- Lists take `limit` (1 to 100, default 50) and `after`, the `next` of the previous page; `null` marks the last page. Deliveries and members come newest first, rules oldest first. Deliveries are kept for 30 days and removed memberships for 7.
+- `unknown` in the delivery log means the message may or may not have arrived. Show it as such: it is neither a success nor a failure, and it is not retried.
+- **Channel access.** Once a user's `channel` grant, account or binding is revoked, the user is removed from the channel within 10 s, as long as the bot keeps its rights. The bound is per user: removing many at once is subject to Telegram's rate limits and takes longer, and a removal that fails is shown to the admin as `revoke_failed` and retried.
+- **Changing the channel.** `PUT /v1/admin/telegram/channel` answers `409` when it would set a different channel or clear it while any membership is not `removed`. Remove the `channel` grants, wait until every member is `removed`, then change it. Setting the same channel again always succeeds. After a change, joins are refused and channel alerts wait until the notifier has confirmed the bot's rights in the new channel.
+- **The `settings` scope of a key** covers the caller's rules and deliveries. A key that had `settings` before these endpoints existed gains them with the deployment. Delivery payloads contain signal data, so a key with only `settings` can read that data without `read`.
+- Limits per user and replica, answered with `429` and `Retry-After`: binding links 5 at once, then one every 2 minutes; rule changes, unlinking and join requests share 10 at once, then one every 6 s.
+
 ## Books, time and identity
 
 Levels have exact quote-per-base price and available base quantity. Bids descend, asks ascend, with unique prices. Ready books have two nonempty sides and an exchange timestamp. Invalidation clears both sides, includes the reason, and preserves the latest available source metadata. `source_sequence` maps native field names to lossless strings. Only the venue's continuity rule permits an adapter to mark a snapshot ready. Book versions advance within one connection epoch. Stable base **and** quote IDs must match across the two legs. Native symbols are display and adapter identifiers. The synthetic example uses `synthetic:BTC` and `synthetic:USDT`.

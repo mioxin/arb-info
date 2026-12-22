@@ -292,6 +292,9 @@ func (h *harness) scenarios(ctx context.Context) {
 	h.scenario("7b read endpoints",
 		"presets, markets and history need a session or a read key (401 without); a malformed history token or limit is 400; the clock is public; only an admin session lists invitations, and the list has no token material",
 		func() (string, error) { return h.readEndpoints(ctx) })
+	h.scenario("7c notify endpoints",
+		"a binding link needs a web session and the bot grant and is limited to 5 per user; rules need a session or a settings key; another member's rule is 404 on both replicas; members get 403 on the notify admin endpoints; the admin sets and clears the channel",
+		func() (string, error) { return h.notifyEndpoints(ctx) })
 	h.scenario("8 fail closed without PostgreSQL",
 		"with PostgreSQL frozen, REST answers 503 (not 401) and an open stream closes within 5 s; after recovery the key works again",
 		func() (string, error) { return h.failClosed(ctx) })

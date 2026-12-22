@@ -4,7 +4,7 @@ The REST and WebSocket contract is in [docs/contracts/v1](../contracts/v1/README
 
 ## Credentials
 
-A program authenticates with a platform key (`arbk_…`) in the `Authorization: Bearer` header, never in the URL. An account holding the `api` grant issues keys from its web session (`POST /v1/keys`, shown once); a key with the `read` scope reads data, and one with `settings` may also change the saved view. A key cannot manage keys or reach admin endpoints. When a key, its grant or its account is revoked, the next request answers `401` and an open stream closes with code `4401`.
+A program authenticates with a platform key (`arbk_…`) in the `Authorization: Bearer` header, never in the URL. An account holding the `api` grant issues keys from its web session (`POST /v1/keys`, shown once); a key with the `read` scope reads data, and one with `settings` may also change the saved view, manage the account's alert rules (`/v1/rules`) and read their deliveries (`/v1/deliveries`). A key cannot manage keys or reach admin endpoints. When a key, its grant or its account is revoked, the next request answers `401` and an open stream closes with code `4401`.
 
 ## REST: [rest.sh](examples/rest.sh)
 

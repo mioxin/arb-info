@@ -43,7 +43,7 @@ func TestPasswordRoundTrip(t *testing.T) {
 }
 
 func TestSecrets(t *testing.T) {
-	tok, h := newSecret(KeyPrefix)
+	tok, h := NewSecret(KeyPrefix)
 	if !strings.HasPrefix(tok, KeyPrefix) || len(h) != 32 {
 		t.Fatalf("token %q hash %d bytes", tok, len(h))
 	}
@@ -51,7 +51,7 @@ func TestSecrets(t *testing.T) {
 	if !ok || string(got) != string(h) {
 		t.Fatal("a fresh token does not verify")
 	}
-	other, _ := newSecret(KeyPrefix)
+	other, _ := NewSecret(KeyPrefix)
 	if other == tok {
 		t.Fatal("two tokens are equal")
 	}
