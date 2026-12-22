@@ -56,7 +56,12 @@ type ConsumeConfig struct {
 	Logger  *slog.Logger
 }
 
-// Consume handles messages strictly in delivery order until ctx ends. A
+// drainTimeout bounds the wait for messages in flight when ctx ends, which
+// a lost connection would otherwise hold up.
+const drainTimeout = 2 * time.Second
+
+// Consume handles messages strictly in delivery order until ctx ends; one
+// delivered but not handled by then is handed back for redelivery. A
 // transient handler error is retried in place, extending the ack deadline,
 // so later messages never overtake a failing one; an undecodable message or
 // a permanent error is terminated and logged.
@@ -72,11 +77,24 @@ func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, ha
 	if err != nil {
 		return fmt.Errorf("signals: open consumer: %w", err)
 	}
-	stop := context.AfterFunc(ctx, it.Stop)
+	// When ctx ends the iterator drains: Stop would discard a message the
+	// server has already delivered, and with one message in flight the next
+	// consumer holder would wait the whole AckWait for it.
+	draining, giveUp := context.WithCancel(context.Background())
+	defer giveUp()
+	stop := context.AfterFunc(ctx, func() {
+		it.Drain()
+		time.AfterFunc(drainTimeout, giveUp)
+	})
 	defer stop()
 	defer it.Stop()
+	handBack := func(msg jetstream.Msg, d Delivery) {
+		if err := msg.Nak(); err != nil {
+			logger.Warn("event nak failed", "subject", d.Subject, "stream_seq", d.StreamSeq, "error", err)
+		}
+	}
 	for {
-		msg, err := it.Next()
+		msg, err := it.Next(jetstream.NextContext(draining))
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, jetstream.ErrMsgIteratorClosed) {
 				return nil
@@ -88,6 +106,10 @@ func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, ha
 			return fmt.Errorf("signals: message metadata: %w", err)
 		}
 		d := Delivery{Subject: msg.Subject(), StreamSeq: meta.Sequence.Stream, Delivered: meta.NumDelivered}
+		if ctx.Err() != nil {
+			handBack(msg, d)
+			continue
+		}
 		ev, err := Decode(msg.Data())
 		if err != nil {
 			terminate(msg, logger, d, err)
@@ -101,10 +123,8 @@ func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, ha
 				terminate(msg, logger, d, err)
 				continue
 			default: // ctx ended: hand the message back for immediate redelivery
-				if nerr := msg.Nak(); nerr != nil {
-					logger.Warn("event nak failed", "stream_seq", d.StreamSeq, "error", nerr)
-				}
-				return nil
+				handBack(msg, d)
+				continue
 			}
 		}
 		// Wait for the server to confirm: with one message in flight a lost

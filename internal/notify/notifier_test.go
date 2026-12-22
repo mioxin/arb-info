@@ -389,6 +389,47 @@ func natsFixture(t *testing.T) jetstream.JetStream {
 	return js
 }
 
+// TestConsumeHandsBack stops the shared consumer loop at many points of a
+// busy stream. The next holder must go on at once: a message left delivered
+// and unanswered would hold it up for AckWait. It must also go on with the
+// message that follows the last one handled.
+func TestConsumeHandsBack(t *testing.T) {
+	js := natsFixture(t)
+	c, err := js.CreateConsumer(t.Context(), signals.StreamName, signals.ConsumerConfig(ConsumerName, DefaultAckWait))
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make([]signals.Event, 2000)
+	for i := range events {
+		events[i] = upsertEvent(t, "1", testEpisode, int64(i+1), "9", 0)
+	}
+	next := publish(t, js, events...)[0]
+	for round := range 40 {
+		ctx, cancel := context.WithCancel(t.Context())
+		start, handled := time.Now(), 0
+		err := signals.Consume(ctx, c, signals.ConsumeConfig{
+			Prefetch: 1, RetryMin: time.Millisecond, RetryMax: time.Millisecond, AckWait: DefaultAckWait,
+		}, func(_ context.Context, _ signals.Event, d signals.Delivery) error {
+			handled++
+			if d.StreamSeq != next {
+				t.Errorf("round %d got message %d, want %d", round, d.StreamSeq, next)
+			}
+			next = d.StreamSeq + 1
+			if waited := time.Since(start); handled == 1 && waited > DefaultAckWait/4 {
+				t.Errorf("round %d got its first message after %s", round, waited)
+			}
+			if handled == 3 {
+				time.AfterFunc(time.Duration(round)*25*time.Microsecond, cancel)
+			}
+			return nil
+		})
+		cancel()
+		if err != nil || t.Failed() {
+			t.Fatalf("round %d: %v", round, err)
+		}
+	}
+}
+
 func mustConsumer(t *testing.T, js jetstream.JetStream) jetstream.Consumer {
 	t.Helper()
 	c, err := js.Consumer(t.Context(), signals.StreamName, ConsumerName)
