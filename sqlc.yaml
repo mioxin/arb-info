@@ -32,3 +32,11 @@ sql:
         package: notifydb
         out: internal/notify/notifydb
         sql_package: pgx/v5
+  - engine: postgresql
+    schema: migrations
+    queries: db/api
+    gen:
+      go:
+        package: apidb
+        out: internal/api/apidb
+        sql_package: pgx/v5

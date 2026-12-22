@@ -322,6 +322,57 @@ func (q *Queries) InvitationUsable(ctx context.Context, tokenHash []byte) (pgtyp
 	return invitation_id, err
 }
 
+const listInvitations = `-- name: ListInvitations :many
+SELECT invitation_id, role, grants, created_at, expires_at,
+       (CASE
+            WHEN consumed_at IS NOT NULL THEN 'consumed'
+            WHEN revoked_at IS NOT NULL THEN 'revoked'
+            WHEN expires_at <= now() THEN 'expired'
+            ELSE 'active'
+        END)::text AS status
+FROM arb.invitations
+ORDER BY created_at DESC, invitation_id DESC
+`
+
+type ListInvitationsRow struct {
+	InvitationID pgtype.UUID
+	Role         string
+	Grants       []string
+	CreatedAt    pgtype.Timestamptz
+	ExpiresAt    pgtype.Timestamptz
+	Status       string
+}
+
+// Newest first, without token material. Expired rows stay listed until
+// the housekeeping purge, 7 days after expiry; that purge bounds the list
+// (admin-only), so it has no paging.
+func (q *Queries) ListInvitations(ctx context.Context) ([]ListInvitationsRow, error) {
+	rows, err := q.db.Query(ctx, listInvitations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInvitationsRow
+	for rows.Next() {
+		var i ListInvitationsRow
+		if err := rows.Scan(
+			&i.InvitationID,
+			&i.Role,
+			&i.Grants,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listKeys = `-- name: ListKeys :many
 SELECT key_id, name, scopes, created_at, revoked_at, last_used_at
 FROM arb.api_keys WHERE user_id = $1

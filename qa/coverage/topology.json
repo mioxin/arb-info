@@ -571,7 +571,9 @@
         }
       },
       "execution_buffer_quote": "0",
-      "rebalancing_quote": "0"
+      "rebalancing_quote": "0",
+      "fee_source": "Synthetic coverage schedule for the capacity test, not a venue tariff",
+      "reviewed_on": "2026-12-21"
     }
   ],
   "default_view": {

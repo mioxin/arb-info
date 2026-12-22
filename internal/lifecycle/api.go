@@ -13,6 +13,7 @@ import (
 
 	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/api"
+	"github.com/mioxin/arb-info/internal/api/apidb"
 	"github.com/mioxin/arb-info/internal/projection"
 	"github.com/mioxin/arb-info/internal/topology"
 )
@@ -38,6 +39,7 @@ type API struct {
 	rdb     *redis.Client
 	pool    *pgxpool.Pool
 	sweep   *pgxpool.Pool
+	history *pgxpool.Pool
 	mirror  *projection.Mirror
 	streams *access.Streams
 	svc     *access.Service
@@ -66,6 +68,10 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 	if cfg.PostgresDSN == "" || err != nil {
 		return nil, errors.New("lifecycle: invalid PostgreSQL DSN")
 	}
+	catalog, err := api.NewCatalog(cfg.Topology)
+	if err != nil {
+		return nil, err
+	}
 	pcfg.MaxConns = 8
 	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
 	if err != nil {
@@ -80,12 +86,19 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 		pool.Close()
 		return nil, err
 	}
+	history, err := pgxpool.NewWithConfig(ctx, api.HistoryPoolConfig(pcfg))
+	if err != nil {
+		pool.Close()
+		sweep.Close()
+		return nil, err
+	}
 	rdb := redis.NewClient(ropts)
 	store, err := projection.NewRedis(rdb, projection.RedisConfig{FenceTTL: time.Hour, LogLength: 10_000})
 	if err != nil {
 		_ = rdb.Close()
 		pool.Close()
 		sweep.Close()
+		history.Close()
 		return nil, err
 	}
 	now := func() int64 { return time.Now().UnixMilli() }
@@ -118,12 +131,15 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 			return v.PresetVersion, v.RequestedQuote, err
 		},
 		Logger: logger,
-	}, api.NewServer(mirror, resolve, now).Handler())
-	return &API{rdb: rdb, pool: pool, sweep: sweep, mirror: mirror, streams: streams, svc: svc, handler: handler, logger: logger}, nil
+	}, append(api.NewServer(mirror, resolve, now).Routes(),
+		api.ReadRoutes(catalog, api.NewHistory(apidb.New(history), logger), now)...)...)
+	return &API{
+		rdb: rdb, pool: pool, sweep: sweep, history: history, mirror: mirror, streams: streams,
+		svc: svc, handler: handler, logger: logger,
+	}, nil
 }
 
-// Handler serves the access endpoints and the guarded /v1/signals and
-// /v1/stream.
+// Handler serves the access endpoints and the guarded read endpoints.
 func (a *API) Handler() http.Handler { return a.handler }
 
 // Ready reports whether the mirror holds a projection epoch.
@@ -157,4 +173,5 @@ func (a *API) Close() {
 	_ = a.rdb.Close()
 	a.pool.Close()
 	a.sweep.Close()
+	a.history.Close()
 }

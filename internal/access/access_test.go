@@ -251,7 +251,7 @@ func TestLoginOfImpossibleShapeLeavesNoLimiterState(t *testing.T) {
 		t.Fatal(err)
 	}
 	failures := NewLimiter(time.Minute, 10)
-	h := Handler(HTTPConfig{ClientIP: ip, AuthLimit: NewLimiter(time.Millisecond, 100), LoginFailures: failures}, nil)
+	h := Handler(HTTPConfig{ClientIP: ip, AuthLimit: NewLimiter(time.Millisecond, 100), LoginFailures: failures})
 	for _, body := range []string{
 		`{"username":"` + strings.Repeat("a", 10_000) + `","password":"correct horse battery"}`,
 		`{"username":"Not Valid!","password":"correct horse battery"}`,

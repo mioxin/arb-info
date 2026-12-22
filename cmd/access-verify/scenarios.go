@@ -289,6 +289,9 @@ func (h *harness) scenarios(ctx context.Context) {
 	h.scenario("7 cross-origin requests",
 		"a cross-site POST with a valid session cookie and a cross-origin WebSocket upgrade with a valid key are refused with 403",
 		func() (string, error) { return h.crossOrigin(ctx) })
+	h.scenario("7b read endpoints",
+		"presets, markets and history need a session or a read key (401 without); a malformed history token or limit is 400; the clock is public; only an admin session lists invitations, and the list has no token material",
+		func() (string, error) { return h.readEndpoints(ctx) })
 	h.scenario("8 fail closed without PostgreSQL",
 		"with PostgreSQL frozen, REST answers 503 (not 401) and an open stream closes within 5 s; after recovery the key works again",
 		func() (string, error) { return h.failClosed(ctx) })
@@ -457,6 +460,77 @@ func (h *harness) crossUser(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("A's settings changed: %s", r.body)
 	}
 	return fmt.Sprintf("%d isolation checks; A's settings stay %s", len(checks), s.Preset), nil
+}
+
+func (h *harness) readEndpoints(ctx context.Context) (string, error) {
+	m, err := h.member(ctx, "api")
+	if err != nil {
+		return "", err
+	}
+	k, err := h.newKey(ctx, m, "read")
+	if err != nil {
+		return "", err
+	}
+	checks := []struct {
+		replica int
+		c       call
+		want    int
+	}{
+		{0, call{method: "GET", path: "/v1/presets"}, 401},
+		{0, call{method: "GET", path: "/v1/markets"}, 401},
+		{0, call{method: "GET", path: "/v1/history"}, 401},
+		{1, call{method: "GET", path: "/v1/markets", key: k.secret}, 200},
+		{1, call{method: "GET", path: "/v1/history?limit=101", key: k.secret}, 400},
+		{1, call{method: "GET", path: "/v1/history?after=AAAA", key: k.secret}, 400},
+		{0, call{method: "GET", path: "/v1/clock"}, 200},
+		{0, call{method: "GET", path: "/v1/admin/invitations", cookie: m.cookie}, 403},
+		{0, call{method: "GET", path: "/v1/admin/invitations", key: k.secret}, 403},
+	}
+	for _, c := range checks {
+		if _, err := h.expect(ctx, c.replica, c.c, c.want); err != nil {
+			return "", err
+		}
+	}
+	r, err := h.expect(ctx, 0, call{method: "GET", path: "/v1/presets", key: k.secret}, http.StatusOK)
+	if err != nil {
+		return "", err
+	}
+	var presets []struct {
+		Version   string `json:"preset_version"`
+		Quote     string `json:"quote_asset_id"`
+		FeeSource string `json:"fee_source"`
+		Reviewed  string `json:"reviewed_on"`
+	}
+	if err := json.Unmarshal(r.body, &presets); err != nil || len(presets) == 0 ||
+		presets[0].Quote == "" || presets[0].FeeSource == "" || presets[0].Reviewed == "" {
+		return "", fmt.Errorf("presets: %s", r.body)
+	}
+	r, err = h.expect(ctx, 1, call{method: "GET", path: "/v1/history?limit=2", cookie: m.cookie}, http.StatusOK)
+	if err != nil {
+		return "", err
+	}
+	var page struct {
+		Changes []json.RawMessage `json:"changes"`
+		Next    *string           `json:"next"`
+	}
+	if err := json.Unmarshal(r.body, &page); err != nil || page.Changes == nil {
+		return "", fmt.Errorf("history page: %s", r.body)
+	}
+	r, err = h.expect(ctx, 0, call{method: "GET", path: "/v1/admin/invitations", cookie: h.adminCookie}, http.StatusOK)
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(string(r.body), "arbi_") || strings.Contains(string(r.body), "hash") {
+		return "", errors.New("the invitation list carries token material")
+	}
+	var invs []struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(r.body, &invs); err != nil || len(invs) == 0 {
+		return "", fmt.Errorf("invitations: %s", r.body)
+	}
+	return fmt.Sprintf("%d checks; %d presets, a history page of %d, %d invitations listed without tokens",
+		len(checks), len(presets), len(page.Changes), len(invs)), nil
 }
 
 func (h *harness) expiry(ctx context.Context) (string, error) {

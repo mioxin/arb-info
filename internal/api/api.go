@@ -2,7 +2,8 @@
 // GET /v1/signals and the ordered change stream at GET /v1/stream, both in
 // the v1 event vocabulary and for one view (preset and budget size) at a
 // time. The frames come from a projection mirror, so every API replica
-// serves the same committed state.
+// serves the same committed state. It also serves the topology's presets
+// and markets, the retained history and the server clock.
 package api
 
 import (
@@ -13,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/projection"
 )
 
@@ -44,7 +46,28 @@ func NewServer(feed Feed, resolve Resolver, now func() int64) *Server {
 	return &Server{feed: feed, resolve: resolve, now: now}
 }
 
-// Handler wires the HTTP surface.
+// Routes are the snapshot and stream endpoints behind the access checks.
+func (s *Server) Routes() []access.Route {
+	return []access.Route{
+		{Pattern: "GET /v1/signals", Auth: access.AuthData, Handler: http.HandlerFunc(s.serveSignals)},
+		{Pattern: "GET /v1/stream", Auth: access.AuthStream, Handler: http.HandlerFunc(s.serveStream)},
+	}
+}
+
+// ReadRoutes are the catalog, history and clock endpoints behind the
+// access checks. History and the catalog need the read scope but no saved
+// view: their filters are optional.
+func ReadRoutes(catalog *Catalog, history *History, now func() int64) []access.Route {
+	return []access.Route{
+		{Pattern: "GET /v1/presets", Auth: access.AuthAny(access.ScopeRead), Handler: catalog.Presets()},
+		{Pattern: "GET /v1/markets", Auth: access.AuthAny(access.ScopeRead), Handler: catalog.Markets()},
+		{Pattern: "GET /v1/history", Auth: access.AuthAny(access.ScopeRead), Handler: history},
+		{Pattern: "GET /v1/clock", Auth: access.AuthPublic, Handler: Clock(now)},
+	}
+}
+
+// Handler wires the snapshot and stream endpoints without access checks
+// (the slice stand).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/signals", s.serveSignals)

@@ -48,6 +48,20 @@ ARB_TEST_POSTGRES_DSN="$postgres_dsn" ARB_TEST_REDIS_URL="$redis_url" \
 test "${PIPESTATUS[0]}" -eq 0
 echo "PASS store integration tests"
 
+echo "== history read integration tests =="
+# GET /v1/history paging under concurrent inserts and the rare-view plan
+# check (EXPLAIN ANALYZE, recorded in the log). They add and delete their
+# own rows; the plan check needs the admin role to ANALYZE. None may skip.
+ARB_TEST_POSTGRES_DSN="$postgres_dsn" \
+ARB_TEST_POSTGRES_ADMIN_DSN="postgres://arb:$QA_PG_ADMIN_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable" \
+    go test -race -count=1 -v ./internal/api/ 2>&1 | tee "$report/history-tests.log"
+test "${PIPESTATUS[0]}" -eq 0
+if grep -q -- '--- SKIP' "$report/history-tests.log"; then
+    echo "history read integration tests skipped" >&2
+    exit 1
+fi
+echo "PASS history read integration tests"
+
 echo "== notifier integration tests =="
 # The notifier's fenced consumer, outbox, role grants, leader election
 # (including SIGSTOP failover of real processes) and durable replay. They
