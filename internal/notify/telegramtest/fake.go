@@ -32,7 +32,9 @@ const BotID = 1
 // Fault is an injected answer for the next calls of a method.
 type Fault struct {
 	// Method is the Bot API method; empty matches every method.
-	Method      string `json:"method"`
+	Method string `json:"method"`
+	// ChatID is the chat of the call; 0 matches every chat.
+	ChatID      int64  `json:"chat_id"`
 	Status      int    `json:"status"`
 	Description string `json:"description"`
 	RetryAfter  int    `json:"retry_after"`
@@ -55,11 +57,14 @@ type Rights struct {
 
 // Call is one recorded Bot API call.
 type Call struct {
-	Method string    `json:"method"`
-	ChatID int64     `json:"chat_id,omitempty"`
-	UserID int64     `json:"user_id,omitempty"`
-	Text   string    `json:"text,omitempty"`
-	At     time.Time `json:"at"`
+	Method string `json:"method"`
+	ChatID int64  `json:"chat_id,omitempty"`
+	UserID int64  `json:"user_id,omitempty"`
+	Text   string `json:"text,omitempty"`
+	// MessageID is the message a sendMessage created, also when its answer
+	// was lost; 0 when the call was refused.
+	MessageID int64     `json:"message_id,omitempty"`
+	At        time.Time `json:"at"`
 }
 
 type memberKey struct{ chat, user int64 }
@@ -200,7 +205,7 @@ func (f *Fake) method(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, Call{Method: name, ChatID: chat, UserID: user, Text: r.FormValue("text"), At: time.Now()})
 	f.inFlight[chat]++
 	f.maxInFlight = max(f.maxInFlight, f.inFlight[chat])
-	fault := f.takeFault(name)
+	fault := f.takeFault(name, chat)
 	var result any
 	if fault.Status == 0 {
 		result = f.apply(name, chat, user, r)
@@ -240,10 +245,11 @@ func (f *Fake) method(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 }
 
-// takeFault returns the first fault for the method, consuming one use.
-func (f *Fake) takeFault(method string) Fault {
+// takeFault returns the first fault for the method and chat, consuming one
+// use.
+func (f *Fake) takeFault(method string, chat int64) Fault {
 	for i, v := range f.faults {
-		if v.Method != "" && v.Method != method {
+		if v.Method != "" && v.Method != method || v.ChatID != 0 && v.ChatID != chat {
 			continue
 		}
 		switch {
@@ -270,6 +276,7 @@ func (f *Fake) apply(method string, chat, user int64, r *http.Request) any {
 		return map[string]any{"id": BotID, "is_bot": true, "first_name": "QA", "username": "qa_bot"}
 	case "sendMessage":
 		f.messages++
+		f.calls[len(f.calls)-1].MessageID = f.messages
 		return map[string]any{"message_id": f.messages, "date": time.Now().Unix(), "chat": map[string]any{"id": chat, "type": "private"}}
 	case "getChat":
 		answer := map[string]any{"id": chat, "type": "channel", "title": "QA"}

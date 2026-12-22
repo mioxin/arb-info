@@ -30,6 +30,10 @@ const (
 	linkTTL = 24 * time.Hour
 	// checkRightsEvery is the period of the token probe and rights check.
 	checkRightsEvery = time.Minute
+	// haltedProbeEvery is the period while the sender does not run. Sending
+	// must resume within 60 s of the token working again, which a probe
+	// every minute misses by the poll and the dispatch that follow it.
+	haltedProbeEvery = 30 * time.Second
 	checkPoll        = time.Second
 )
 
@@ -274,8 +278,9 @@ func (m *membership) remove(ctx context.Context, r notifydb.MembershipsToReconci
 }
 
 // checks runs the token probe and the channel rights check at the start
-// of a term, every checkRightsEvery, and whenever the admin changes the
-// channel. A probe that succeeds while the sender is halted resumes it.
+// of a term, every checkRightsEvery (haltedProbeEvery while the sender does
+// not run), and whenever the admin changes the channel. A probe that
+// succeeds while the sender is halted resumes it.
 type checks struct {
 	send    *sender
 	members *membership
@@ -310,8 +315,11 @@ func (c *checks) tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now := c.clock.Now()
-	if !c.last.IsZero() && now.Sub(c.last) < checkRightsEvery && settings.UpdatedAt.Time.Equal(c.version.Time) {
+	now, every := c.clock.Now(), checkRightsEvery
+	if !c.send.running.Load() {
+		every = haltedProbeEvery
+	}
+	if !c.last.IsZero() && now.Sub(c.last) < every && settings.UpdatedAt.Time.Equal(c.version.Time) {
 		return nil
 	}
 	c.last, c.version = now, settings.UpdatedAt
