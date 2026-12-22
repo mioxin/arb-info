@@ -347,6 +347,39 @@ func (s *Service) CreateInvitation(ctx context.Context, actor pgtype.UUID, role 
 	return inv, err
 }
 
+// InvitationInfo is an invitation as admins see it: never the token or
+// its hash.
+type InvitationInfo struct {
+	ID        string    `json:"invitation_id"`
+	Role      string    `json:"role"`
+	Grants    []string  `json:"grants"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// Status is active, consumed, revoked or expired.
+	Status string `json:"status"`
+}
+
+// ListInvitations lists every retained invitation, newest first.
+func (s *Service) ListInvitations(ctx context.Context) ([]InvitationInfo, error) {
+	var rows []accessdb.ListInvitationsRow
+	err := s.op(ctx, func(ctx context.Context) error {
+		var err error
+		rows, err = s.q.ListInvitations(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]InvitationInfo, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, InvitationInfo{
+			ID: r.InvitationID.String(), Role: r.Role, Grants: r.Grants,
+			CreatedAt: r.CreatedAt.Time, ExpiresAt: r.ExpiresAt.Time, Status: r.Status,
+		})
+	}
+	return out, nil
+}
+
 // RevokeInvitation withdraws an unused invitation.
 func (s *Service) RevokeInvitation(ctx context.Context, actor, id pgtype.UUID) error {
 	return s.tx(ctx, func(ctx context.Context, q *accessdb.Queries) error {
@@ -743,12 +776,14 @@ func validGrants(gs []string) bool {
 
 func validScopes(ss []string) bool {
 	for _, s := range ss {
-		if s != ScopeRead && s != ScopeSettings {
+		if !validScope(s) {
 			return false
 		}
 	}
 	return true
 }
+
+func validScope(s string) bool { return s == ScopeRead || s == ScopeSettings }
 
 func normalize(ss []string) []string {
 	out := append([]string{}, ss...) // never nil: the columns are NOT NULL

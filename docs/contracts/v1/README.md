@@ -37,6 +37,16 @@ Every lifecycle consumer (history, the projection and the notifier) applies one 
 
 A raise withdraws each older episode at `at_ms` with reason `market_unavailable`, the consumer's next revision and the marker's `epoch`, so clients see an ordinary `signal.withdraw.v1`. Episodes that already expired stay expired. A consumer that lost its stored epoch (a projection restart) drops mutations until the owner re-asserts its marker. A consumer that sees a stream gap, or drops a mutation above its stored epoch, broadcasts `engine.refresh.v1`; the owners then confirm ownership, re-assert their markers and republish. Upgrades are all-at-once: a stage 8 consumer drops every mutation of an older engine (epoch 0), so engines and consumers are upgraded together.
 
+## Reads: presets, markets, history and clock
+
+`GET /v1/presets` lists every preset of the deployment's topology with its budget sizes (`quote_budgets`), the one quote asset all markets share, the fee schedule's `fee_source` and its `reviewed_on` date. `GET /v1/markets` lists each asset's market per venue; `mode` is the deployment's mode, and `admitted` is true only in a live deployment, which serves admitted markets only. Both need a session or a key with the read scope.
+
+`GET /v1/history` returns stored revisions and withdrawals, newest first by recorded time (ties by episode ID, then revision, both descending), at most `limit` (1 to 100, default 50) per page. The optional filters `preset_version`, `requested_quote`, `asset_id`, `from_ms` and `to_ms` (inclusive Unix milliseconds of the recorded time) narrow it; the saved view does not apply. `next` is an opaque base64url token for the following page, passed back as `after`, or `null` on the last page. A token is checked strictly: an edited, truncated or re-encoded token is refused with `400`. Paging never returns a change twice. History is not a tail: changes committed while you page normally appear only on a new first page, and a change committed concurrently with a page may appear on a later page of the same pass or be missed by it. Follow live changes on the WebSocket stream. History is retained for 30 days by default.
+
+`GET /v1/clock` is public and returns the server time `{now_ms}`, the clock that decides signal expiry. `GET /v1/admin/invitations` lists invitations for admins without their tokens: role, grants, creation and expiry times and a status of `active`, `consumed`, `revoked` or `expired`.
+
+Integration examples (curl and a Go WebSocket client) are in [docs/api](../../api/README.md).
+
 ## Notifier
 
 The notifier is a fenced lifecycle consumer on its own durable, `notifier`, with the rule above applied in the same PostgreSQL transaction as its effects; a gap or a dropped higher-epoch mutation broadcasts `engine.refresh.v1` like any other consumer. One process leads at a time (a PostgreSQL session advisory lock); a standby takes over within about 7 s of a frozen or lost leader, and its consumer advances within `CONSUMER_ACK_WAIT` + 8 s (20 s at the 12 s default, which must stay at most 15 s). The durable is created only when it is missing, never updated; a durable whose ack policy, ack wait, pending limit or subjects differ is refused until an operator removes it. The design and its deviations from the stage plan are in [docs/decisions/notifier.md](../../decisions/notifier.md).

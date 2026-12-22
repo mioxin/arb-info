@@ -27,10 +27,22 @@ paths:
   /v1/history:
     get:
       operationId: listSignalChanges
-      summary: Read retained signal revisions and withdrawals in cursor order
+      summary: Read retained signal revisions and withdrawals, newest first
+      description: >-
+        Stored revisions and withdrawals in descending recorded order (ties by episode ID, then revision,
+        both descending). Every filter is optional and the caller's saved view does not apply. Pass `next` as
+        `after` to read the following page; a page never repeats a change of an earlier page. History is not a
+        tail: changes committed while you page normally appear only on a new first page, and a change committed
+        concurrently with a page may appear on a later page of the same pass or be missed by it. Read live
+        changes from the WebSocket stream. Changes are retained for 30 days by default.
       parameters:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/limit'
+        - { name: preset_version, in: query, schema: { type: string, minLength: 1, maxLength: 128 }, description: Only changes of this preset }
+        - { name: requested_quote, in: query, schema: { $ref: 'common.schema.json#/$defs/positive' }, description: Only changes of this budget size (compared in canonical form) }
+        - { name: asset_id, in: query, schema: { type: string, minLength: 1, maxLength: 128 }, description: Only changes of this canonical base asset }
+        - { name: from_ms, in: query, schema: { $ref: 'common.schema.json#/$defs/counter' }, description: 'Only changes recorded at or after this time (Unix ms, inclusive)' }
+        - { name: to_ms, in: query, schema: { $ref: 'common.schema.json#/$defs/counter' }, description: 'Only changes recorded at or before this time (Unix ms, inclusive); not before from_ms' }
       responses:
         '200':
           description: Authorized historical changes with the saved calculation inputs
@@ -43,11 +55,27 @@ paths:
                   changes:
                     type: array
                     items: { $ref: 'events.schema.json#/$defs/mutation' }
-                  next: { type: [string, 'null'], description: Opaque next-page token or null on the last page }
+                  next: { type: [string, 'null'], description: Opaque next-page token (base64url) or null on the last page }
         '400': { $ref: '#/components/responses/badRequest' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
+  /v1/clock:
+    get:
+      operationId: readClock
+      summary: Read the server clock that decides signal expiry
+      security: []
+      responses:
+        '200':
+          description: The server time
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [now_ms]
+                properties:
+                  now_ms: { $ref: 'common.schema.json#/$defs/counter' }
   /v1/markets:
     get:
       operationId: listMarkets
@@ -73,7 +101,7 @@ paths:
                         base_asset_id: { type: [string, 'null'] }
                         quote_asset_id: { type: [string, 'null'] }
                         mode: { enum: [synthetic, live] }
-                        admitted: { type: boolean }
+                        admitted: { type: boolean, description: 'True in a live deployment, which serves only admitted markets; false for synthetic data' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '429': { $ref: '#/components/responses/limited' }
@@ -94,9 +122,9 @@ paths:
                   properties:
                     preset_version: { type: string }
                     quote_asset_id: { type: string }
-                    quote_budgets: { type: array, items: { $ref: 'common.schema.json#/$defs/positive' } }
-                    fee_source: { type: string }
-                    reviewed_on: { type: string, format: date }
+                    quote_budgets: { type: array, items: { $ref: 'common.schema.json#/$defs/positive' }, description: The budget sizes offered for the preset, in canonical form }
+                    fee_source: { type: string, description: Where the fee schedule comes from (text or a URL) }
+                    reviewed_on: { type: string, format: date, description: When the fee schedule was last checked }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '429': { $ref: '#/components/responses/limited' }
@@ -290,6 +318,31 @@ paths:
         '404': { $ref: '#/components/responses/notFound' }
         '429': { $ref: '#/components/responses/limited' }
   /v1/admin/invitations:
+    get:
+      operationId: listInvitations
+      summary: List invitations without their tokens (admin)
+      description: Newest first. Expired invitations stay listed until they are purged 7 days after expiry.
+      security: [{ webSession: [] }]
+      responses:
+        '200':
+          description: Invitations; neither a token nor its hash is ever returned
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [invitation_id, role, grants, created_at, expires_at, status]
+                  additionalProperties: false
+                  properties:
+                    invitation_id: { type: string, format: uuid }
+                    role: { enum: [admin, member] }
+                    grants: { type: array, items: { $ref: '#/components/schemas/grant' } }
+                    created_at: { type: string, format: date-time }
+                    expires_at: { type: string, format: date-time }
+                    status: { enum: [active, consumed, revoked, expired] }
+        '401': { $ref: '#/components/responses/unauthorized' }
+        '403': { $ref: '#/components/responses/forbidden' }
     post:
       operationId: createInvitation
       summary: Issue a one-time invitation (admin)
@@ -444,7 +497,7 @@ components:
     after:
       name: after
       in: query
-      schema: { type: string, minLength: 1 }
+      schema: { type: string, minLength: 1, maxLength: 372 }
       description: Opaque history token from the previous page.
     limit:
       name: limit

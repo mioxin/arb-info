@@ -4,7 +4,9 @@ ArbAnalytics is a planned platform for analyzing cross-exchange spot arbitrage i
 
 The platform will collect market data, check its freshness, and estimate arbitrage opportunities for a given trade size using available liquidity and costs. Each signal will include the underlying data, assumptions, and calculation limits. Stale signals will be withdrawn.
 
-Planned access channels are a web interface, REST API, WebSocket API, and Telegram.
+Planned access channels are a web interface, REST API, WebSocket API, and Telegram. The REST and WebSocket contract is in [docs/contracts/v1](docs/contracts/v1/README.md); integration examples are in [docs/api](docs/api/README.md).
+
+Every topology file (`deploy/topology/*.json`) names each preset's `fee_source` and `reviewed_on` date, and all its markets share one quote asset. Topology files are decoded strictly, so a file and the binaries that read it are rolled out, and rolled back, together.
 
 The project is in the design phase. The platform provides analytics only. It does not execute trades, manage funds, or store exchange trading credentials. Estimates do not guarantee execution or returns.
 

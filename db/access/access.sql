@@ -25,6 +25,20 @@ UPDATE arb.invitations SET revoked_at = now()
 WHERE invitation_id = $1 AND consumed_at IS NULL AND revoked_at IS NULL
 RETURNING invitation_id;
 
+-- name: ListInvitations :many
+-- Newest first, without token material. Expired rows stay listed until
+-- the housekeeping purge, 7 days after expiry; that purge bounds the list
+-- (admin-only), so it has no paging.
+SELECT invitation_id, role, grants, created_at, expires_at,
+       (CASE
+            WHEN consumed_at IS NOT NULL THEN 'consumed'
+            WHEN revoked_at IS NOT NULL THEN 'revoked'
+            WHEN expires_at <= now() THEN 'expired'
+            ELSE 'active'
+        END)::text AS status
+FROM arb.invitations
+ORDER BY created_at DESC, invitation_id DESC;
+
 -- name: InsertUser :one
 INSERT INTO arb.users (username, password_hash, role)
 VALUES ($1, $2, $3)

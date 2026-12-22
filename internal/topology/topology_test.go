@@ -2,6 +2,8 @@ package topology
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -130,5 +132,60 @@ func TestNormalizeRejectsReservedTokensAndTooFewVenues(t *testing.T) {
 		if err := c.normalize(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestPresetProvenanceAndQuoteAsset(t *testing.T) {
+	c := demo(t)
+	if got := c.QuoteAssetID(); got != "synthetic:USDT" {
+		t.Fatalf("QuoteAssetID() = %q, want synthetic:USDT", got)
+	}
+	for name, mutate := range map[string]func(*Config){
+		"missing fee_source":     func(c *Config) { c.Presets[0].FeeSource = "" },
+		"blank fee_source":       func(c *Config) { c.Presets[0].FeeSource = "  " },
+		"control in fee_source":  func(c *Config) { c.Presets[0].FeeSource = "a\nb" },
+		"missing reviewed_on":    func(c *Config) { c.Presets[1].ReviewedOn = "" },
+		"datetime reviewed_on":   func(c *Config) { c.Presets[0].ReviewedOn = "2026-12-21T00:00:00Z" },
+		"short reviewed_on":      func(c *Config) { c.Presets[0].ReviewedOn = "2026-1-2" },
+		"impossible reviewed_on": func(c *Config) { c.Presets[0].ReviewedOn = "2026-02-30" },
+		"second quote asset": func(c *Config) {
+			m := c.Assets[0].Markets["bybit"]
+			m.QuoteAssetID = "synthetic:USDC"
+			c.Assets[0].Markets["bybit"] = m
+		},
+		"venue without market": func(c *Config) { delete(c.Assets[0].Markets, "bybit") },
+		"empty quote asset": func(c *Config) {
+			m := c.Assets[0].Markets["binance"]
+			m.QuoteAssetID = ""
+			c.Assets[0].Markets["binance"] = m
+		},
+	} {
+		c := demo(t)
+		mutate(&c)
+		if err := c.normalize(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	c = demo(t)
+	c.Presets[0].FeeSource = "https://example.com/fees"
+	if err := c.normalize(); err != nil {
+		t.Fatalf("a URL fee_source: %v", err)
+	}
+}
+
+func TestLoadRequiresPresetProvenance(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/topology/demo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "topology.json")
+	// A file of an older release has no fee_source: the rollout is
+	// all-at-once, so it must not load.
+	old := strings.ReplaceAll(string(raw), `"fee_source"`, `"unused_source"`)
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("a topology with an unknown field and no fee_source loaded")
 	}
 }

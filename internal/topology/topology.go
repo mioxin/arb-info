@@ -14,6 +14,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/mioxin/arb-info/internal/engine"
 	"github.com/mioxin/arb-info/internal/pricing"
@@ -30,7 +32,14 @@ type Config struct {
 	Assets             []Asset  `json:"assets"`
 	Presets            []Preset `json:"presets"`
 	Default            View     `json:"default_view"`
+
+	// quoteAssetID is derived by Load: every market of the topology quotes
+	// in this one asset.
+	quoteAssetID string
 }
+
+// QuoteAssetID is the one quote asset every market of the topology uses.
+func (c Config) QuoteAssetID() string { return c.quoteAssetID }
 
 // Asset is one canonical base asset compared on two or more venues; every
 // venue pair is one engine.
@@ -42,13 +51,16 @@ type Asset struct {
 }
 
 // Preset is one immutable fee schedule with the budget sizes it is
-// evaluated at.
+// evaluated at. FeeSource names where the fee schedule comes from (text or
+// a URL) and ReviewedOn is the ISO date (YYYY-MM-DD) it was last checked.
 type Preset struct {
 	Version              string                      `json:"preset_version"`
 	Sizes                []string                    `json:"sizes"`
 	Fees                 map[string]engine.VenueFees `json:"fees"`
 	ExecutionBufferQuote string                      `json:"execution_buffer_quote"`
 	RebalancingQuote     string                      `json:"rebalancing_quote"`
+	FeeSource            string                      `json:"fee_source"`
+	ReviewedOn           string                      `json:"reviewed_on"`
 }
 
 // View selects one preset and one canonical budget size.
@@ -92,6 +104,7 @@ func (c *Config) normalize() error {
 	// Episode IDs and subjects use the partition, so two assets must never
 	// share one ("a:b" and "a_b" do).
 	partitions := map[string]bool{}
+	quote := ""
 	for _, a := range c.Assets {
 		p, err := signals.Partition(a.AssetID)
 		if err != nil || partitions[p] {
@@ -106,7 +119,22 @@ func (c *Config) normalize() error {
 		if len(a.Venues) < 2 || len(slices.Compact(slices.Sorted(slices.Values(a.Venues)))) != len(a.Venues) {
 			return fmt.Errorf("topology: asset %q needs at least two distinct venues", a.AssetID)
 		}
+		// Every venue needs its market. Presets and their budget sizes are
+		// quoted in one asset, so every market of every asset must share it.
+		for _, venue := range a.Venues {
+			m, ok := a.Markets[venue]
+			if !ok {
+				return fmt.Errorf("topology: asset %q has no market on venue %s", a.AssetID, venue)
+			}
+			if m.QuoteAssetID == "" || (quote != "" && m.QuoteAssetID != quote) {
+				return fmt.Errorf("topology: asset %q market %s quotes in %q; every market needs the same quote asset",
+					a.AssetID, venue, m.QuoteAssetID)
+			}
+			quote = m.QuoteAssetID
+		}
 	}
+	// At least one asset with two venues passed the loop, so quote is set.
+	c.quoteAssetID = quote
 	presets := map[string]bool{}
 	for i := range c.Presets {
 		p := &c.Presets[i]
@@ -114,6 +142,9 @@ func (c *Config) normalize() error {
 			return fmt.Errorf("topology: preset version %q is empty or repeated", p.Version)
 		}
 		presets[p.Version] = true
+		if err := p.validateProvenance(); err != nil {
+			return err
+		}
 		if len(p.Sizes) == 0 {
 			return fmt.Errorf("topology: preset %s has no sizes", p.Version)
 		}
@@ -132,6 +163,18 @@ func (c *Config) normalize() error {
 		return fmt.Errorf("topology: default_view: %w", err)
 	}
 	c.Default = def
+	return nil
+}
+
+// validateProvenance requires the fee schedule's source and an ISO review
+// date: clients show both next to every result of the preset.
+func (p Preset) validateProvenance() error {
+	if strings.TrimSpace(p.FeeSource) == "" || strings.ContainsFunc(p.FeeSource, unicode.IsControl) {
+		return fmt.Errorf("topology: preset %s needs a fee_source (text or URL) without control characters", p.Version)
+	}
+	if d, err := time.Parse(time.DateOnly, p.ReviewedOn); err != nil || d.Format(time.DateOnly) != p.ReviewedOn {
+		return fmt.Errorf("topology: preset %s reviewed_on %q must be an ISO date (YYYY-MM-DD)", p.Version, p.ReviewedOn)
+	}
 	return nil
 }
 

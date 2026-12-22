@@ -83,7 +83,7 @@ RFC 9106 second recommended option: `m = 64 MiB, t = 3, p = 4`, 16-byte salt, 32
 
 ## Compatibility
 
-- `api` already receives `database.env` in Compose and already goes unready without PostgreSQL; it now opens a pgx pool (`MaxConns 8`) plus one connection for the stream sweep. Credential checks run under a 1 s timeout and every other database operation, transactions included, under 2 s.
+- `api` already receives `database.env` in Compose and already goes unready without PostgreSQL; it now opens a pgx pool (`MaxConns 8`) plus one connection for the stream sweep. Since stage 10 it also opens a history pool (`MaxConns 4`, `plan_cache_mode=force_custom_plan`, `statement_timeout=5s`) for `GET /v1/history`, so history reads cannot starve credential checks: up to 13 server connections per API replica, which `max_connections` must cover. An asset-only history filter has no index of its own; with few assets each covers a large share of the events, and the statement timeout caps the worst case. Credential checks run under a 1 s timeout and every other database operation, transactions included, under 2 s.
 - Follow-up (least privilege, spec §6): the engine and notifier share the `arb_app` role with `api`, so they could read password hashes and write grants. A dedicated access role belongs to the deployment hardening stage.
 - No authentication bypass exists. The stage 6 lifecycle harness seeds a user with the `api` grant and a key through `internal/access` and sends it as a bearer.
 - The contract (`docs/contracts/v1/README.md`, `openapi.yaml`) records the auth, key, settings and admin paths, the cookie name `__Host-arb_session`, the 5 s revocation bound and close codes 4401/1011.
