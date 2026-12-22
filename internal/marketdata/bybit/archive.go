@@ -1,12 +1,12 @@
 package bybit
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 
 	"github.com/mioxin/arb-info/internal/archive"
 	"github.com/mioxin/arb-info/internal/book"
+	"github.com/mioxin/arb-info/internal/marketdata/l2"
 )
 
 // FormatOrderbook is the archive format of recorded Bybit orderbook.50
@@ -35,26 +35,23 @@ type Saved struct {
 // Save returns a deep copy of the reducer state. Sides are sorted and the
 // retired epochs ordered, so equal books save to equal JSON.
 func (b *Book) Save() Saved {
+	core := b.core.Save()
 	s := Saved{
-		Config:          b.cfg,
-		Snapshotted:     b.snapshotted,
-		InvalidCause:    b.invalidCause,
+		Config:          core.Config,
+		Snapshotted:     core.Snapshotted,
+		InvalidCause:    core.InvalidCause,
 		LastU:           b.lastU,
 		LastSeq:         b.lastSeq,
-		BookVersion:     b.bookVersion,
-		LastEventMS:     b.lastEventMS,
-		LastReceivedMS:  b.lastReceivedMS,
+		BookVersion:     core.BookVersion,
+		LastEventMS:     core.LastEventMS,
+		LastReceivedMS:  core.LastReceivedMS,
 		InvalidatedAtMS: b.invalidatedAtMS,
-		RequireEpoch:    b.requireEpoch,
-		RetiredEpochs:   make([]string, 0, len(b.retiredEpochs)),
+		RequireEpoch:    core.RequireEpoch,
+		RetiredEpochs:   core.RetiredEpochs,
 		SnapshotHistory: make([]Frame, 0, len(b.snapshotHistory)),
-		Bids:            sortedLevels(b.bids, true),
-		Asks:            sortedLevels(b.asks, false),
+		Bids:            core.Bids,
+		Asks:            core.Asks,
 	}
-	for epoch := range b.retiredEpochs {
-		s.RetiredEpochs = append(s.RetiredEpochs, epoch)
-	}
-	slices.Sort(s.RetiredEpochs)
 	for _, f := range b.snapshotHistory {
 		s.SnapshotHistory = append(s.SnapshotHistory, cloneFrame(f))
 	}
@@ -65,55 +62,22 @@ func (b *Book) Save() Saved {
 // path validates on the way in, so a damaged checkpoint fails here instead
 // of producing a plausible but wrong book.
 func Restore(s Saved) (*Book, error) {
-	b := New(s.Config)
-	if b.cfg != s.Config {
-		return nil, fmt.Errorf("bybit: saved config is missing defaults")
-	}
-	for name, v := range map[string]int64{
-		"book_version": s.BookVersion, "last_event_ms": s.LastEventMS,
-		"last_received_ms": s.LastReceivedMS, "invalidated_at_ms": s.InvalidatedAtMS,
-	} {
-		if err := validateCounter(v, name); err != nil {
-			return nil, err
-		}
-	}
-	bids, err := restoreSide(s.Bids, "bids")
-	if err != nil {
+	if err := validateCounter(s.InvalidatedAtMS, "invalidated_at_ms"); err != nil {
 		return nil, err
 	}
-	asks, err := restoreSide(s.Asks, "asks")
+	core, err := l2.Restore(l2.Saved{
+		Config: s.Config, Snapshotted: s.Snapshotted, InvalidCause: s.InvalidCause, BookVersion: s.BookVersion,
+		LastEventMS: s.LastEventMS, LastReceivedMS: s.LastReceivedMS, RequireEpoch: s.RequireEpoch, RetiredEpochs: s.RetiredEpochs,
+		Bids: s.Bids, Asks: s.Asks,
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("bybit: %w", err)
 	}
-	b.snapshotted = s.Snapshotted
-	b.invalidCause = s.InvalidCause
-	b.lastU, b.lastSeq = s.LastU, s.LastSeq
-	b.bookVersion = s.BookVersion
-	b.lastEventMS, b.lastReceivedMS = s.LastEventMS, s.LastReceivedMS
-	b.invalidatedAtMS = s.InvalidatedAtMS
-	b.requireEpoch = s.RequireEpoch
-	b.bids, b.asks = bids, asks
-	for _, epoch := range s.RetiredEpochs {
-		b.retiredEpochs[epoch] = struct{}{}
-	}
+	b := &Book{core: core, lastU: s.LastU, lastSeq: s.LastSeq, invalidatedAtMS: s.InvalidatedAtMS}
 	for _, f := range s.SnapshotHistory {
 		b.snapshotHistory = append(b.snapshotHistory, cloneFrame(f))
 	}
 	return b, nil
-}
-
-func restoreSide(levels []book.Level, name string) (map[string]book.Level, error) {
-	side := make(map[string]book.Level, len(levels))
-	for _, l := range levels {
-		if err := validateLevelPair([]string{l.Price, l.Quantity}, name, true); err != nil {
-			return nil, err
-		}
-		side[canonicalPrice(l.Price)] = l
-	}
-	if len(side) != len(levels) {
-		return nil, fmt.Errorf("bybit: saved %s repeat a price level", name)
-	}
-	return side, nil
 }
 
 func cloneFrame(f Frame) Frame {
@@ -136,77 +100,29 @@ func clonePairs(pairs [][]string) [][]string {
 // DecodeLine decodes one archived line with the field rules LoadEvents
 // applies; unlike the streaming loader it rejects trailing data.
 func DecodeLine(line []byte) (Event, error) {
-	if len(line) > maxLineBytes {
-		return Event{}, fmt.Errorf("bybit: line of %d bytes exceeds %d", len(line), maxLineBytes)
-	}
 	var w eventWire
-	if err := json.Unmarshal(line, &w); err != nil {
-		return Event{}, fmt.Errorf("bybit: decode event: %w", err)
+	if err := l2.DecodeLine(line, &w); err != nil {
+		return Event{}, fmt.Errorf("bybit: %w", err)
 	}
 	return resolve(w, 0)
 }
 
 // Version is the current book_version, cheaper than building a State.
-func (b *Book) Version() int64 { return b.bookVersion }
+func (b *Book) Version() int64 { return b.core.Version() }
 
 // Epoch is the current connection generation.
-func (b *Book) Epoch() string { return b.cfg.Epoch }
+func (b *Book) Epoch() string { return b.core.Epoch() }
 
 // OrderbookFormat is the bybit-orderbook-v1 archive format.
-var OrderbookFormat = archive.Format{
-	Name: FormatOrderbook,
-	Restore: func(raw json.RawMessage) (archive.Reducer, error) {
-		var s Saved
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, err
-		}
-		b, err := Restore(s)
-		if err != nil {
-			return nil, err
-		}
-		return NewReducer(b), nil
-	},
-}
+var OrderbookFormat = l2.ArchiveFormat(FormatOrderbook, Restore, NewReducer)
 
 // NewReducer adapts a Book to the archive Reducer seam.
-func NewReducer(b *Book) archive.Reducer { return reducer{b} }
-
-type reducer struct{ b *Book }
-
-func (r reducer) Decode(line []byte) (archive.Record, error) {
-	ev, err := DecodeLine(line)
-	if err != nil {
-		return archive.Record{}, err
-	}
-	rec := archive.Record{AtMS: ev.ReceivedAtMS, Epoch: ev.Epoch, Event: ev}
-	if ev.Kind == KindSnapshot || ev.Kind == KindDelta {
-		rec.HasSeq, rec.FirstSeq, rec.LastSeq = true, ev.Frame.Data.U, ev.Frame.Data.U
-	}
-	return rec, nil
-}
-
-func (r reducer) Apply(rec archive.Record) error {
-	ev, ok := rec.Event.(Event)
-	if !ok {
-		return fmt.Errorf("bybit: %T is not a %s event", rec.Event, FormatOrderbook)
-	}
-	return r.b.Apply(ev)
-}
-
-func (r reducer) State() book.State                    { return r.b.State() }
-func (r reducer) Readiness(nowMS int64) (bool, string) { return r.b.Readiness(nowMS) }
-func (r reducer) Version() int64                       { return r.b.Version() }
-func (r reducer) Epoch() string                        { return r.b.Epoch() }
-
-func (r reducer) Save() archive.Saved {
-	s := r.b.Save()
-	quality := book.QualityInvalid
-	if r.b.eligible() {
-		quality = book.QualityReady
-	}
-	return archive.Saved{
-		Format: FormatOrderbook,
-		Value:  s,
-		Info:   archive.CheckpointInfo{Epoch: s.Config.Epoch, BookVersion: s.BookVersion, Quality: quality},
-	}
+func NewReducer(b *Book) archive.Reducer {
+	return l2.NewReducer(b, b.core, "bybit", FormatOrderbook, DecodeLine, func(ev Event) (l2.Control, uint64) {
+		kind := ev.Kind
+		if kind == KindDelta {
+			kind = l2.KindUpdate
+		}
+		return l2.Control{Kind: kind, Epoch: ev.Epoch, ReceivedAtMS: ev.ReceivedAtMS}, ev.Frame.Data.U
+	})
 }

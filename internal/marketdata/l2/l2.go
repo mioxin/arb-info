@@ -1,7 +1,7 @@
 // Package l2 is the shared order-book core of the venues whose channels
 // send absolute level sizes: a snapshot replaces both sides, an update sets
 // each level to its size and a zero size deletes it. The venue packages
-// (okx, bitget) decode their wire frames and decide, from their own
+// (Bybit, OKX, Bitget) decode their wire frames and decide, from their own
 // sequence-link rules, whether a frame is applied, ignored or breaks the
 // book; this package owns the sides, the clocks, the connection epoch and
 // the book.state.v1 emission, so those rules exist once.
@@ -89,6 +89,15 @@ func (b *Book) Epoch() string { return b.cfg.Epoch }
 // LastEventMS is the venue time of the newest applied frame.
 func (b *Book) LastEventMS() int64 { return b.lastEventMS }
 
+// LastReceivedMS reports the capture time attached to the current state.
+func (b *Book) LastReceivedMS() int64 { return b.lastReceivedMS }
+
+// Snapshotted reports whether any snapshot was installed in this epoch.
+func (b *Book) Snapshotted() bool { return b.snapshotted }
+
+// InvalidCause reports the outstanding interruption, if any.
+func (b *Book) InvalidCause() string { return b.invalidCause }
+
 // Superseded reports whether a snapshot at eventMS is not newer than the
 // book: older by venue time, or of the same time and not newer by the
 // venue's sequence. Installing it would show older levels under the
@@ -101,8 +110,17 @@ func (b *Book) Superseded(eventMS int64, seqNotNewer bool) bool {
 // venue's entry length; only price and size are kept. A snapshot requires
 // positive sizes.
 func Levels(entries [][]string, side string, width int, snapshot bool) ([]book.Level, error) {
+	return levels(entries, side, width, snapshot, make(map[string]bool, len(entries)))
+}
+
+// OrderedLevels preserves repeated price updates in wire order for venues
+// where the final entry at a price takes effect.
+func OrderedLevels(entries [][]string, side string, width int, snapshot bool) ([]book.Level, error) {
+	return levels(entries, side, width, snapshot, nil)
+}
+
+func levels(entries [][]string, side string, width int, snapshot bool, seen map[string]bool) ([]book.Level, error) {
 	out := make([]book.Level, 0, len(entries))
-	seen := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if len(e) != width {
 			return nil, fmt.Errorf("malformed %s entry %v: want %d fields", side, e, width)
@@ -116,11 +134,13 @@ func Levels(entries [][]string, side string, width int, snapshot bool) ([]book.L
 		if snapshot && isZero(e[1]) {
 			return nil, fmt.Errorf("%s snapshot size must be positive, got %q", side, e[1])
 		}
-		key := canonicalPrice(e[0])
-		if seen[key] {
-			return nil, fmt.Errorf("%s repeats price %q in one frame", side, e[0])
+		if seen != nil {
+			key := canonicalPrice(e[0])
+			if seen[key] {
+				return nil, fmt.Errorf("%s repeats price %q in one frame", side, e[0])
+			}
+			seen[key] = true
 		}
-		seen[key] = true
 		out = append(out, book.Level{Price: e[0], Quantity: e[1]})
 	}
 	return out, nil
@@ -142,38 +162,56 @@ func CheckClock(eventMS, receivedMS int64) error {
 
 // Replace installs a snapshot: both sides, the clocks, and a live book.
 func (b *Book) Replace(bids, asks []book.Level, eventMS, receivedMS int64) {
+	b.ReplaceAt(bids, asks, max(b.lastEventMS, eventMS), max(b.lastReceivedMS, receivedMS))
+}
+
+// ReplaceAt records the supplied clocks exactly. Bybit needs it: its
+// checkpoints keep a delayed capture time instead of the latest one.
+func (b *Book) ReplaceAt(bids, asks []book.Level, eventMS, receivedMS int64) {
 	b.bids, b.asks = sideMap(bids), sideMap(asks)
 	b.snapshotted = true
 	b.invalidCause = ""
-	b.touch(eventMS, receivedMS)
+	b.lastEventMS, b.lastReceivedMS = eventMS, receivedMS
 	b.bookVersion++
 }
 
 // Update applies absolute sizes; a zero size deletes the level.
 func (b *Book) Update(bids, asks []book.Level, eventMS, receivedMS int64) {
+	b.UpdateAt(bids, asks, max(b.lastEventMS, eventMS), max(b.lastReceivedMS, receivedMS))
+}
+
+// UpdateAt records the supplied clocks exactly, for Bybit like ReplaceAt.
+func (b *Book) UpdateAt(bids, asks []book.Level, eventMS, receivedMS int64) {
 	applySide(b.bids, bids)
 	applySide(b.asks, asks)
-	b.touch(eventMS, receivedMS)
+	b.lastEventMS, b.lastReceivedMS = eventMS, receivedMS
 	b.bookVersion++
 }
 
-func (b *Book) touch(eventMS, receivedMS int64) {
-	b.lastEventMS = max(b.lastEventMS, eventMS)
-	b.lastReceivedMS = max(b.lastReceivedMS, receivedMS)
+// ObserveReceived advances capture time without changing the version.
+func (b *Book) ObserveReceived(receivedMS int64) {
+	if receivedMS >= 0 && receivedMS <= MaxCounter {
+		b.lastReceivedMS = max(b.lastReceivedMS, receivedMS)
+	}
+}
+
+// InvalidateAt records the cause and capture time even when the book is
+// already invalid. Bybit needs it: each of its interruptions is a new version.
+func (b *Book) InvalidateAt(cause string, receivedMS int64) {
+	b.invalidCause = cause
+	b.lastReceivedMS = receivedMS
+	b.bookVersion++
 }
 
 // Invalidate blocks the book with cause until the next snapshot. A book
 // already invalid keeps its first cause and version: a later break adds no
 // information.
 func (b *Book) Invalidate(cause string, receivedMS int64) {
-	if receivedMS >= 0 && receivedMS <= MaxCounter {
-		b.lastReceivedMS = max(b.lastReceivedMS, receivedMS)
-	}
+	b.ObserveReceived(receivedMS)
 	if b.invalidCause != "" {
 		return
 	}
-	b.invalidCause = cause
-	b.bookVersion++
+	b.InvalidateAt(cause, b.lastReceivedMS)
 }
 
 // Interrupt records a capture loss (disconnect or queue overflow): the
@@ -193,6 +231,11 @@ func (b *Book) Interrupt(cause string, receivedMS int64) error {
 // stays syncing until a snapshot of the new epoch, and every later frame
 // must name its epoch.
 func (b *Book) NewEpoch(epoch string, receivedMS int64) error {
+	return b.NewEpochWithCause(epoch, receivedMS, "")
+}
+
+// NewEpochWithCause switches generation with the adapter's initial invalidation cause.
+func (b *Book) NewEpochWithCause(epoch string, receivedMS int64, cause string) error {
 	switch {
 	case receivedMS < 0 || receivedMS > MaxCounter:
 		return fmt.Errorf("received_at_ms %d outside counter range", receivedMS)
@@ -208,7 +251,7 @@ func (b *Book) NewEpoch(epoch string, receivedMS int64) error {
 	b.cfg.Epoch = epoch
 	b.requireEpoch = true
 	b.snapshotted = false
-	b.invalidCause = ""
+	b.invalidCause = cause
 	b.lastEventMS = 0
 	b.lastReceivedMS = receivedMS
 	b.bids, b.asks = map[string]book.Level{}, map[string]book.Level{}

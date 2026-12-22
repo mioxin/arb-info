@@ -1,6 +1,7 @@
 package l2
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -14,6 +15,17 @@ func cfg() Config {
 }
 
 func lv(p, q string) book.Level { return book.Level{Price: p, Quantity: q} }
+
+func TestDecodeLineCapsTheLineSize(t *testing.T) {
+	line := append([]byte(`{"receivedAtMs":1}`), bytes.Repeat([]byte(" "), maxLineBytes)...)
+	var w Envelope
+	if err := DecodeLine(line[:maxLineBytes], &w); err != nil {
+		t.Fatalf("line at the cap: %v", err)
+	}
+	if err := DecodeLine(line[:maxLineBytes+1], &w); err == nil {
+		t.Fatal("line over the cap accepted")
+	}
+}
 
 func TestLevelsValidatesWireEntries(t *testing.T) {
 	if got, err := Levels([][]string{{"100.50", "1"}, {"99", "0"}}, "bids", 2, false); err != nil || len(got) != 2 {

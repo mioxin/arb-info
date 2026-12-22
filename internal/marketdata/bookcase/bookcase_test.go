@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/mioxin/arb-info/internal/archive"
 	"github.com/mioxin/arb-info/internal/marketdata/formats"
 )
 
@@ -18,8 +19,11 @@ func cases(t *testing.T) []string {
 	return paths
 }
 
-// TestCasesPass runs every native venue case, as make qa-book does.
+// TestCasesPass runs every native venue case, as make qa-book does, and
+// requires a case for every registered native format.
 func TestCasesPass(t *testing.T) {
+	missing := formats.Registry()
+	delete(missing, archive.FormatBinanceDepth) // its cases run in internal/book
 	for _, path := range cases(t) {
 		c, lines, err := Load(path)
 		if err != nil {
@@ -28,6 +32,10 @@ func TestCasesPass(t *testing.T) {
 		if _, err := Run(c, lines); err != nil {
 			t.Error(err)
 		}
+		delete(missing, c.Format)
+	}
+	for name := range missing {
+		t.Errorf("format %s has no case", name)
 	}
 }
 
