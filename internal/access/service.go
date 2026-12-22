@@ -294,7 +294,7 @@ func (s *Service) Login(ctx context.Context, username, password string) (Session
 			})
 		}
 	}
-	token, h := newSecret(SessionPrefix)
+	token, h := NewSecret(SessionPrefix)
 	var sess accessdb.InsertSessionRow
 	err = s.op(ctx, func(ctx context.Context) error {
 		var err error
@@ -331,7 +331,7 @@ func (s *Service) CreateInvitation(ctx context.Context, actor pgtype.UUID, role 
 		return Invitation{}, ErrInvalid
 	}
 	grants = normalize(grants)
-	token, h := newSecret(InvitationPrefix)
+	token, h := NewSecret(InvitationPrefix)
 	var inv Invitation
 	err := s.tx(ctx, func(ctx context.Context, q *accessdb.Queries) error {
 		row, err := q.InsertInvitation(ctx, accessdb.InsertInvitationParams{
@@ -345,6 +345,39 @@ func (s *Service) CreateInvitation(ctx context.Context, actor pgtype.UUID, role 
 			map[string]any{"role": role, "grants": grants, "expires_at": inv.ExpiresAt})
 	})
 	return inv, err
+}
+
+// InvitationInfo is an invitation as admins see it: never the token or
+// its hash.
+type InvitationInfo struct {
+	ID        string    `json:"invitation_id"`
+	Role      string    `json:"role"`
+	Grants    []string  `json:"grants"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// Status is active, consumed, revoked or expired.
+	Status string `json:"status"`
+}
+
+// ListInvitations lists every retained invitation, newest first.
+func (s *Service) ListInvitations(ctx context.Context) ([]InvitationInfo, error) {
+	var rows []accessdb.ListInvitationsRow
+	err := s.op(ctx, func(ctx context.Context) error {
+		var err error
+		rows, err = s.q.ListInvitations(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]InvitationInfo, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, InvitationInfo{
+			ID: r.InvitationID.String(), Role: r.Role, Grants: r.Grants,
+			CreatedAt: r.CreatedAt.Time, ExpiresAt: r.ExpiresAt.Time, Status: r.Status,
+		})
+	}
+	return out, nil
 }
 
 // RevokeInvitation withdraws an unused invitation.
@@ -441,7 +474,7 @@ func lockKeyIssuer(ctx context.Context, q *accessdb.Queries, user pgtype.UUID) e
 }
 
 func insertKey(ctx context.Context, q *accessdb.Queries, user pgtype.UUID, name string, scopes []string) (Key, error) {
-	secret, h := newSecret(KeyPrefix)
+	secret, h := NewSecret(KeyPrefix)
 	row, err := q.InsertKey(ctx, accessdb.InsertKeyParams{UserID: user, Name: name, SecretHash: h, Scopes: scopes})
 	if err != nil {
 		return Key{}, err
@@ -648,18 +681,18 @@ func stillValid(ctx context.Context, q *accessdb.Queries, timeout time.Duration,
 }
 
 // Housekeep deletes sessions and invitations expired, and keys revoked,
-// over a week ago.
+// over a week ago. One failing purge does not stop the others.
 func (s *Service) Housekeep(ctx context.Context) error {
-	return s.op(ctx, func(ctx context.Context) error {
-		if _, err := s.q.DeleteExpiredSessions(ctx); err != nil {
+	var errs []error
+	for _, purge := range []func(context.Context) (int64, error){
+		s.q.DeleteExpiredSessions, s.q.DeleteRevokedKeys, s.q.DeleteExpiredInvitations,
+	} {
+		errs = append(errs, s.op(ctx, func(ctx context.Context) error {
+			_, err := purge(ctx)
 			return err
-		}
-		if _, err := s.q.DeleteRevokedKeys(ctx); err != nil {
-			return err
-		}
-		_, err := s.q.DeleteExpiredInvitations(ctx)
-		return err
-	})
+		}))
+	}
+	return errors.Join(errs...)
 }
 
 // hash and verify bound concurrent Argon2 work, so a login burst cannot
@@ -743,12 +776,14 @@ func validGrants(gs []string) bool {
 
 func validScopes(ss []string) bool {
 	for _, s := range ss {
-		if s != ScopeRead && s != ScopeSettings {
+		if !validScope(s) {
 			return false
 		}
 	}
 	return true
 }
+
+func validScope(s string) bool { return s == ScopeRead || s == ScopeSettings }
 
 func normalize(ss []string) []string {
 	out := append([]string{}, ss...) // never nil: the columns are NOT NULL

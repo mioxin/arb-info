@@ -4,15 +4,26 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
   await page.setViewportSize({ width: 1440, height: 900 });
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
+    // cutStream closes the page's socket for good: every later one goes to an
+    // endpoint that refuses the upgrade, so no server message can arrive.
+    type SliceWindow = { WebSocket: typeof WebSocket; __cutStream: () => void };
     const trackSocket = () => {
+      const slice = window as unknown as SliceWindow;
       const OriginalWebSocket = window.WebSocket;
-      (window as unknown as { WebSocket: typeof WebSocket }).WebSocket = function (...args: ConstructorParameters<typeof WebSocket>) {
-        const socket = new OriginalWebSocket(...args);
-        (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket = socket;
-        return socket;
+      let current: WebSocket | undefined;
+      let cut = false;
+      slice.WebSocket = function (url: string | URL) {
+        current = new OriginalWebSocket(cut ? new URL("/v1/state", url) : url);
+        return current;
       } as unknown as typeof WebSocket;
-      (window as unknown as { WebSocket: typeof WebSocket }).WebSocket.prototype = OriginalWebSocket.prototype;
+      slice.WebSocket.prototype = OriginalWebSocket.prototype;
+      slice.__cutStream = () => {
+        cut = true;
+        current?.close();
+      };
     };
+    const cutStream = (target: typeof page) =>
+      target.evaluate(() => (window as unknown as SliceWindow).__cutStream());
     await page.addInitScript(trackSocket);
     await mobile.addInitScript(trackSocket);
     let releaseClock!: () => void;
@@ -41,6 +52,8 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     ]);
     await expect(firstEpisodeCard).toBeVisible();
     await expect(firstMobileEpisodeCard).toBeVisible();
+    // Fees and the revision are in the expandable card.
+    await firstEpisodeCard.getByRole("button", { name: "Details" }).click();
 
     await expect(desktopCard).toContainText("binance");
     await expect(desktopCard).toContainText("bybit");
@@ -85,14 +98,21 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     });
 
     await mobile.route("**/v1/clock", (route) => route.abort());
-    await page.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
-    await mobile.evaluate(() => (window as unknown as { __sliceSocket?: WebSocket }).__sliceSocket?.close());
+    // The rows outlive the connection, marked out of date, and then expire by
+    // the page's own clock.
+    await Promise.all([cutStream(page), cutStream(mobile)]);
+    await Promise.all([
+      expect(newEpisodeCard).toHaveAttribute("data-state", "stale"),
+      expect(newMobileEpisodeCard).toHaveAttribute("data-state", "stale")
+    ]);
     await Promise.all([
       expect(newEpisodeCard).toBeHidden({ timeout: 60000 }),
       expect(newMobileEpisodeCard).toBeHidden({ timeout: 60000 })
     ]);
     await expect(page.getByTestId("empty-state")).toBeVisible();
     await expect(mobile.getByTestId("empty-state")).toBeVisible();
+    await expect(page.getByTestId("stream-status")).toHaveAttribute("data-status", "reconnecting");
+    await expect(mobile.getByTestId("stream-status")).toHaveAttribute("data-status", "reconnecting");
   } finally {
     await mobile.close();
   }

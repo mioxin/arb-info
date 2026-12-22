@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Stage 10 acceptance, browser part: the real services on synthetic feeds, a
+# Telegram double and the web workspace behind one HTTPS origin, driven by
+# Playwright (qa/channels/browser).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+root=${CHANNELS_EVIDENCE:-.omo/evidence/qa-channels}
+bin=build/qa-channels
+mkdir -p "$root" "$bin"
+report=$(mktemp -d "$(realpath "$root")/run.XXXXXXXX")
+# Secrets live outside the evidence, readable by this user only.
+runtime=$(mktemp -d)
+secrets=$runtime/secrets
+git rev-parse --verify HEAD > "$report/revision.txt"
+git status --porcelain > "$report/worktree-status.txt"
+cp qa/channels/topology.json qa/channels/feeds-*.json "$report/"
+
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+secret() { openssl rand -hex 16; }
+export QA_PG_PORT=$(free_port) QA_REDIS_PORT=$(free_port) QA_NATS_PORT=$(free_port)
+export QA_WEB_PORT=$(free_port) QA_API_PORT=$(free_port) QA_FRONTEND_PORT=$(free_port)
+export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
+(umask 077 && printf '7000000001:%s' "$(secret)" > "$runtime/bot-token")
+cat > "$secrets" <<END
+postgres-admin-password $QA_PG_ADMIN_PASSWORD
+postgres-migrate-password $QA_PG_MIGRATE_PASSWORD
+postgres-app-password $QA_PG_APP_PASSWORD
+postgres-notifier-password $QA_PG_NOTIFIER_PASSWORD
+bot-token $(cat "$runtime/bot-token")
+bot-token-secret $(cut -d: -f2 "$runtime/bot-token")
+END
+project="arb-qa-channels-$$"
+compose=(docker compose -p "$project" -f qa/channels/compose.yaml)
+pids=()
+
+# leak_scan always searches the evidence, whatever else is wrong. It fails on
+# a leak, on an incomplete scan (all evidence files are then deleted), when
+# the scan misses a planted secret or token, and when the browser part did not
+# record every kind of secret.
+leak_scan() {
+    local kind failed=0 scanned=0 canary=$runtime/canary
+    bash qa/channels/scan.sh "$secrets" "$report" 2>&1 || scanned=$?
+    ((scanned == 0)) || failed=1
+    if ((scanned != 0 && scanned != 3)); then
+        find "$report" -type f -delete
+        echo "the leak scan did not finish; all evidence files were deleted"
+    fi
+    mkdir -p "$canary"
+    head -n 1 "$secrets" | cut -d' ' -f2 > "$canary/secret"
+    printf 'arbk_%043d\n' 0 > "$canary/token"
+    bash qa/channels/scan.sh "$secrets" "$canary" > /dev/null 2>&1
+    for kind in secret token; do
+        [[ ! -e $canary/$kind ]] || { echo "the leak scan missed a planted $kind"; failed=1; }
+    done
+    if ((browser_ran)); then
+        for kind in password invitation session api-key binding-token; do
+            grep -q "^$kind " "$secrets" || { echo "no $kind was recorded for the leak scan"; failed=1; }
+        done
+    fi
+    return "$failed"
+}
+
+browser_ran=0
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    for pid in "${pids[@]}"; do kill -CONT "$pid"; kill "$pid"; done 2> /dev/null
+    wait
+    "${compose[@]}" logs --no-color > "$report/stack.log" 2>&1
+    "${compose[@]}" down --volumes --rmi local --remove-orphans > /dev/null 2>&1 || rc=$((rc == 0 ? 1 : rc))
+    echo "== leak scan =="
+    if leak_scan > "$runtime/scan.log"; then
+        echo "PASS leak scan"
+    else
+        echo "FAIL leak scan"
+        rc=$((rc == 0 ? 1 : rc))
+    fi
+    cat "$runtime/scan.log"
+    cp "$runtime/scan.log" "$report/leak-scan.txt"
+    # Printed only now: the scan deleted it if it holds a secret.
+    [[ ! -f $report/browser.log ]] || cat "$report/browser.log"
+    rm -rf -- "$runtime"
+    printf '%s\n' "$rc" > "$report/exit-code.txt"
+    echo "evidence: $report"
+    exit "$rc"
+}
+trap cleanup EXIT
+
+echo "== build =="
+CGO_ENABLED=0 go build -trimpath -o "$bin/" ./cmd/market-data ./cmd/arbitrage-engine ./cmd/api ./cmd/notifier \
+    ./cmd/telegram-fake ./cmd/accessctl ./docs/api/examples/wsclient
+(cd frontend && npm ci --ignore-scripts && npm test && npm run build) > "$report/frontend.log" 2>&1
+(cd qa/channels/browser && npm ci --ignore-scripts) > "$report/browser-install.log" 2>&1
+browser_path=$(command -v google-chrome || command -v chromium || true)
+if [[ -z $browser_path ]]; then
+    (cd qa/channels/browser && npx playwright install chromium) >> "$report/browser-install.log" 2>&1
+fi
+echo "PASS build"
+
+echo "== stack ($project) =="
+"${compose[@]}" up -d --wait --wait-timeout 180 postgres redis nats > "$report/compose-up.log" 2>&1
+"${compose[@]}" run --rm --no-deps provision-roles > "$report/provision-roles.log" 2>&1
+"${compose[@]}" run --rm --no-deps migrate > "$report/migrate.log" 2>&1
+"${compose[@]}" up -d --build frontend traefik >> "$report/compose-up.log" 2>&1
+echo "PASS stack"
+
+# wait_http NAME PID URL waits until a process answers, and fails when it ends.
+wait_http() {
+    local deadline=$((SECONDS + 60))
+    until curl -kfsS --max-time 2 -o /dev/null "$3" 2> /dev/null; do
+        [[ -z $2 ]] || kill -0 "$2" 2> /dev/null || { echo "$1 exited; see $1.log"; return 1; }
+        ((SECONDS < deadline)) || { echo "$1 is not ready"; return 1; }
+        sleep 0.2
+    done
+}
+
+# start NAME PORT PROGRAM [VAR=VALUE ...] runs a service with only the given
+# environment; its PID is left in $started.
+start() {
+    local name=$1 port=$2 program=$3
+    shift 3
+    env -i PATH="$PATH" HTTP_ADDR="127.0.0.1:$port" "$@" "$bin/$program" > "$report/$name.log" 2>&1 &
+    started=$!
+    pids+=("$started")
+    wait_http "$name" "$started" "http://127.0.0.1:$port/ready"
+}
+
+echo "== services =="
+web="https://127.0.0.1:$QA_WEB_PORT"
+dsn() { echo "postgres://$1:$2@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"; }
+nats="NATS_URL=nats://127.0.0.1:$QA_NATS_PORT"
+redis="REDIS_URL=redis://127.0.0.1:$QA_REDIS_PORT/0"
+topology=TOPOLOGY_FILE=qa/channels/topology.json
+app_dsn=$(dsn arb_app "$QA_PG_APP_PASSWORD")
+
+telegram_port=$(free_port)
+"$bin/telegram-fake" -listen "127.0.0.1:$telegram_port" > "$report/telegram-fake.log" 2>&1 &
+pids+=("$!")
+wait_http telegram-fake "$!" "http://127.0.0.1:$telegram_port/control/calls"
+
+start arbitrage-engine "$(free_port)" arbitrage-engine "$nats" "$redis" "$topology" "POSTGRES_DSN=$app_dsn"
+# One process per venue, so that a single venue can stop. The archive store
+# is not needed: its outage does not stop a feed (docs/decisions/archive.md).
+declare -A feed
+for venue in binance okx bybit; do
+    start "market-data-$venue" "$(free_port)" market-data "$nats" "MARKET_FEEDS=qa/channels/feeds-$venue.json" \
+        ARCHIVE_S3_ENDPOINT=http://127.0.0.1:1 ARCHIVE_S3_BUCKET=none AWS_REGION=none \
+        AWS_ACCESS_KEY_ID=none AWS_SECRET_ACCESS_KEY=none
+    feed[$venue]=$started
+done
+start api "$QA_API_PORT" api "$redis" "$topology" "POSTGRES_DSN=$app_dsn" TELEGRAM_BOT_USERNAME=qa_bot \
+    API_TRUSTED_PROXIES=127.0.0.1/32 API_RATE_AUTH_PER_MINUTE=60
+start notifier "$(free_port)" notifier "$nats" "POSTGRES_DSN=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD")" \
+    "TELEGRAM_BOT_TOKEN_FILE=$runtime/bot-token" "TELEGRAM_API_URL=http://127.0.0.1:$telegram_port" \
+    TELEGRAM_ALLOW_INSECURE_API_URL=1 "WEB_BASE_URL=$web"
+wait_http traefik "" "$web/v1/clock"
+wait_http frontend "" "$web/"
+echo "PASS services"
+
+echo "== browser scenarios =="
+browser_ran=1
+status=0
+(
+    cd qa/channels/browser
+    CHANNELS_WEB_URL=$web \
+    CHANNELS_API_URL=http://127.0.0.1:$QA_API_PORT \
+    CHANNELS_TELEGRAM_URL=http://127.0.0.1:$telegram_port \
+    CHANNELS_BIN=$OLDPWD/$bin \
+    CHANNELS_REPORT=$report \
+    CHANNELS_SECRETS=$secrets \
+    CHANNELS_OKX_PID=${feed[okx]} \
+    CHANNELS_COMPOSE="docker compose -p $project -f $OLDPWD/qa/channels/compose.yaml" \
+    CHANNELS_CHROMIUM_PATH=$browser_path \
+    POSTGRES_DSN=$app_dsn \
+        npm test
+) > "$report/browser.log" 2>&1 || status=$?
+((status == 0)) && echo "PASS browser scenarios" || echo "FAIL browser scenarios"
+exit "$status"

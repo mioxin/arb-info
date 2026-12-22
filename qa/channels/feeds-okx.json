@@ -1,0 +1,8 @@
+{
+  "mode": "synthetic",
+  "catalog_version": 1,
+  "max_age_ms": 5000,
+  "markets": [
+    {"exchange": "okx", "instrument": "BTC/USDT", "asset_id": "synthetic:BTC", "base_asset_id": "synthetic:BTC", "quote_asset_id": "synthetic:USDT", "format": "okx-books-v1", "symbol": "BTC-USDT", "synthetic": {"seed": 3, "rate_per_second": 2, "mid_cents": 10100, "levels": 20}}
+  ]
+}

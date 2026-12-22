@@ -68,7 +68,9 @@
         }
       },
       "execution_buffer_quote": "0",
-      "rebalancing_quote": "0"
+      "rebalancing_quote": "0",
+      "fee_source": "Synthetic demo schedule: flat 0.1% taker fee on both venues, not a venue tariff",
+      "reviewed_on": "2026-12-21"
     },
     {
       "preset_version": "demo-preset-2",
@@ -102,7 +104,9 @@
         }
       },
       "execution_buffer_quote": "0.5",
-      "rebalancing_quote": "0"
+      "rebalancing_quote": "0",
+      "fee_source": "Synthetic demo schedule: flat 0.1% taker fee on both venues, not a venue tariff",
+      "reviewed_on": "2026-12-21"
     }
   ],
   "default_view": {

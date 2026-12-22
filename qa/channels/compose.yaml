@@ -1,0 +1,85 @@
+# Disposable stack for make qa-channels. Host ports are chosen by run.sh; all
+# data lives on tmpfs. PostgreSQL logs every statement, so the leak scan
+# also covers what reached the database.
+name: arb-qa-channels
+
+services:
+  postgres:
+    image: postgres:17.12-alpine3.24@sha256:b1a82bbd00d3a590fa07ae000cf6043af30b41589fe4d1bfc758239d5ea610d7
+    environment:
+      POSTGRES_USER: arb
+      POSTGRES_DB: arb
+      POSTGRES_PASSWORD: ${QA_PG_ADMIN_PASSWORD:?}
+      POSTGRES_MIGRATE_PASSWORD: ${QA_PG_MIGRATE_PASSWORD:?}
+      POSTGRES_APP_PASSWORD: ${QA_PG_APP_PASSWORD:?}
+    tmpfs: [/var/lib/postgresql/data]
+    ports: ["127.0.0.1:${QA_PG_PORT:?}:5432"]
+    volumes:
+      - ../../migrations/bootstrap/roles.sql:/docker-entrypoint-initdb.d/01-arb-roles.sql:ro
+      - ./log-statements.sql:/docker-entrypoint-initdb.d/02-log-statements.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "arb", "-d", "arb"]
+      interval: 1s
+      retries: 60
+
+  # Idempotent superuser step before every migration
+  # (deploy/compose/provision-roles.sql).
+  provision-roles:
+    image: postgres:17.12-alpine3.24@sha256:b1a82bbd00d3a590fa07ae000cf6043af30b41589fe4d1bfc758239d5ea610d7
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      PGPASSWORD: ${QA_PG_ADMIN_PASSWORD:?}
+      POSTGRES_NOTIFIER_PASSWORD: ${QA_PG_NOTIFIER_PASSWORD:?}
+    volumes:
+      - ../../deploy/compose/provision-roles.sql:/provision-roles.sql:ro
+    command: ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", "postgres", "-U", "arb", "-d", "arb", "-f", "/provision-roles.sql"]
+
+  migrate:
+    image: ghcr.io/pressly/goose:v3.30.1
+    depends_on:
+      postgres: {condition: service_healthy}
+      provision-roles: {condition: service_completed_successfully}
+    environment:
+      GOOSE_DRIVER: postgres
+      GOOSE_DBSTRING: postgres://arb_migrate:${QA_PG_MIGRATE_PASSWORD:?}@postgres:5432/arb?sslmode=disable
+    volumes:
+      - ../../migrations:/migrations:ro
+    command: ["up"]
+
+  redis:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory-policy", "noeviction"]
+    tmpfs: [/data]
+    ports: ["127.0.0.1:${QA_REDIS_PORT:?}:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      retries: 60
+
+  nats:
+    image: nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    tmpfs: [/data]
+    ports: ["127.0.0.1:${QA_NATS_PORT:?}:4222"]
+
+  frontend:
+    build: {context: ../../frontend}
+    ports: ["127.0.0.1:${QA_FRONTEND_PORT:?}:8080"]
+
+  # The host network keeps the proxy and the API it forwards to on the
+  # loopback interface.
+  traefik:
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
+    network_mode: host
+    environment:
+      QA_API_PORT: ${QA_API_PORT:?}
+      QA_FRONTEND_PORT: ${QA_FRONTEND_PORT:?}
+    volumes:
+      - ./traefik.yml:/etc/traefik/dynamic.yml:ro
+    command:
+      - --entrypoints.web.address=127.0.0.1:${QA_WEB_PORT:?}
+      - --providers.file.filename=/etc/traefik/dynamic.yml
+      - --accesslog=true
+      - --global.checknewversion=false
+      - --global.sendanonymoususage=false

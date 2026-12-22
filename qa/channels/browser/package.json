@@ -1,0 +1,14 @@
+{
+  "name": "arbanalytics-channels-browser-qa",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "tsc -p . && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "22.20.8",
+    "typescript": "5.8.3"
+  }
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/api"
+	"github.com/mioxin/arb-info/internal/api/apidb"
+	"github.com/mioxin/arb-info/internal/notify/notifyapi"
 	"github.com/mioxin/arb-info/internal/projection"
 	"github.com/mioxin/arb-info/internal/topology"
 )
@@ -29,7 +32,10 @@ type APIConfig struct {
 	// (default 5 a minute, burst 5).
 	AuthPerMinute   int
 	InsecureCookies bool
-	Logger          *slog.Logger
+	// TelegramBotUsername is the bot that binding links open; empty
+	// disables issuing them.
+	TelegramBotUsername string
+	Logger              *slog.Logger
 }
 
 // API is the running read side of one API replica: the projection mirror
@@ -38,9 +44,11 @@ type API struct {
 	rdb     *redis.Client
 	pool    *pgxpool.Pool
 	sweep   *pgxpool.Pool
+	logs    *pgxpool.Pool // signal history and notify deliveries
 	mirror  *projection.Mirror
 	streams *access.Streams
 	svc     *access.Service
+	notify  *notifyapi.API
 	handler http.Handler
 	logger  *slog.Logger
 }
@@ -66,6 +74,10 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 	if cfg.PostgresDSN == "" || err != nil {
 		return nil, errors.New("lifecycle: invalid PostgreSQL DSN")
 	}
+	catalog, err := api.NewCatalog(cfg.Topology)
+	if err != nil {
+		return nil, err
+	}
 	pcfg.MaxConns = 8
 	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
 	if err != nil {
@@ -80,12 +92,28 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 		pool.Close()
 		return nil, err
 	}
+	logs, err := pgxpool.NewWithConfig(ctx, api.LogPoolConfig(pcfg))
+	if err != nil {
+		pool.Close()
+		sweep.Close()
+		return nil, err
+	}
+	notify, err := notifyapi.New(notifyapi.Config{
+		Pool: pool, DeliveryReads: logs, Topology: cfg.Topology, BotUsername: cfg.TelegramBotUsername, Logger: logger,
+	})
+	if err != nil {
+		pool.Close()
+		sweep.Close()
+		logs.Close()
+		return nil, err
+	}
 	rdb := redis.NewClient(ropts)
 	store, err := projection.NewRedis(rdb, projection.RedisConfig{FenceTTL: time.Hour, LogLength: 10_000})
 	if err != nil {
 		_ = rdb.Close()
 		pool.Close()
 		sweep.Close()
+		logs.Close()
 		return nil, err
 	}
 	now := func() int64 { return time.Now().UnixMilli() }
@@ -118,19 +146,24 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 			return v.PresetVersion, v.RequestedQuote, err
 		},
 		Logger: logger,
-	}, api.NewServer(mirror, resolve, now).Handler())
-	return &API{rdb: rdb, pool: pool, sweep: sweep, mirror: mirror, streams: streams, svc: svc, handler: handler, logger: logger}, nil
+	}, slices.Concat(api.NewServer(mirror, resolve, now).Routes(),
+		api.ReadRoutes(catalog, api.NewHistory(apidb.New(logs), logger), now), notify.Routes())...)
+	return &API{
+		rdb: rdb, pool: pool, sweep: sweep, logs: logs, mirror: mirror, streams: streams,
+		svc: svc, notify: notify, handler: handler, logger: logger,
+	}, nil
 }
 
-// Handler serves the access endpoints and the guarded /v1/signals and
-// /v1/stream.
+// Handler serves the access endpoints and the guarded read and notify
+// endpoints.
 func (a *API) Handler() http.Handler { return a.handler }
 
 // Ready reports whether the mirror holds a projection epoch.
 func (a *API) Ready() bool { return a.mirror.Ready() }
 
 // Run keeps the mirror synchronized, re-validates open streams and purges
-// long-expired sessions and invitations until ctx ends.
+// long-expired credentials, binding tokens and deleted rules until ctx
+// ends.
 func (a *API) Run(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return a.mirror.Run(ctx) })
@@ -141,6 +174,9 @@ func (a *API) Run(ctx context.Context) error {
 		for {
 			if err := a.svc.Housekeep(ctx); err != nil && ctx.Err() == nil {
 				a.logger.Warn("access housekeeping failed", "error", err)
+			}
+			if err := a.notify.Housekeep(ctx); err != nil && ctx.Err() == nil {
+				a.logger.Warn("notify housekeeping failed", "error", err)
 			}
 			select {
 			case <-ctx.Done():
@@ -157,4 +193,5 @@ func (a *API) Close() {
 	_ = a.rdb.Close()
 	a.pool.Close()
 	a.sweep.Close()
+	a.logs.Close()
 }

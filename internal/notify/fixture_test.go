@@ -58,8 +58,9 @@ func (f *fixture) clear(t *testing.T) {
 	ctx := context.Background()
 	if _, err := f.db.Exec(ctx, `DELETE FROM arb.notify_deliveries; DELETE FROM arb.notify_rule_state;
 		DELETE FROM arb.notify_consumer_offset; DELETE FROM arb.notify_partition_epochs;
-		DELETE FROM arb.notify_stream_gaps;
-		UPDATE arb.telegram_settings SET rights_ok = false`); err != nil {
+		DELETE FROM arb.notify_stream_gaps; DELETE FROM arb.channel_memberships;
+		UPDATE arb.telegram_bindings SET state = 'revoked' WHERE state <> 'revoked';
+		UPDATE arb.telegram_settings SET rights_ok = false, rights_error = NULL, sender_state = 'disabled', sender_error = NULL`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.app.Exec(ctx, `DELETE FROM arb.notify_rules; UPDATE arb.telegram_settings SET channel_chat_id = NULL`); err != nil {

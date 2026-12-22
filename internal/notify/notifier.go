@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/mioxin/arb-info/internal/notify/notifydb"
+	"github.com/mioxin/arb-info/internal/notify/telegram"
 	"github.com/mioxin/arb-info/internal/service"
 	"github.com/mioxin/arb-info/internal/signals"
 )
@@ -55,6 +56,12 @@ type Notifier struct {
 	refresh *signals.Refresher
 	stats   Stats
 	logger  *slog.Logger
+
+	// tgConfig and bot are set only with a bot token; poller is the
+	// running term's update receiver, for /status.
+	tgConfig telegram.Config
+	bot      telegram.Bot
+	poller   atomic.Pointer[telegram.Poller]
 
 	// wake signals the outbox after a commit that changed a delivery.
 	wake chan struct{}
@@ -92,6 +99,11 @@ func New(ctx context.Context, cfg Config) (_ *Notifier, err error) {
 			n.Close()
 		}
 	}()
+	if cfg.BotTokenFile != "" {
+		if err := n.openBot(cfg); err != nil {
+			return nil, err
+		}
+	}
 	if n.pool, err = openPool(ctx, cfg); err != nil {
 		return nil, err
 	}
@@ -107,6 +119,22 @@ func New(ctx context.Context, cfg Config) (_ *Notifier, err error) {
 	}
 	n.cache = newRuleCache(notifydb.New(n.pool), logger)
 	return n, nil
+}
+
+// openBot reads the token once and builds the sender's Bot API client;
+// the poller's client is built per term from the same configuration.
+func (n *Notifier) openBot(cfg Config) error {
+	token, err := telegram.ReadToken(cfg.BotTokenFile)
+	if err != nil {
+		return err
+	}
+	apiURL, err := telegram.CheckAPIURL(cfg.TelegramAPIURL, cfg.AllowInsecureAPIURL)
+	if err != nil {
+		return err
+	}
+	n.tgConfig = telegram.Config{Token: token, APIURL: apiURL, ErrorsHandler: telegram.NewErrorsHandler(n.logger)}
+	n.bot, err = telegram.NewClient(n.tgConfig)
+	return err
 }
 
 // openPool connects the notifier's pool. Every session carries the role's
@@ -134,7 +162,9 @@ func openPool(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 func (n *Notifier) Run(ctx context.Context) error { return n.elector.Run(ctx, n.lead) }
 
 // lead runs one leadership term: the consumer, the outbox loop and the
-// rule cache, all stopped and waited for when the term ends.
+// rule cache and, with a bot token, the sender, the update poller, the
+// token and rights checks and the membership reconciler, all under one
+// errgroup, stopped and waited for when the term ends.
 func (n *Notifier) lead(ctx context.Context, lease *Lease) error {
 	durable, err := BindConsumer(ctx, n.js, n.cfg.AckWait)
 	if err != nil {
@@ -149,8 +179,18 @@ func (n *Notifier) lead(ctx context.Context, lease *Lease) error {
 	}
 	n.durable.Store(&durable)
 	defer n.durable.Store(nil)
-	box := &outbox{q: notifydb.New(n.pool), lease: lease, wake: n.wake, now: time.Now, logger: n.logger}
+	box := &outbox{q: notifydb.New(n.pool), lease: lease, clock: systemClock{}, logger: n.logger}
 	g, gctx := errgroup.WithContext(ctx)
+	if n.bot == nil {
+		// Without a token nothing is sent: the outbox takes the consumer's
+		// wakes, so deliveries still end honestly (expired, revoked, ...).
+		if err := notifydb.New(n.pool).DisableSender(ctx, timestamptz(time.Now())); err != nil {
+			return fmt.Errorf("notify: record the disabled sender: %w", err)
+		}
+		box.wake = n.wake
+	} else if err := n.startTelegram(gctx, g, lease); err != nil {
+		return err
+	}
 	g.Go(func() error { n.cache.run(gctx, cacheReload); return nil })
 	g.Go(func() error { return box.run(gctx) })
 	g.Go(func() error {
@@ -261,6 +301,10 @@ type status struct {
 	FencedCount         *int64           `json:"fenced_count"`
 	Deliveries          map[string]int64 `json:"deliveries"`
 	OldestDueAgeMS      *int64           `json:"oldest_due_age_ms"`
+	LastPoll            *time.Time       `json:"last_poll"`
+	SenderState         string           `json:"sender_state"`
+	RightsOK            bool             `json:"rights_ok"`
+	RightsError         *string          `json:"rights_error"`
 	Database            string           `json:"database"`
 }
 
@@ -279,6 +323,11 @@ func (n *Notifier) Status() http.Handler {
 			ExpiredSkipped: n.stats.ExpiredSkipped.Load(), SuppressedCrossings: n.stats.SuppressedCrossings.Load(),
 			Inserted: n.stats.Inserted.Load(), RefreshRequests: n.stats.RefreshRequests.Load(),
 			Database: "ok",
+		}
+		if p := n.poller.Load(); p != nil {
+			if last := p.LastPoll(); !last.IsZero() {
+				s.LastPoll = &last
+			}
 		}
 		if n.elector.Leading() {
 			s.Role = "leader"
@@ -318,6 +367,14 @@ func (n *Notifier) dbStatus(ctx context.Context, s *status) error {
 		return err
 	}
 	s.OldestDueAgeMS = &age
+	tg, err := q.TelegramStatus(ctx)
+	if err != nil {
+		return err
+	}
+	s.SenderState, s.RightsOK = tg.SenderState, tg.RightsOk
+	if tg.RightsError.Valid {
+		s.RightsError = &tg.RightsError.String
+	}
 	return nil
 }
 
@@ -358,4 +415,29 @@ func (n *Notifier) Close() {
 	if n.pool != nil {
 		n.pool.Close()
 	}
+}
+
+// startTelegram starts the Telegram side of a term in g: the sender takes
+// the consumer's wakes; the poller hands updates to the membership
+// handler; Telegram calls wait while the term is stale or the sender is
+// halted.
+func (n *Notifier) startTelegram(ctx context.Context, g *errgroup.Group, lease *Lease) error {
+	c := systemClock{}
+	send := newSender(n.pool, n.bot, lease, c, n.cfg.SenderWorkers, n.cfg.WebBaseURL, n.logger)
+	members := newMembership(n.pool, n.bot, send, n.logger)
+	poll, err := telegram.NewPoller(n.tgConfig, members)
+	if err != nil {
+		return err
+	}
+	n.poller.Store(poll)
+	probes := &checks{send: send, members: members, clock: c, logger: n.logger}
+	g.Go(func() error { probes.run(ctx, lease); return nil })
+	g.Go(func() error { return send.run(ctx, n.wake) })
+	g.Go(func() error { members.runReconciler(ctx); return nil })
+	g.Go(func() error {
+		defer n.poller.Store(nil)
+		poll.Run(ctx)
+		return nil
+	})
+	return nil
 }

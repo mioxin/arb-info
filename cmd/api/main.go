@@ -24,12 +24,13 @@ func main() {
 			}
 		}
 		a, err := lifecycle.NewAPI(ctx, lifecycle.APIConfig{
-			RedisURL:        os.Getenv("REDIS_URL"),
-			PostgresDSN:     os.Getenv("POSTGRES_DSN"),
-			Topology:        topo,
-			TrustedProxies:  os.Getenv("API_TRUSTED_PROXIES"),
-			AuthPerMinute:   authPerMinute,
-			InsecureCookies: os.Getenv("API_INSECURE_COOKIES") == "1",
+			RedisURL:            os.Getenv("REDIS_URL"),
+			PostgresDSN:         os.Getenv("POSTGRES_DSN"),
+			Topology:            topo,
+			TrustedProxies:      os.Getenv("API_TRUSTED_PROXIES"),
+			AuthPerMinute:       authPerMinute,
+			InsecureCookies:     os.Getenv("API_INSECURE_COOKIES") == "1",
+			TelegramBotUsername: os.Getenv("TELEGRAM_BOT_USERNAME"),
 		})
 		if err != nil {
 			return service.App{}, err

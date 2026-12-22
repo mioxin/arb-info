@@ -48,16 +48,22 @@ type handler struct {
 
 type ctxKey struct{}
 
-// PrincipalFrom returns the authenticated caller of a data request.
+// PrincipalFrom returns the authenticated caller of a guarded request.
 func PrincipalFrom(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(ctxKey{}).(Principal)
 	return p, ok
 }
 
-// Handler serves the auth, key, settings and admin endpoints and guards the
-// data endpoints of data (/v1/signals and /v1/stream). Unsafe cross-origin
-// browser requests are refused for every route.
-func Handler(cfg HTTPConfig, data http.Handler) http.Handler {
+func withPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, ctxKey{}, p)
+}
+
+// Handler serves the auth, key, settings and admin endpoints and the
+// routes of other packages, each behind its admission rule. Unsafe
+// cross-origin browser requests are refused for every route. A route with
+// no admission rule, an unknown scope or a pattern that conflicts with
+// another panics.
+func Handler(cfg HTTPConfig, routes ...Route) http.Handler {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -79,6 +85,7 @@ func Handler(cfg HTTPConfig, data http.Handler) http.Handler {
 	mux.HandleFunc("GET /v1/settings", h.any(ScopeRead, h.getSettings))
 	mux.HandleFunc("PUT /v1/settings", h.any(ScopeSettings, h.putSettings))
 
+	mux.HandleFunc("GET /v1/admin/invitations", h.admin(h.listInvitations))
 	mux.HandleFunc("POST /v1/admin/invitations", h.admin(h.createInvitation))
 	mux.HandleFunc("DELETE /v1/admin/invitations/{id}", h.admin(h.revokeInvitation))
 	mux.HandleFunc("GET /v1/admin/users", h.admin(h.listUsers))
@@ -87,8 +94,9 @@ func Handler(cfg HTTPConfig, data http.Handler) http.Handler {
 	mux.HandleFunc("POST /v1/admin/users/{id}/disable", h.admin(h.disableUser))
 	mux.HandleFunc("DELETE /v1/admin/keys/{id}", h.admin(h.adminRevokeKey))
 
-	mux.Handle("GET /v1/signals", h.data(data, false))
-	mux.Handle("GET /v1/stream", h.data(data, true))
+	for _, rt := range routes {
+		mux.Handle(rt.Pattern, h.guard(rt))
+	}
 	return http.NewCrossOriginProtection().Handler(mux)
 }
 
@@ -174,7 +182,7 @@ func (h *handler) data(next http.Handler, stream bool) http.HandlerFunc {
 				r.URL.RawQuery = q.Encode()
 			}
 		}
-		ctx := context.WithValue(r.Context(), ctxKey{}, p)
+		ctx := withPrincipal(r.Context(), p)
 		if !stream {
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
@@ -410,6 +418,15 @@ func (h *handler) createInvitation(w http.ResponseWriter, r *http.Request, p Pri
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"invitation_id": inv.ID.String(), "invitation": inv.Token, "expires_at": inv.ExpiresAt,
 	})
+}
+
+func (h *handler) listInvitations(w http.ResponseWriter, r *http.Request, _ Principal) {
+	invs, err := h.Service.ListInvitations(r.Context())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, invs)
 }
 
 func (h *handler) revokeInvitation(w http.ResponseWriter, r *http.Request, p Principal) {
