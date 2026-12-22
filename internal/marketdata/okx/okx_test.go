@@ -1,6 +1,7 @@
 package okx
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/mioxin/arb-info/internal/book"
@@ -112,6 +113,30 @@ func TestEpochMismatchInvalidatesUpdates(t *testing.T) {
 	u.Epoch = "e9"
 	if err := b.Apply(u); err == nil || b.State().Reason != book.ReasonInvalidBook {
 		t.Fatalf("foreign epoch: %v reason %q", err, b.State().Reason)
+	}
+}
+
+// TestRetiredEpochUpdateIsSkipped sends an update that links to the live
+// book but carries the retired epoch: only the epoch label keeps it out.
+func TestRetiredEpochUpdateIsSkipped(t *testing.T) {
+	b := New(testConfig())
+	next := ev(KindEpoch, 0, 0, "")
+	next.Epoch = "e2"
+	snapshot := ev(KindSnapshot, -1, 10, "1")
+	snapshot.Epoch = "e2"
+	for _, e := range []Event{next, snapshot} {
+		if err := b.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := b.Save()
+	stale := ev(KindUpdate, 10, 11, "9")
+	stale.Epoch = "e1"
+	if err := b.Apply(stale); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Save(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("retired epoch update changed the book:\n got %+v\nwant %+v", got, want)
 	}
 }
 

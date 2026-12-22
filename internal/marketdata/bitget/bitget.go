@@ -47,69 +47,38 @@ func New(cfg l2.Config) *Book {
 
 // Apply feeds one recorded event into the Book.
 func (b *Book) Apply(ev Event) error {
-	if ev.Kind != KindEpoch {
-		skip, err := b.core.Owned(ev.Epoch)
-		if skip {
-			return nil
-		}
-		if err != nil {
-			if ev.Kind == KindUpdate {
-				b.core.Invalidate(book.ReasonInvalidBook, ev.ReceivedAtMS)
-			}
-			return fmt.Errorf("bitget: %w", err)
-		}
+	apply, err := b.core.Admit(ev.control(), func() error { return b.check(ev) })
+	if err != nil {
+		return fmt.Errorf("bitget: %w", err)
 	}
-	switch ev.Kind {
-	case KindSnapshot:
-		return b.snapshot(ev)
-	case KindUpdate:
-		return b.update(ev)
-	case KindInterrupt:
-		return b.core.Interrupt(ev.Reason, ev.ReceivedAtMS)
-	case KindEpoch:
-		if err := b.core.NewEpoch(ev.Epoch, ev.ReceivedAtMS); err != nil {
-			return fmt.Errorf("bitget: %w", err)
-		}
+	if ev.Kind == KindEpoch {
 		b.hasSeq, b.bridged, b.lastPseq, b.lastSeq = false, false, 0, 0
+	}
+	if !apply {
 		return nil
 	}
-	return fmt.Errorf("bitget: unknown event kind %q", ev.Kind)
+	if ev.Kind == KindSnapshot {
+		return b.snapshot(ev)
+	}
+	return b.update(ev)
 }
 
 func (b *Book) check(ev Event) error {
 	if ev.Symbol != b.core.Config().Symbol {
-		return fmt.Errorf("bitget: symbol %q does not match %q", ev.Symbol, b.core.Config().Symbol)
+		return fmt.Errorf("symbol %q does not match %q", ev.Symbol, b.core.Config().Symbol)
 	}
-	if err := l2.CheckClock(ev.EventMS, ev.ReceivedAtMS); err != nil {
-		return fmt.Errorf("bitget: %w", err)
-	}
-	return nil
+	return l2.CheckClock(ev.EventMS, ev.ReceivedAtMS)
 }
 
 func (b *Book) snapshot(ev Event) error {
-	if err := b.check(ev); err != nil {
-		return err
-	}
-	// An older snapshot (by venue time), or one of
-	// the same time not newer by sequence, is a repeat or a straggler: it
-	// must not roll the book back or renew freshness. A snapshot after a
-	// sequence reset has a lower sequence but a newer time, and is applied.
-	if b.core.Superseded(ev.EventMS, ev.Seq <= b.lastSeq) {
+	if !b.core.ReplaceSnapshot(ev.Bids, ev.Asks, ev.EventMS, ev.ReceivedAtMS, ev.Seq <= b.lastSeq) {
 		return nil
 	}
-	b.core.Replace(ev.Bids, ev.Asks, ev.EventMS, ev.ReceivedAtMS)
 	b.hasSeq, b.bridged, b.lastPseq, b.lastSeq = true, false, ev.Pseq, ev.Seq
 	return nil
 }
 
 func (b *Book) update(ev Event) error {
-	if err := b.check(ev); err != nil {
-		b.core.Invalidate(book.ReasonInvalidBook, ev.ReceivedAtMS)
-		return err
-	}
-	if !b.core.Live() {
-		return nil // no valid base: recovery needs a new snapshot
-	}
 	if !b.bridged {
 		switch {
 		case ev.Pseq == 0:

@@ -1,0 +1,12 @@
+{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1001,"cts":1000,"data":{"s":"BTCUSDT","u":1,"seq":10,"b":[["100.0","1"],["99.5","2"]],"a":[["100.5","1"],["101","3"]]},"receivedAtMs":1001}
+{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1011,"cts":1010,"data":{"s":"BTCUSDT","u":2,"seq":11,"b":[["99.5","0"],["99","4"]],"a":[]},"receivedAtMs":1011}
+{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1001,"cts":1000,"data":{"s":"BTCUSDT","u":1,"seq":10,"b":[["100.0","1"],["99.5","2"]],"a":[["100.5","1"],["101","3"]]},"receivedAtMs":1012}
+{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1021,"cts":1020,"data":{"s":"BTCUSDT","u":3,"seq":12,"b":[["100.00","5"]],"a":[]},"receivedAtMs":1021}
+{"kind":"interrupt","reason":"disconnect","receivedAtMs":1030}
+{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1026,"cts":1025,"data":{"s":"BTCUSDT","u":4,"seq":13,"b":[["100.0","1"],["99.5","2"]],"a":[["100.5","1"],["101","3"]]},"receivedAtMs":1031}
+{"kind":"interrupt","reason":"queue_overflow","receivedAtMs":1035}
+{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1041,"cts":1040,"data":{"s":"BTCUSDT","u":5,"seq":14,"b":[["100.0","1"],["99.5","2"]],"a":[["100.5","1"],["101","3"]]},"receivedAtMs":1041}
+{"kind":"epoch","epoch":"bybit-book-2","receivedAtMs":1050}
+{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1046,"cts":1045,"data":{"s":"BTCUSDT","u":6,"seq":15,"b":[["98","1"]],"a":[]},"receivedAtMs":1051,"epoch":"bybit-book-1"}
+{"topic":"orderbook.50.BTCUSDT","type":"snapshot","ts":1047,"cts":1046,"data":{"s":"BTCUSDT","u":1,"seq":1,"b":[["100.0","1"],["99.5","2"]],"a":[["100.5","1"],["101","3"]]},"receivedAtMs":1048,"epoch":"bybit-book-2"}
+{"topic":"orderbook.50.BTCUSDT","type":"delta","ts":1071,"cts":1070,"data":{"s":"BTCUSDT","u":2,"seq":2,"b":[["99.9","1"]],"a":[]},"receivedAtMs":1071,"epoch":"bybit-book-2"}

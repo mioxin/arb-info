@@ -35,7 +35,7 @@ run_case() {
 for case in testdata/book-replay/*/case.json; do
   run_case binance "$case" "$(basename "$(dirname "$case")")"
 done
-for venue in okx bitget; do
+for venue in bybit okx bitget; do
   for case in testdata/book-replay/"$venue"/*/case.json; do
     run_case "$venue" "$case" "$venue-$(basename "$(dirname "$case")")"
   done
