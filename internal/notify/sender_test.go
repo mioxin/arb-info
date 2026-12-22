@@ -233,9 +233,14 @@ func (e endTerm) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // A rejected token halts the sender with the row back to pending and no
-// unknown outcome; once Telegram accepts the token again, the next
-// minute's probe resumes sending without a restart.
+// unknown outcome; once Telegram accepts the token again, the next probe
+// resumes sending without a restart.
 func TestSenderHaltAndResume(t *testing.T) {
+	// The longest way to the resumed send: the wait for the probe, its poll
+	// and call, then the dispatch and the send.
+	if longest := haltedProbeEvery + checkPoll + outboxTick + 2*telegram.SendTimeout; longest > time.Minute {
+		t.Errorf("sending may resume only after %s, want at most a minute", longest)
+	}
 	start := time.Now()
 	h, _ := oneDelivery(t, time.Now().Add(10*time.Minute).UnixMilli())
 	if err := h.checks.tick(t.Context()); err != nil {
@@ -258,9 +263,9 @@ func TestSenderHaltAndResume(t *testing.T) {
 	}
 	h.fake.Clear()
 	if err := h.checks.tick(t.Context()); err != nil || h.send.running.Load() {
-		t.Fatalf("resumed before the minute: %v", err)
+		t.Fatalf("resumed before the next probe: %v", err)
 	}
-	h.clock.Advance(checkRightsEvery)
+	h.clock.Advance(haltedProbeEvery)
 	if err := h.checks.tick(t.Context()); err != nil || !h.send.running.Load() {
 		t.Fatalf("not resumed: %v", err)
 	}
@@ -546,7 +551,8 @@ func TestClassifySend(t *testing.T) {
 }
 
 // A probe that fails for a transient reason is retried at the next poll,
-// not a minute later; a rejected token waits for the minute.
+// not a minute later; a rejected token is probed again after
+// haltedProbeEvery, so that sending resumes within a minute.
 func TestChecksRetryTransientProbe(t *testing.T) {
 	h, _ := oneDelivery(t, 0)
 	h.fake.Queue(telegramtest.Fault{Method: "getMe", Status: 502})
@@ -563,7 +569,12 @@ func TestChecksRetryTransientProbe(t *testing.T) {
 		t.Fatal("a rejected token reported success")
 	}
 	before = h.fake.Count("getMe")
+	h.clock.Advance(haltedProbeEvery - time.Second)
 	if err := h.checks.tick(t.Context()); err != nil || h.fake.Count("getMe") != before {
-		t.Fatalf("a rejected token was probed again before the minute: %v", err)
+		t.Fatalf("a rejected token was probed again too early: %v", err)
+	}
+	h.clock.Advance(time.Second)
+	if err := h.checks.tick(t.Context()); err != nil || !h.send.running.Load() {
+		t.Fatalf("not resumed after %s: %v", haltedProbeEvery, err)
 	}
 }

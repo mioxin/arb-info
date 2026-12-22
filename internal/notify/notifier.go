@@ -196,7 +196,7 @@ func (n *Notifier) lead(ctx context.Context, lease *Lease) error {
 	g.Go(func() error {
 		err := signals.Consume(gctx, durable, signals.ConsumeConfig{
 			Prefetch: 1, RetryMin: 100 * time.Millisecond, RetryMax: 5 * time.Second,
-			AckWait: n.cfg.AckWait, Logger: n.logger.With("consumer", ConsumerName),
+			AckWait: n.cfg.AckWait, Connected: n.nc.IsConnected, Logger: n.logger.With("consumer", ConsumerName),
 		}, cons.Handle)
 		if err == nil && gctx.Err() == nil {
 			err = errors.New("notify: consumer stopped")

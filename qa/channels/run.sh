@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Stage 10 acceptance, browser part: the real services on synthetic feeds, a
-# Telegram double and the web workspace behind one HTTPS origin, driven by
-# Playwright (qa/channels/browser).
+# Stage 10 acceptance: the real services on synthetic feeds, a Telegram double
+# and the web workspace behind one HTTPS origin, driven by Playwright
+# (qa/channels/browser), then the delivery faults (cmd/channels-verify).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -65,6 +65,7 @@ browser_ran=0
 cleanup() {
     local rc=$?
     trap - EXIT
+    trap '' INT TERM HUP # or the stack and unscanned evidence would stay behind
     set +e
     for pid in "${pids[@]}"; do kill -CONT "$pid"; kill "$pid"; done 2> /dev/null
     wait
@@ -79,8 +80,10 @@ cleanup() {
     fi
     cat "$runtime/scan.log"
     cp "$runtime/scan.log" "$report/leak-scan.txt"
-    # Printed only now: the scan deleted it if it holds a secret.
-    [[ ! -f $report/browser.log ]] || cat "$report/browser.log"
+    # Printed only now: the scan deleted a log that holds a secret.
+    for log in browser channels-verify; do
+        [[ ! -f $report/$log.log ]] || cat "$report/$log.log"
+    done
     rm -rf -- "$runtime"
     printf '%s\n' "$rc" > "$report/exit-code.txt"
     echo "evidence: $report"
@@ -90,7 +93,7 @@ trap cleanup EXIT
 
 echo "== build =="
 CGO_ENABLED=0 go build -trimpath -o "$bin/" ./cmd/market-data ./cmd/arbitrage-engine ./cmd/api ./cmd/notifier \
-    ./cmd/telegram-fake ./cmd/accessctl ./docs/api/examples/wsclient
+    ./cmd/telegram-fake ./cmd/accessctl ./cmd/channels-verify ./docs/api/examples/wsclient
 (cd frontend && npm ci --ignore-scripts && npm test && npm run build) > "$report/frontend.log" 2>&1
 (cd qa/channels/browser && npm ci --ignore-scripts) > "$report/browser-install.log" 2>&1
 browser_path=$(command -v google-chrome || command -v chromium || true)
@@ -141,6 +144,7 @@ pids+=("$!")
 wait_http telegram-fake "$!" "http://127.0.0.1:$telegram_port/control/calls"
 
 start arbitrage-engine "$(free_port)" arbitrage-engine "$nats" "$redis" "$topology" "POSTGRES_DSN=$app_dsn"
+engine=$started
 # One process per venue, so that a single venue can stop. The archive store
 # is not needed: its outage does not stop a feed (docs/decisions/archive.md).
 declare -A feed
@@ -152,9 +156,11 @@ for venue in binance okx bybit; do
 done
 start api "$QA_API_PORT" api "$redis" "$topology" "POSTGRES_DSN=$app_dsn" TELEGRAM_BOT_USERNAME=qa_bot \
     API_TRUSTED_PROXIES=127.0.0.1/32 API_RATE_AUTH_PER_MINUTE=60
-start notifier "$(free_port)" notifier "$nats" "POSTGRES_DSN=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD")" \
+notifier_dsn=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD")
+start notifier "$(free_port)" notifier "$nats" "POSTGRES_DSN=$notifier_dsn" \
     "TELEGRAM_BOT_TOKEN_FILE=$runtime/bot-token" "TELEGRAM_API_URL=http://127.0.0.1:$telegram_port" \
     TELEGRAM_ALLOW_INSECURE_API_URL=1 "WEB_BASE_URL=$web"
+notifier=$started
 wait_http traefik "" "$web/v1/clock"
 wait_http frontend "" "$web/"
 echo "PASS services"
@@ -176,5 +182,40 @@ status=0
     POSTGRES_DSN=$app_dsn \
         npm test
 ) > "$report/browser.log" 2>&1 || status=$?
-((status == 0)) && echo "PASS browser scenarios" || echo "FAIL browser scenarios"
+((status == 0)) || { echo "FAIL browser scenarios"; exit "$status"; }
+echo "PASS browser scenarios"
+
+echo "== delivery fault scenarios =="
+# The verifier stops and restarts its own engine and notifier. The feeds and
+# the API stay. A replayed event must still be valid, so that scenario gives
+# the engine a longer age limit; the feeds keep theirs, which only says when a
+# venue's book is stale.
+kill "$engine" && kill "$notifier" || { echo "the engine or the notifier died during the browser scenarios; see its log"; exit 1; }
+wait "$engine" "$notifier" || true
+for i in "${!pids[@]}"; do
+    [[ ${pids[i]} != "$engine" && ${pids[i]} != "$notifier" ]] || unset "pids[i]"
+done
+jq '.max_age_ms = 60000' qa/channels/topology.json > "$report/topology-replay.json"
+# In the background, so that cleanup ends the verifier, which ends its own
+# services, before the leak scan, also when only this script is terminated.
+# Without the traps such a run would record the exit code 0.
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+CHANNELS_API_URL=http://127.0.0.1:$QA_API_PORT \
+CHANNELS_TELEGRAM_URL=http://127.0.0.1:$telegram_port \
+CHANNELS_WEB_URL=$web \
+CHANNELS_BIN=$bin \
+CHANNELS_REPORT=$report \
+CHANNELS_SECRETS=$secrets \
+TELEGRAM_BOT_TOKEN_FILE=$runtime/bot-token \
+TOPOLOGY_FILE=qa/channels/topology.json \
+REPLAY_TOPOLOGY_FILE=$report/topology-replay.json \
+POSTGRES_DSN=$app_dsn \
+NOTIFIER_DSN=$notifier_dsn \
+NATS_URL=nats://127.0.0.1:$QA_NATS_PORT \
+REDIS_URL=redis://127.0.0.1:$QA_REDIS_PORT/0 \
+    "$bin/channels-verify" > "$report/channels-verify.log" 2>&1 &
+pids+=("$!")
+wait "$!" || status=$?
+((status == 0)) && echo "PASS delivery fault scenarios" || echo "FAIL delivery fault scenarios"
 exit "$status"

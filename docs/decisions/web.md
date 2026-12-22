@@ -34,6 +34,8 @@ Playwright (`qa/channels/browser`) checks:
 
 and further sorting by a decimal column, the limit on binding links, a skipped cursor, a lost and a silent connection, a create whose answer is lost, a change of user in one browser, rules and the delivery log (`unknown`, `sent`, an invalid rule), history paging, and the admin's invitations, grants, channel, members and account disabling. Reconnects, close codes and backoff also have unit tests with a fake WebSocket (`frontend/test`).
 
+When the browser part passes, `cmd/channels-verify` runs the delivery fault scenarios on the same stack, with its own engine and notifier processes; see "Measured delivery faults" in `notifier.md`.
+
 **Leak scan.** Every password, invitation, session, key and binding token of the run, the database passwords and the bot token are searched for in all service, proxy, database (every statement) and browser logs and evidence files, as text and in hex, together with anything shaped like a platform token. A file with a match is deleted and the run fails. The scan runs however the scenarios ended; if it cannot finish, all evidence files are deleted. The run also fails when the scan misses a planted secret or token, or when a kind of secret was never recorded. CI uploads nothing from a cancelled run, which may have stopped before its scan. Playwright records no trace, video or automatic screenshot; its failure descriptions stay in a private directory that is deleted. The Telegram double receives binding tokens as input and is not scanned beyond its log.
 
 The evidence is in `.omo/evidence/qa-channels/`; CI keeps it as the `stage-10-channels` artifact.

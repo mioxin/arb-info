@@ -1,6 +1,6 @@
 # Notifier (stage 10, epic #39)
 
-Status: task #40 implemented. Part 1 (PR A): schema, the `arb_notifier` role, the fenced lifecycle consumer, rule evaluation and the delivery outbox. Part 2 (PR B): the Telegram sender, bindings, the update poller and the private channel. Part 3 (PR C2, task #41): the notify endpoints of the API. Measured results follow with the stage 10 acceptance run (PR E). The contract is in `docs/contracts/v1/README.md`, "Notifier".
+Status: task #40 implemented. Part 1 (PR A): schema, the `arb_notifier` role, the fenced lifecycle consumer, rule evaluation and the delivery outbox. Part 2 (PR B): the Telegram sender, bindings, the update poller and the private channel. Part 3 (PR C2, task #41): the notify endpoints of the API. The delivery faults are measured below (PR E1, task #43); the other measured results follow with the stage 10 acceptance run. The contract is in `docs/contracts/v1/README.md`, "Notifier".
 
 ## Part 1 decisions
 
@@ -72,7 +72,7 @@ The alert text is plain text: asset, venues, view, net profit, return, data and 
 - The token is read once from `TELEGRAM_BOT_TOKEN_FILE`; `TELEGRAM_BOT_TOKEN` is refused at start. Without a file the sender is `disabled` and nothing is sent; the consumer and the sweep still run, so deliveries end honestly.
 - `TELEGRAM_API_URL` defaults to `https://api.telegram.org`. An override needs `TELEGRAM_ALLOW_INSECURE_API_URL=1` and a loopback IP literal (`127.0.0.1`, `[::1]`; not `localhost`, which would trust name resolution), because every request path carries the token.
 - Redaction: the HTTP client replaces the token in every transport error and refuses redirects; the errors handler logs only the error class and an update ID; `last_error` columns hold the error class and Telegram's description with URLs and `arbt_` tokens removed, at most 200 characters; log attributes never carry URLs, bodies, update texts or binding tokens. `WithDebug` is never used (a test scans the module).
-- `getMe` runs at the start of every term, every minute and whenever the admin changes the channel. A rejected token halts the sender (`sender_state = 'halted'`, audited as `telegram.sender.halted`); a later success resumes it (`telegram.sender.resumed`) without a restart. While halted, rows stay `pending` and expire normally; the reconciler and the update handlers wait.
+- `getMe` runs at the start of every term, every minute (every 30 s while the sender does not run) and whenever the admin changes the channel. A rejected token halts the sender (`sender_state = 'halted'`, audited as `telegram.sender.halted`); a later success resumes it (`telegram.sender.resumed`) without a restart. While halted, rows stay `pending` and expire normally; the reconciler and the update handlers wait.
 - The rights check runs after each successful `getMe`: the configured chat must be a channel without a public username, and the bot an administrator that can post messages, invite users and restrict members. The result and its reason are stored in `telegram_settings`, shown to the admin, and on `/status`.
 - **Rights belong to the channel they were checked in.** After a channel change `rights_ok` still describes the old channel until the next check, normally within a second. The channel claim, the join approval, link issuance and the retry of failed removals therefore also require `rights_checked_at >= updated_at`; a missing check fails that too. The sweep does not, so channel deliveries wait for the check instead of being revoked. PostgreSQL's clock sets both times, so a skewed notifier clock cannot make an old check look fresh.
 
@@ -162,6 +162,30 @@ Procedure for the admin:
 | --- | --- | --- |
 | The purges are added to `access.Service.Housekeep` | `notifyapi.API.Housekeep`, called next to it by the API process | `access` does not depend on the notify package. |
 | — | A single-venue filter is refused | A route has two venues and both must be listed, so such a rule could never match. |
+
+## Measured delivery faults (PR E1, task #43)
+
+`cmd/channels-verify` runs after the browser part of `make qa-channels` on the same stack, with the Telegram double. It creates its accounts in the access service and does everything else as a user or admin does, over HTTP. The scenario numbers are those of the stage 10 plan. Local run of 2026-12-22, one notifier, synthetic feeds:
+
+| Scenario | Expected | Observed |
+| --- | --- | --- |
+| 6 fee parity | a rule between the two profits fires for `fee-low` only; a rule below both fires once per view; every message equals the API's signal at its revision | profits 3.7815 and 3.2640, threshold 3.5626: 3 alerts, none from `fee-high` |
+| 6 replay | a durable recreated before the arming events alerts nobody, `replay_guarded` grows | 481 events replayed: `replay_guarded` 18, no new delivery; a new rule then alerted |
+| 7 429 twice, `retry_after` 3 | sent after both waits, one message | one message, 6.4 s after the first attempt |
+| 8 lost response | `unknown`, no retry within 60 s | 1 call and 1 message in 62 s; the episode stayed open and 8 other alerts of it reached the same chat, the last after the 60 s |
+| 9 expired before send | `expired`, no message | 1 refused call, no message; the next episode alerted in the same chat |
+| 12 `bot` grant removed | the waiting alert becomes `revoked`, no call and no new alert | 0 calls after the removal; a second user with the same rule got both alerts |
+| 14 token rejected | halted and shown to the admin, no `unknown`; resumes within 60 s without a restart | 3 alerts stayed `pending` and were sent; resumed after 30.2 s in the same term |
+
+Final states of the run's alerts: 19 `sent`, 1 `unknown`, 1 `expired`, 1 `revoked`; the double holds exactly one message for each `sent` or `unknown` alert and none for the others. `latency_ms` of the 19 sent alerts: p50 55 ms, p95 370 ms. It is the age of the content when Telegram accepted it, not how long the alert waited: a waiting alert takes over the values and the calculation time of each new revision, so alerts held back for 30 s count with their last revision. With 19 samples the p95 is the maximum. The double answers at once on the same host, so the numbers exclude Telegram and the network.
+
+- **Halted probe.** Scenario 14 found that a token that worked again just after a rejected probe resumed sending after 61.1 s: the minute until the next probe, plus the poll and the dispatch. The probe period is therefore 30 s while the sender does not run.
+- **Handover.** After a clean stop the next leader could wait the whole `CONSUMER_ACK_WAIT` (12 s) for its first event: the consumer loop, which the engine shares, discarded a message that was delivered but not yet read. It now drains and hands such a message back.
+- **Events too late to send.** While catching up, the notifier armed a rule with an event that had 163 ms of validity left. A send requires up to 1 s, so the alert expired at once, and the armed rule stayed silent for the rest of the episode. Such events are now skipped like expired ones and count in `expired_skipped`; the next revision arms the rule.
+- **Stalled consumer.** nats.go 1.56 (the latest version) can skip a pull request when messages are pulled one at a time. Under load this stopped the projection for 30 s, and then the engine ended with `no heartbeat received`. The loop now checks the request behind a message that takes longer than 100 ms, which sends a skipped one. A client goroutine held up for longer than that at this point still stalls the consumer, with the same error after 30 s. An outage does not end the consumer; a server that is silent on a live connection does, after 30 s. Larger pull requests would hide the race, but a frozen leader would then keep receiving messages.
+- **`max_age_ms` 60000 for scenario 6 only.** The replay must find its events unexpired, or they are skipped before the guard. The other scenarios and the browser part need the 5000 of the QA topology, so the verifier restarts the engine on a copy with the longer age for this one scenario.
+- **The replay starts before the rules' first events.** `last_revision` moves only when a rule's state changes, so the guard stops the events up to the arming one. A rewind by a fixed number of messages could miss it and prove nothing.
+- **Scenario 9 stops the engine, not a venue.** Without a venue the engine withdraws the signal, and the withdrawal makes the alert `superseded`.
 
 ## Local verification
 
