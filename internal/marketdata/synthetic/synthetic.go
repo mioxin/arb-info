@@ -22,7 +22,7 @@ import (
 // Config shapes the generated stream. Prices are integer cents around
 // MidCents; quantities are integer thousandths.
 type Config struct {
-	Venue string `json:"venue"`
+	Venue string `json:"venue,omitempty"`
 	// Format is the archive format written (default binance-depth-v1);
 	// Symbol is the venue's wire symbol the native formats carry. Both
 	// come from the market, not from the synthetic block.
@@ -36,7 +36,19 @@ type Config struct {
 	Reconnect Dur    `json:"reconnect_every"`
 	SyncFor   Dur    `json:"sync_for"`
 	Gap       Dur    `json:"gap_every"`
-	Duplicate int    `json:"duplicate_every"`
+	// Duplicate repeats every n-th record; 0 means 50, below 0 never.
+	Duplicate int `json:"duplicate_every"`
+
+	// The fields below are optional and serve load feeds (load.go); a feed
+	// without them writes the same bytes as before they existed.
+
+	// BandTicks keeps the mid within this distance of its start, pulls it
+	// back there, and keeps exactly Levels levels on each side.
+	BandTicks int64 `json:"band_ticks,omitempty"`
+	// QuantityScale multiplies every quantity.
+	QuantityScale int64        `json:"quantity_scale,omitempty"`
+	Opportunity   *Opportunity `json:"opportunity,omitempty"`
+	Burst         *Burst       `json:"burst,omitempty"`
 }
 
 // Dur is a time.Duration written as a Go duration string in JSON.
@@ -51,6 +63,8 @@ func (d *Dur) UnmarshalJSON(b []byte) error {
 	d.Duration = v
 	return err
 }
+
+func (d Dur) MarshalJSON() ([]byte, error) { return json.Marshal(d.String()) }
 
 // Control is one line of control data, written between records: the
 // expected readiness after the record stamped AtMS and, on sampled
@@ -78,6 +92,7 @@ type Feed struct {
 	seq         uint64
 	lastAt      int64
 	mid         int64
+	walked      int64 // ticks from the band's centre, without a shift
 	bids        map[int64]int64
 	asks        map[int64]int64
 	prev        []byte    // last delta, resent as a duplicate
@@ -92,7 +107,7 @@ type Feed struct {
 }
 
 // New builds a generator. control may be nil; now defaults to time.Now.
-// An unknown format is a configuration error.
+// An unknown format or an impossible load field is a configuration error.
 func New(cfg Config, control io.Writer, now func() time.Time) (*Feed, error) {
 	enc, err := newEncoder(cfg.Format)
 	if err != nil {
@@ -114,9 +129,13 @@ func New(cfg Config, control io.Writer, now func() time.Time) (*Feed, error) {
 	if cfg.Levels <= 0 {
 		cfg.Levels = 20
 	}
-	if cfg.Duplicate <= 0 {
+	if cfg.Duplicate == 0 {
 		cfg.Duplicate = 50
 	}
+	if err := cfg.validateLoad(); err != nil {
+		return nil, err
+	}
+	cfg.QuantityScale = max(cfg.QuantityScale, 1)
 	if now == nil {
 		now = time.Now
 	}
@@ -132,6 +151,9 @@ func New(cfg Config, control io.Writer, now func() time.Time) (*Feed, error) {
 	if control != nil {
 		f.control = bufio.NewWriter(control)
 	}
+	if cfg.BandTicks > 0 {
+		f.mid = f.bandMid(now())
+	}
 	for i := 1; i <= cfg.Levels; i++ {
 		f.bids[f.mid-int64(i)*cfg.TickCents] = f.qty()
 		f.asks[f.mid+int64(i)*cfg.TickCents] = f.qty()
@@ -146,13 +168,18 @@ func (f *Feed) Run(ctx context.Context, out chan<- []byte) error {
 	if err := f.send(ctx, out, f.snapshot()); err != nil {
 		return err
 	}
-	t := time.NewTicker(time.Second / time.Duration(f.cfg.Rate))
+	rate := f.rate(start)
+	t := time.NewTicker(time.Second / time.Duration(rate))
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return f.flush()
 		case <-t.C:
+		}
+		if due := f.rate(f.now()); due != rate {
+			rate = due
+			t.Reset(time.Second / time.Duration(rate))
 		}
 		for _, line := range f.Step() {
 			if err := f.send(ctx, out, line); err != nil {
@@ -233,7 +260,7 @@ func (f *Feed) Step() [][]byte {
 		}
 		return [][]byte{f.delta()}
 	}
-	if f.records%f.cfg.Duplicate == 0 && f.prev != nil && f.disrupt == "" {
+	if f.cfg.Duplicate > 0 && f.records%f.cfg.Duplicate == 0 && f.prev != nil && f.disrupt == "" {
 		dup := f.restamp(f.prev)
 		return [][]byte{dup}
 	}
@@ -272,6 +299,9 @@ func (f *Feed) delta() []byte {
 // mutate changes one or two levels of the true book and returns the wire
 // pairs of the change.
 func (f *Feed) mutate() (b, a [][2]string, deleted bool) {
+	if f.cfg.BandTicks > 0 {
+		return f.mutateBand()
+	}
 	b, a = [][2]string{}, [][2]string{}
 	// Occasionally walk the mid, deleting levels that would cross.
 	if f.r.IntN(10) == 0 {
@@ -316,7 +346,7 @@ func (f *Feed) mutate() (b, a [][2]string, deleted bool) {
 	return b, a, deleted
 }
 
-func (f *Feed) qty() int64 { return int64(1 + f.r.IntN(5000)) }
+func (f *Feed) qty() int64 { return int64(1+f.r.IntN(5000)) * f.cfg.QuantityScale }
 
 // stamp returns the next strictly increasing receive time.
 func (f *Feed) stamp() int64 {
