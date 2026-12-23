@@ -146,6 +146,10 @@ func (p Profile) validateClients(bad *problems) {
 }
 
 func (p Profile) validateRuns(bad *problems) {
+	f := p.Functional
+	bad.atLeast("functional.relogin_every", f.ReloginEvery, time.Second)
+	bad.require(f.Duration > f.ReloginEvery, "functional.duration must exceed relogin_every")
+
 	r := p.Ramp
 	ascending := len(r.UpdatesPerS) > 0 && slices.IsSorted(r.UpdatesPerS) && !repeats(r.UpdatesPerS)
 	bad.require(ascending && validRate(r.UpdatesPerS[0]) && validRate(r.UpdatesPerS[len(r.UpdatesPerS)-1]),

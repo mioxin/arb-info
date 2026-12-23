@@ -30,6 +30,7 @@ type Profile struct {
 	Presets     Presets     `yaml:"presets"`
 	Engines     int         `yaml:"engines"`
 	Clients     Clients     `yaml:"clients"`
+	Functional  Functional  `yaml:"functional"`
 	Ramp        Ramp        `yaml:"ramp"`
 	Overload    Overload    `yaml:"overload"`
 	Burst       Burst       `yaml:"burst"`
@@ -111,6 +112,13 @@ type Clients struct {
 	RestEvery    time.Duration `yaml:"rest_every"`
 	Filters      string        `yaml:"filters"`
 	ReloginEvery time.Duration `yaml:"relogin_every"`
+}
+
+// Functional is the short run at the floor of the ramp that shows on every
+// pull request that the tool and the system work, without a latency verdict.
+type Functional struct {
+	Duration     time.Duration `yaml:"duration"`
+	ReloginEvery time.Duration `yaml:"relogin_every"` // instead of the clients'
 }
 
 // Ramp raises the rate of every market step by step. The last passing step

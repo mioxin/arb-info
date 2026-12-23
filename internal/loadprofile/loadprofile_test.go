@@ -61,6 +61,7 @@ func TestRefusedProfiles(t *testing.T) {
 		"too many assets":        {"assets: 10", "assets: 11", "has 10 on all venues"},
 		"duration without unit":  {"step: 10m", "step: 10", "cannot unmarshal !!int"},
 		"burst for a stranger":   {"bitget: 20", "kraken: 20", "burst.updates_per_s.bitget"},
+		"no login when it runs":  {"relogin_every: 90s", "relogin_every: 3m", "functional.duration must exceed"},
 		"floor off the ramp":     {"floor: 2", "floor: 3", "ramp.floor 3 is not a step"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -170,7 +171,7 @@ func TestRenderedFiles(t *testing.T) {
 	if err != nil || len(feedFiles) != 4 {
 		t.Fatalf("%d feeds files (%v), want 4", len(feedFiles), err)
 	}
-	markets, seeds := 0, map[uint64]bool{}
+	markets, seeds, phases := 0, map[uint64]bool{}, map[float64]bool{}
 	for _, venue := range p.Input.Venues {
 		got, err := marketdata.LoadFeeds(filepath.Join(dir, "feeds-"+venue+".json"))
 		if err != nil {
@@ -183,6 +184,7 @@ func TestRenderedFiles(t *testing.T) {
 			markets++
 			cfg := m.Synthetic
 			seeds[cfg.Seed] = true
+			phases[*cfg.Phase] = true
 			if want := topo.Assets[i].Markets[venue]; m.AssetID != topo.Assets[i].AssetID || m.Instrument != want.Instrument {
 				t.Errorf("%s market %d is %s %s, the topology has %s", venue, i, m.AssetID, m.Instrument, want.Instrument)
 			}
@@ -196,8 +198,8 @@ func TestRenderedFiles(t *testing.T) {
 			}
 		}
 	}
-	if markets != 40 || len(seeds) != 40 {
-		t.Errorf("%d markets with %d different seeds, want 40", markets, len(seeds))
+	if markets != 40 || len(seeds) != 40 || len(phases) != 40 {
+		t.Errorf("%d markets with %d different seeds and %d phases, want 40", markets, len(seeds), len(phases))
 	}
 }
 

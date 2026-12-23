@@ -126,8 +126,13 @@ func (p Profile) feeds(burst bool, rate int) (map[string]marketdata.FeedsFile, e
 		file := marketdata.FeedsFile{Mode: p.Label, CatalogVersion: p.base.CatalogVersion, MaxAgeMS: in.MaxAgeMS}
 		for i, a := range assets {
 			n := v*len(assets) + i
+			// The steps of all markets are spread evenly over one period.
+			// Two venues of an asset are then a whole number of quarters
+			// apart (of four venues), never at the leg limit by jitter.
+			phase := float64(n) / float64(markets)
 			cfg := synthetic.Config{
-				Seed: in.Seed + uint64(n), Rate: rate, MidCents: mid, TickCents: tick, Levels: in.DepthLevels,
+				Phase: &phase,
+				Seed:  in.Seed + uint64(n), Rate: rate, MidCents: mid, TickCents: tick, Levels: in.DepthLevels,
 				Reconnect:     synthetic.Dur{Duration: spread(in.Faults.ReconnectEvery, n, markets)},
 				SyncFor:       synthetic.Dur{Duration: in.Faults.SyncFor},
 				Gap:           synthetic.Dur{Duration: spread(in.Faults.GapEvery, n, markets)},
@@ -196,13 +201,15 @@ func (p Profile) topology() topology.Config {
 // partitions deals the assets out to the engines in turn; the first one
 // also hosts the consumers.
 func (p Profile) partitions() partition.File {
-	name := func(i int) string { return fmt.Sprintf("engine-%d", i+1) }
-	f := partition.File{Consumers: name(0), Assets: map[string]string{}}
+	f := partition.File{Consumers: EngineName(0), Assets: map[string]string{}}
 	for i, a := range p.assets() {
-		f.Assets[a.AssetID] = name(i % p.Engines)
+		f.Assets[a.AssetID] = EngineName(i % p.Engines)
 	}
 	return f
 }
+
+// EngineName is the instance name of an engine, counted from 0.
+func EngineName(i int) string { return fmt.Sprintf("engine-%d", i+1) }
 
 // Write stores the files in dir as feeds-<venue>.json, topology.json and
 // partitions.json, and reads them back with the loaders of the services.

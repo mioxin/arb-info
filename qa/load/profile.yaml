@@ -35,6 +35,7 @@ input:
 presets: {count: 1, sizes: ["100", "1000", "10000"]}
 engines: 2
 clients: {websocket: 100, per_account: 5, browser: 1, slow: 1, rest_every: 1s, filters: none, relogin_every: 8h}
+functional: {duration: 3m, relogin_every: 90s} # at the floor of the ramp, on every pull request
 ramp: {updates_per_s: [2, 4, 6, 8, 10], step: 10m, repeat_last: 3, floor: 2, goal: 5, cpu_free: 0.3}
 overload: {factor: 2, duration: 5m}
 burst:

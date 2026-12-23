@@ -2,9 +2,12 @@ package synthetic
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -93,7 +96,54 @@ func TestDuplicatesCanBeSwitchedOff(t *testing.T) {
 	}
 }
 
+// TestPhaseTiesStepsToTheClock starts two feeds at odd moments and checks
+// that their steps stay half a period apart, also after the rate changed.
+func TestPhaseTiesStepsToTheClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now().Truncate(time.Minute).Add(time.Minute)
+		ctx, cancel := context.WithDeadline(t.Context(), start.Add(80*time.Second))
+		defer cancel()
+		var wg sync.WaitGroup
+		for i, phase := range []float64{0, 0.5} {
+			feed, err := New(Config{Rate: 2, Phase: &phase, Burst: &Burst{
+				Rate: 10, Duration: Dur{10 * time.Second}, Every: Dur{time.Minute}}}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := make(chan []byte)
+			wg.Go(func() {
+				defer close(out)
+				time.Sleep(time.Duration(i+1) * 137 * time.Millisecond)
+				if err := feed.Run(ctx, out); err != nil {
+					t.Error(err)
+				}
+			})
+			wg.Go(func() {
+				<-out // the snapshot of the start
+				steps, last := 0, time.Duration(0)
+				for range out {
+					steps++
+					period := 500 * time.Millisecond
+					if feed.cfg.Burst.active(time.Now()) {
+						period = 100 * time.Millisecond
+					}
+					changed := period != last // this step was timed at the old rate
+					last = period
+					if got, want := time.Duration(time.Now().UnixNano())%period, time.Duration(phase*float64(period)); got != want && !changed {
+						t.Errorf("phase %v: a step %v after a whole period, want %v", phase, got, want)
+					}
+				}
+				if steps < 200 { // 10 s at 10 and at least 50 s at 2 per second
+					t.Errorf("phase %v: only %d steps", phase, steps)
+				}
+			})
+		}
+		wg.Wait()
+	})
+}
+
 func TestImpossibleLoadFieldsAreRefused(t *testing.T) {
+	one := 1.0
 	turn := func(change func(*Opportunity)) *Opportunity {
 		o := &Opportunity{Assets: 10, Open: 3, RotateEvery: Dur{time.Minute}, ShiftTicks: 50}
 		change(o)
@@ -106,6 +156,7 @@ func TestImpossibleLoadFieldsAreRefused(t *testing.T) {
 		cfg  Config
 		want string
 	}{
+		"phase of a period":     {Config{Phase: &one}, "from 0 up to 1"},
 		"negative band":         {Config{BandTicks: -1}, "must not be negative"},
 		"prices below zero":     {Config{MidCents: 60, Levels: 50, BandTicks: 10}, "above a price of zero"},
 		"opportunity, no band":  {Config{Opportunity: turn(func(*Opportunity) {})}, "needs band_ticks"},
