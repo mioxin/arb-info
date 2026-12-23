@@ -191,7 +191,7 @@ In the burst run the page showed 5 revisions that the measuring tool could not f
 
 **The tool can look too early; this is shown.** It listens to the bus itself, and it looked a revision up once, when the report of the page arrived, which happens every 250 ms. When a frame came just before a report, the page could be faster than the tool's own reading of the bus.
 
-The tool now looks a missing revision up again after one second and records both lookups. Four functional runs with this change, at 2 updates/s:
+To show it, a trial version looked each missing revision up again after one second and recorded both lookups. Four functional runs at 2 updates/s:
 
 | Work beside the run | Revisions shown | Missing at first | Found by the second lookup |
 | --- | --- | --- | --- |
@@ -200,10 +200,12 @@ The tool now looks a missing revision up again after one second and records both
 | 10 busy loops, twice | 12,340 and 12,345 | 9 and 1 | all |
 
 - Of the 12, ten messages reached the tool 0.1 to 10.4 ms after the report. Two had reached it 18 and 49 ms before, but were not stored yet.
+- All 12 were calculated 8 to 43 ms before the frame that showed them, so the page showed nothing that did not exist yet.
 - In each case the tool knew the revision just before the missing one, so it had not forgotten anything. The page had been live for 8 to 76 s, so no login was involved.
-- A revision found by the second lookup counts like any other, with the latency from its source time, and is checked for expiry. One that is not found still fails the rule.
 
-**Not shown: that the 5 of the burst and the one of the functional run had this cause.** Their results hold neither time nor name. It is likely: one early look can miss several revisions at once, the 99 measured streams had no missing and no invalid revision, and no known revision was shown later than 2.2 s after its start, while the tool remembers 30 s. No burst was run with the second lookup.
+**The tool now handles every report one second after it arrived**, with a single lookup. A revision that is not on the bus by then fails the rule, except in the first second of a page, where it counts as part of the snapshot. A revision calculated after the frame that showed it always fails. Two functional runs of this version passed with 12,826 and 12,347 revisions shown, the second beside 10 busy loops. In the second the bus was behind the page once, by 0.1 ms.
+
+**Not shown: that the 5 of the burst and the one of the functional run had this cause.** Their results hold neither time nor name. It is likely: one early look can miss several revisions at once, the 99 measured streams had no missing and no invalid revision, and no known revision was shown later than 2.2 s after its start, while the tool remembers 30 s. No burst was run with either version.
 
 ## Limits of this evidence
 

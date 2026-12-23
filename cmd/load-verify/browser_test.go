@@ -43,18 +43,15 @@ func TestRenders(t *testing.T) {
 	} {
 		r.event(probeEvent{Event: e.event, Episode: e.episode, Revision: e.revision, AtMS: at(e.ms).UnixMilli()}, at(e.ms))
 	}
-	if r.Shown != 6 || r.Timed != 3 || r.Snapshots != 1 || r.Refreshes != 1 || r.Unknown != 1 || r.Expired != 1 {
-		t.Errorf("%+v, want 3 of 6 timed and one of each exception", r)
-	}
-	if got := r.Latency.within(400); got != 1.0/3 {
-		t.Errorf("within 400 ms: %v, want a third", got)
-	}
 	r.end(at(5400)) // row a expired 400 ms ago, which the page may still show
 	r.event(probeEvent{Event: "gone", Episode: "a", AtMS: at(60_000).UnixMilli()}, at(60_000))
 	r.event(probeEvent{Event: "shown", Episode: "b", Revision: 1, AtMS: at(60_000).UnixMilli()}, at(60_000))
 	r.finish()
-	if r.Expired != 1 || r.Shown != 6 {
-		t.Errorf("%+v: an event outside the window was counted", r)
+	if r.Shown != 6 || r.Timed != 3 || r.Snapshots != 1 || r.Refreshes != 1 || r.Unknown != 1 || r.Expired != 1 {
+		t.Errorf("%+v, want 3 of 6 timed, one of each exception and nothing from outside the window", r)
+	}
+	if got := r.Latency.within(400); got != 1.0/3 {
+		t.Errorf("within 400 ms: %v, want a third", got)
 	}
 }
 
@@ -82,59 +79,66 @@ func TestFrozenPage(t *testing.T) {
 	}
 }
 
-func TestSecondLookup(t *testing.T) {
+func TestUnknownRevisions(t *testing.T) {
 	open := time.UnixMilli(1_800_000_000_000)
 	at := func(ms int) time.Time { return open.Add(time.Duration(ms) * time.Millisecond) }
-	// A step is a message of the bus or, with event, a line of the probe. Its
-	// frame is 100 ms older.
+	// A step is a message of the bus or, with event, a line of the probe,
+	// whose frame is 100 ms older.
 	type step struct {
-		ms       int
-		event    string
-		revision int64
+		ms         int
+		event      string
+		revision   int64
+		calculated int // of a message; 0 is 290 ms before it
 	}
-	type counts struct{ Timed, Snapshots, Unknown, FoundLate, Expired int64 }
+	type counts struct{ Timed, Snapshots, Unknown, Behind, Expired int64 }
 	for name, tc := range map[string]struct {
 		steps  []step
 		want   counts
-		newest int64 // that the bus knew at the first lookup
+		newest int64 // that the bus knew of an unknown one
 	}{
-		"found late": {
-			[]step{{5000, "shown", 1}, {5010, "", 1}, {5700, "gone", 0}, {6000, "gone", 0}}, counts{Timed: 1, FoundLate: 1}, 0,
+		"bus first": {
+			[]step{{4990, "", 1, 0}, {5000, "shown", 1, 0}, {5700, "gone", 0, 0}}, counts{Timed: 1}, 0,
 		},
-		"found at the end": {
-			[]step{{5000, "shown", 1}, {5010, "", 1}, {5700, "gone", 0}}, counts{Timed: 1, FoundLate: 1}, 0,
+		"bus behind": {
+			[]step{{5000, "shown", 1, 0}, {5010, "", 1, 0}, {5700, "gone", 0, 0}, {6700, "gone", 0, 0}}, counts{Timed: 1, Behind: 1}, 0,
 		},
-		"found late, after its row left too late": {
-			[]step{{5000, "shown", 1}, {5010, "", 1}, {5950, "gone", 0}, {6000, "gone", 0}},
-			counts{Timed: 1, FoundLate: 1, Expired: 1}, 0,
+		"bus behind, and the row leaves too late": {
+			[]step{{5000, "shown", 1, 0}, {5010, "", 1, 0}, {5950, "gone", 0, 0}}, counts{Timed: 1, Behind: 1, Expired: 1}, 0,
 		},
-		"found late, and its row never leaves": {
-			[]step{{5000, "shown", 1}, {5010, "", 1}}, counts{Timed: 1, FoundLate: 1, Expired: 1}, 0,
+		"bus behind, and the row never leaves": {
+			[]step{{5000, "shown", 1, 0}, {5010, "", 1, 0}}, counts{Timed: 1, Behind: 1, Expired: 1}, 0,
 		},
-		"found too late": {
-			[]step{{5000, "shown", 1}, {6000, "gone", 0}, {6010, "", 1}}, counts{Unknown: 1}, 0,
+		"bus behind across a login": {
+			[]step{{5000, "shown", 1, 0}, {5010, "", 1, 0}, {5100, "opened", 0, 0}, {7000, "live", 0, 0}}, counts{Timed: 1, Behind: 1}, 0,
+		},
+		"bus behind a page that just opened": {
+			[]step{{5000, "opened", 0, 0}, {7000, "live", 0, 0}, {7000, "shown", 1, 0}, {7010, "", 1, 0}, {7700, "gone", 0, 0}},
+			counts{Timed: 1, Behind: 1}, 0,
+		},
+		"bus too far behind": {
+			[]step{{5000, "shown", 1, 0}, {6000, "gone", 0, 0}, {6010, "", 1, 0}}, counts{Unknown: 1}, 0,
 		},
 		"never published": {
-			[]step{{5000, "shown", 1}, {6000, "gone", 0}}, counts{Unknown: 1}, 0,
-		},
-		"never published, unlike the one before": {
-			[]step{{4000, "", 1}, {5000, "shown", 2}, {6000, "gone", 0}}, counts{Unknown: 1}, 1,
-		},
-		"forgotten": {
-			[]step{{100, "", 1}, {40_000, "", 2}, {40_100, "shown", 1}, {41_100, "gone", 0}}, counts{Unknown: 1}, 2,
-		},
-		"found after a login": {
-			[]step{{5000, "shown", 1}, {5010, "", 1}, {5100, "opened", 0}, {7000, "live", 0}}, counts{Timed: 1, FoundLate: 1}, 0,
+			[]step{{4000, "", 1, 0}, {5000, "shown", 2, 0}, {6000, "gone", 0, 0}}, counts{Unknown: 1}, 1,
 		},
 		"never published, before a login": {
-			[]step{{5000, "shown", 1}, {5100, "opened", 0}, {7000, "live", 0}}, counts{Unknown: 1}, 0,
+			[]step{{5000, "shown", 1, 0}, {5100, "opened", 0, 0}, {7000, "live", 0, 0}}, counts{Unknown: 1}, 0,
 		},
-		"found late on a page that just opened": {
-			[]step{{5000, "opened", 0}, {7000, "live", 0}, {7000, "shown", 1}, {7010, "", 1}, {7700, "gone", 0}},
-			counts{Timed: 1, FoundLate: 1}, 0,
+		"never published, on a page that just opened": {
+			[]step{{5000, "opened", 0, 0}, {7000, "live", 0, 0}, {7000, "shown", 1, 0}, {8000, "gone", 0, 0}}, counts{Snapshots: 1}, 0,
 		},
-		"never found on a page that just opened": {
-			[]step{{5000, "opened", 0}, {7000, "live", 0}, {7000, "shown", 1}, {8000, "gone", 0}}, counts{Snapshots: 1}, 0,
+		"forgotten": {
+			[]step{{100, "", 1, 0}, {40_000, "", 2, 0}, {40_100, "shown", 1, 0}, {41_100, "gone", 0, 0}}, counts{Unknown: 1}, 2,
+		},
+		"shown before it was calculated": {
+			[]step{{4990, "", 1, 4950}, {5000, "shown", 1, 0}, {5200, "gone", 0, 0}}, counts{Unknown: 1}, 1,
+		},
+		"shown before it was calculated, bus behind": {
+			[]step{{5000, "shown", 1, 0}, {5375, "", 1, 5365}, {5700, "gone", 0, 0}}, counts{Unknown: 1, Behind: 1}, 1,
+		},
+		"shown before it was calculated, on a page that just opened": {
+			[]step{{5000, "opened", 0, 0}, {7000, "live", 0, 0}, {7000, "shown", 1, 0}, {7300, "", 1, 7290}, {7700, "gone", 0, 0}},
+			counts{Unknown: 1, Behind: 1}, 1,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -148,6 +152,9 @@ func TestSecondLookup(t *testing.T) {
 				case "":
 					u := testSignal("a", s.revision, at(s.ms-300))
 					u.ExpiresAtMS = at(s.ms + 300).UnixMilli()
+					if s.calculated > 0 {
+						u.CalculatedAtMS = at(s.calculated).UnixMilli()
+					}
 					raw, err := json.Marshal(mutation{Type: "signal.upsert.v1", Signal: &u})
 					if err != nil {
 						t.Fatal(err)
@@ -161,16 +168,32 @@ func TestSecondLookup(t *testing.T) {
 			}
 			r.end(at(60_000))
 			r.finish()
-			if got := (counts{r.Timed, r.Snapshots, r.Unknown, r.FoundLate, r.Expired}); got != tc.want {
+			if got := (counts{r.Timed, r.Snapshots, r.Unknown, r.BusBehind.n, r.Expired}); got != tc.want {
 				t.Errorf("%+v, want %+v", got, tc.want)
 			}
-			if want := 190 * time.Millisecond; tc.want.Timed == 1 && r.Latency.max != want { // from its source to its frame
-				t.Errorf("latency %v, want %v", r.Latency.max, want)
+			if want := 190 * time.Millisecond; tc.want.Behind == 1 && tc.want.Timed == 1 && (r.Latency.max != want || r.BusBehind.max != 10*time.Millisecond) {
+				t.Errorf("latency %v and bus %v behind, want %v and 10 ms", r.Latency.max, r.BusBehind.max, want)
 			}
-			if len(r.Lookups) != 1 || r.Lookups[0].Found != (tc.want.FoundLate == 1) || r.Lookups[0].Newest != tc.newest {
-				t.Errorf("recorded %+v, want one lookup with the newest revision %d", r.Lookups, tc.newest)
+			if int64(len(r.Unknowns)) != tc.want.Unknown || len(r.Unknowns) == 1 && r.Unknowns[0].Newest != tc.newest {
+				t.Errorf("recorded %+v, want the newest revision %d", r.Unknowns, tc.newest)
 			}
 		})
+	}
+}
+
+func TestUnknownRevisionsAreBounded(t *testing.T) {
+	open := time.UnixMilli(1_800_000_000_000)
+	r := newRenders(newBus(topology.View{}), 400, 800)
+	r.begin(open)
+	r.event(probeEvent{Event: "live", AtMS: open.UnixMilli()}, open)
+	later := open.Add(5 * time.Second)
+	for i := range int64(maxUnknown + 5) { // all wait at once
+		r.event(probeEvent{Event: "shown", Episode: "a", Revision: i, AtMS: later.UnixMilli()}, later)
+	}
+	r.end(later)
+	r.finish()
+	if r.Unknown != maxUnknown+5 || len(r.Unknowns) != maxUnknown {
+		t.Errorf("%d unknown and %d recorded, want %d and %d", r.Unknown, len(r.Unknowns), maxUnknown+5, maxUnknown)
 	}
 }
 

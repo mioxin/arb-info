@@ -492,6 +492,8 @@ func (s stepResult) print(w io.Writer) {
 	latency("  calculated to API", s.Latency.Delivery, nil)
 	if s.Browser != nil {
 		latency("exchange to render", s.Browser.Latency, &s.Latency.RenderShare)
+		behind := s.Browser.BusBehind
+		row("  bus behind the page", fmt.Sprintf("%d revisions, at most %.1f ms", behind.n, behind.quantile(1)))
 	}
 	latency("REST age", s.REST.Age, nil)
 	row("REST answers", fmt.Sprintf("%d, %d without a current signal, %d errors", s.REST.Answers, s.REST.Empty, s.REST.Errors))

@@ -50,6 +50,8 @@ The exit code is 0 only when every judged rule passed. In a ramp the steps above
 
 Latencies cover only events that arrived. The line "eligible, not seen" next to them counts what did not, also what was still queued when the window closed.
 
+"bus behind the page" counts the revisions that the page reported before the tool itself received them from the bus. This is no fault of the product: the tool waits one second before it compares the two. A rising number shows that the client is too slow. A revision that is still missing then, or was calculated after the page showed it, breaks the rule "shown revisions unknown to the bus"; `browser.unknown_revisions` in `result.json` describes the first 100.
+
 ### Which stage is the limit
 
 | Stage | Signs |
