@@ -1,6 +1,6 @@
 # Notifier (stage 10, epic #39)
 
-Status: task #40 implemented. Part 1 (PR A): schema, the `arb_notifier` role, the fenced lifecycle consumer, rule evaluation and the delivery outbox. Part 2 (PR B): the Telegram sender, bindings, the update poller and the private channel. Part 3 (PR C2, task #41): the notify endpoints of the API. The delivery faults, the channel and a failover are measured below (task #43); one live run confirmed the channel path against Telegram itself. The contract is in `docs/contracts/v1/README.md`, "Notifier".
+Status: task #40 implemented. Part 1 (PR A): schema, the `arb_notifier` role, the fenced lifecycle consumer, rule evaluation and the delivery outbox. Part 2 (PR B): the Telegram sender, bindings, the update poller and the private channel. Part 3 (PR C2, task #41): the notify endpoints of the API. The delivery faults, the channel and a failover are measured below (task #43); two live runs confirmed the notifier against Telegram itself, the second with a person ("Guided live run" below). The contract is in `docs/contracts/v1/README.md`, "Notifier".
 
 ## Part 1 decisions
 
@@ -181,7 +181,7 @@ Procedure for the admin:
 | 13b leader frozen (`SIGSTOP`) during a send | the standby leads within 8 s, its consumer advances within 20 s; resumed, the old leader sends nothing | 6.4 s, 12.0 s; 0 sends by the resumed process while 7 alerts were due; the interrupted alert is `unknown` with one message |
 | 14 token rejected | halted and shown to the admin, no `unknown`; resumes within 60 s without a restart | 3 alerts stayed `pending` and were sent; resumed after 30.1 s in the same term |
 | 15 examples | `rest.sh` prints every section; `wsclient` prints a snapshot, consecutive changes, a new snapshot after a view change, and 4401 within 5 s of the key's revocation | as expected; closed after 0.2 s |
-| 17 live Telegram | rights, one alert and a removal in a test channel | live run of 2026-12-23, scenario 17 alone: rights and privacy confirmed, one alert sent (187 ms), the test account removed and not left banned. Without the switch: `external_telegram: unverified` |
+| 17 live Telegram | rights, one alert and a removal in a test channel | live run of 2026-12-23, scenario 17 alone: rights and privacy confirmed, one alert sent (187 ms), the test account removed and not left banned; the guided run of the same day passed every step (results below). Without the switch: `external_telegram: unverified` |
 
 In 13 the 18 alerts of both parts produced 18 messages, none twice for a delivery or a dedup key.
 
@@ -232,7 +232,7 @@ A removal is a ban followed by an unban. After a failed or interrupted run, look
 
 The token is in the leak scan; the channel and account IDs stay in the database log of the evidence, so do not share that. Without the switch the run reports `external_telegram: unverified`.
 
-**Guided live run.** `QA_TELEGRAM_LIVE=guided` with the same settings continues scenario 17 with a person who has the channel's owner account and the test account ("the second account") on a phone. The account ID is required. The second account may start in or out of the channel; anyone beyond the owner, the bot and that account stops the run before it changes anything. Telegram does not document whether its count includes the bot, so look at the subscriber list first, and revoke old invite links: the run prints the count, but one stranger could stay unseen, and the bot removes whoever joins. `QA_TELEGRAM_PUBLIC=1` adds the last two steps.
+**Guided live run.** `QA_TELEGRAM_LIVE=guided` with the same settings continues scenario 17 with a person who has the channel's owner account and the test account ("the second account") on a phone. The account ID is required. The second account may start in or out of the channel; anyone beyond the owner, the bot and that account stops the run before it changes anything. Telegram's count includes the bot (seen live, not documented): 2 for the owner and the bot. Revoke old invite links first, because the bot removes whoever joins. `QA_TELEGRAM_PUBLIC=1` adds the last two steps; the bot looks at the channel once a minute, so `DONE` can take over a minute there.
 
 ```
 QA_TELEGRAM_LIVE=guided TELEGRAM_TEST_BOT_TOKEN_FILE=/absolute/path/token \
@@ -248,7 +248,7 @@ For each step the run prints `WAIT <n>: <what>` and writes the full instruction,
 | (none) | the leader is frozen with alerts due and resumed: the bounds of scenario 13b, no alert twice, no send by the resumed process |
 | the second account blocks the bot | the next alert is `failed`, the binding `blocked` |
 | the second account unblocks the bot and presses Start in a new link | the new leader handles updates: the binding is active again, an alert is sent |
-| the second account joins by an ordinary link | an untracked member is removed and audited |
+| the second account enters without the bot, by an ordinary link or added by the owner | an untracked member is removed and audited |
 | the second account asks to join through the bot's link | the bot itself approves the request; `getChatMember` confirms the member |
 | the owner switches the post right off | the admin sees the reason, a channel alert is `revoked` without a call |
 | the owner switches the post right on | the rights are confirmed, a channel alert is sent |
@@ -258,9 +258,35 @@ For each step the run prints `WAIT <n>: <what>` and writes the full instruction,
 
 - **The evidence is private.** The links stay out of the output. The database log in `stack.log` holds the join link, the channel ID and title, and the ID and username of the second account. Do not share it.
 - **Two pollers.** Telegram answers the older of two `getUpdates` calls with 409. The notifier logs `class=conflict` and polls again after 0.1 s, doubling to 5 s; the term goes on, and an unconfirmed update is delivered again. The run reports the number of such lines.
-- **The ban right.** Older apps show no switch for it in a channel. The instruction then has the owner remove the bot from the administrators, which makes the removal fail as well.
+- **The ban right.** Change rights on a phone or in the desktop app: the web version shows no "Ban Users" and switches it off when it saves. Older apps show no switch for it either. The instruction then has the owner remove the bot from the administrators, which makes the removal fail as well.
 - **The notifiers call Telegram through a proxy of the run on the loopback address**, which tells whose send it was. It closes idle connections after 10 s, as the notifier does. A connection error reaches the notifier as a 502, so a send is recorded as `unknown` even when nothing was sent. The short leg before it connects directly.
 - **Not possible live:** 429, a lost response, a rejected token and a join link used by a wrong account, which needs a third account. The double proves them (7, 8, 14 and 11).
+
+Result of 2026-12-23 at revision 91eaafb, with the public steps, scenario 17 alone: every step passed.
+
+| Check | Measured on Telegram |
+| --- | --- |
+| members before the start | count 2: the owner and the bot |
+| binding | active for the right account; its alert was sent |
+| leader frozen and resumed | the standby led after 6.57 s, its consumer advanced after 12.15 s; 8 alerts due: 4 sent, 1 `unknown`, 3 `expired`; none twice, no send by the resumed process |
+| two pollers | one 409, at the resumption; the later steps show that updates still arrived |
+| bot blocked, then unblocked | the alert `failed`, the binding `blocked`; after a new link active again, the alert sent |
+| entry without the bot | removed as an untracked member and audited |
+| join request | approved by the bot, confirmed by `getChatMember` |
+| no post right (the ban right was off as well, see below) | the admin saw the reason, the channel alert was `revoked` without a call; with the right back an alert was sent |
+| no ban right | `revoke_failed`; Telegram answers "Bad Request: not enough rights to restrict/unrestrict chat member". Removed within 1 s after the run saw the right again, not left banned, the link revoked |
+| public channel | "public channel", the alert `revoked` without a call; private again: rights confirmed |
+| age of the content when sent, 11 alerts | p50 165 ms, p95 and maximum 3,987 ms |
+
+The maximum is the first alert after the failover. Its content was calculated while no leader consumed, 3.8 s before the new leader stored the alert; the send itself took 129 ms. The sends of all 11 alerts took 128 to 186 ms.
+
+Three steps went another way than the instruction then said, and it now covers this:
+
+- **Binding.** The link did nothing in a chat that was already open, so the person sent `/start <token>` as a text message. Opening the link and pressing Start was not proven.
+- **Entry without the bot.** The ordinary link did not work: the app remembered the channel the account had been removed from. The owner added the account through "Add Subscribers" instead. The notifier gets a `chat_member` update for this too, but joining by an ordinary link was not proven.
+- **No post right.** The rights were changed in the web version, which switched the ban right off too. The admin sees one reason for all three rights, so a missing post right alone was not proven live; the double proves it (10).
+
+Three earlier attempts did not finish: in two a wait for the person ran out, in the binding and in the entry without the bot. In the third the call that counts the members failed at the start; the same call worked later, and the run now repeats it: no new try starts after 15 s.
 
 `QA_TELEGRAM_LIVE=rehearsal CHANNELS_ONLY=17 make qa-channels` runs the same steps on the double and proves nothing about Telegram. It takes the stand's synthetic token and refuses the settings of a real bot. `qa/channels/person.py` plays the person. `QA_TELEGRAM_PERSON` selects how: `willing` (the default) and `no-ban-switch` pass; `wrong-account`, `manual-approval` and `stop` must fail. No default or CI run uses it.
 

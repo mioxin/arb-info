@@ -26,7 +26,8 @@ const (
 	personWithin = 30 * time.Minute
 	bindWithin   = 10 * time.Minute
 	// askEvery is the period of the checks that may call Telegram.
-	askEvery = 2 * time.Second
+	askEvery    = 2 * time.Second
+	countWithin = 15 * time.Second
 	// rightsWithin bounds the notifier's own rights check, every minute.
 	rightsWithin = 90 * time.Second
 	// retriedWithin bounds a removal after the bot got its rights back: that
@@ -45,10 +46,12 @@ const (
 	inviteRight = "the right to invite: \"Add Subscribers\", \"Add Users\" or \"Invite Users via Link\""
 	banRight    = "the right to ban: \"Ban Users\""
 	save        = "Save (the check mark, \"Done\" or \"Save\")."
+	notInTheWeb = "\nDo this on a phone or in the desktop app. The web version does not show \"Ban Users\" and switches it off when it saves."
+	oldChannel  = "\nAn app may remember the channel from before, say \"This channel is private\" and do nothing. Then remove that channel from the chat list and open the link again, or use another app."
 
 	restorePrefix = "RESTORE IN TELEGRAM: "
 	removeSecond  = "As the OWNER, remove the second account from the channel's subscribers if it is there, and from \"Removed Users\" if it is listed there."
-	giveRights    = "As the OWNER, make the bot an administrator of the channel that may post, invite users and ban users. " + removeSecond
+	giveRights    = "As the OWNER, on a phone or in the desktop app and not in the web version, make the bot an administrator of the channel that may post, invite users and ban users. " + removeSecond
 	unblockBot    = "As the SECOND account, unblock the bot (\"Restart\" or \"Unblock\" in its chat)."
 	makePrivate   = "As the OWNER, make the channel private (\"Channel Type\")."
 )
@@ -199,17 +202,23 @@ func (g *guide) person(ctx context.Context, within time.Duration, what, instruct
 // --- Telegram's view
 
 // expectedMembers refuses a channel with anyone but its owner, the bot and
-// the test account: the notifier removes whoever joins. The Bot API does not
-// say whether the count includes the bot; if not, one stranger stays unseen,
-// so the number is shown and the owner looks at the list before the run.
+// the test account: the notifier removes whoever joins. Telegram's count
+// includes the bot: seen in the live run, not in its documentation.
 func expectedMembers(ctx context.Context, bot *telegram.Client, live *liveEnv) error {
 	raw, err := libraryBot(live.token, live.apiURL)
 	if err != nil {
 		return errors.New("the client of the test bot could not be built")
 	}
-	n, err := raw.GetChatMemberCount(ctx, &tgbot.GetChatMemberCountParams{ChatID: live.channel})
+	// Repeated, so that one network fault does not end the run.
+	var n int
+	err = pollUntil(ctx, countWithin, askEvery, "the members of the test channel are counted", func() (err error) {
+		if n, err = raw.GetChatMemberCount(ctx, &tgbot.GetChatMemberCountParams{ChatID: live.channel}); err != nil {
+			return errors.New("the call failed") // its own text may carry the token
+		}
+		return nil
+	})
 	if err != nil {
-		return errors.New("the members of the test channel could not be counted")
+		return err
 	}
 	m, err := bot.GetChatMember(ctx, live.channel, live.account)
 	if err != nil && telegram.AsError(err).Kind != telegram.Rejected { // an account the bot has never seen
@@ -250,12 +259,15 @@ func (g *guide) secondIs(ctx context.Context, status string) error {
 	})
 }
 
-// accepted counts the new leader's calls of a method since a time that
-// Telegram accepted.
-func (g *guide) accepted(method string, since time.Time) int {
-	return g.second.count(func(c tapCall) bool {
-		return c.method == method && c.status == http.StatusOK && c.at.After(since)
-	})
+// accepted counts the notifiers' calls of a method since a time that Telegram
+// accepted. Either may lead: the lock can move during a long wait.
+func (g *guide) accepted(method string, since time.Time) (n int) {
+	for _, t := range []*tap{g.first, g.second} {
+		n += t.count(func(c tapCall) bool {
+			return c.method == method && c.status == http.StatusOK && c.at.After(since)
+		})
+	}
+	return n
 }
 
 // --- alerts
@@ -413,6 +425,7 @@ func (g *guide) bind(ctx context.Context, what string, before ...string) error {
 		err = g.person(ctx, bindWithin, what, actions(append(do,
 			"Open this link: https://t.me/"+g.me.Username+"?start="+token,
 			"Press \"Start\" at the bottom of the chat.")...)+
+			"\nIf the link or the button does nothing, send the bot this message instead: /start "+token+
 			"\nThe link works once and for 10 minutes; after that a new one appears here. Do not open it as the owner: the run would fail.",
 			func() error { return g.bindingIs(ctx, g.user, "active") })
 		if err == nil || ctx.Err() != nil {
@@ -532,7 +545,8 @@ func (g *guide) joins(ctx context.Context) (string, error) {
 	asked := time.Now()
 	err = g.person(ctx, personWithin, "the second account asks to join through the bot's link",
 		actions(asSecond, "Open this link: "+g.joinLink, "Tap \"Request to Join\" or \"Request to Join Channel\".")+
-			"\nThe bot approves the request. If the owner account shows it, leave it alone: approved by hand, the run fails.",
+			oldChannel+
+			"\nThe bot approves the request. If the owner account shows it, leave it alone: approved or added by hand, the run fails.",
 		func() error {
 			_, err := g.accountMembership(ctx, g.live.account, "member", time.Second)
 			return err
@@ -550,7 +564,7 @@ func (g *guide) joins(ctx context.Context) (string, error) {
 func (g *guide) mayNotPost(ctx context.Context) (string, error) {
 	g.restore = giveRights
 	err := g.person(ctx, personWithin, "the owner switches the bot's right to post off",
-		actions(asOwner, openChannel, openAdmins, openBot, "Switch off "+postRight+". Change nothing else.", save),
+		actions(asOwner, openChannel, openAdmins, openBot, "Switch off "+postRight+". Change nothing else.", save)+notInTheWeb,
 		func() error {
 			m, err := g.botMember(ctx)
 			if err == nil && (m.Status != telegram.StatusAdministrator || m.CanPostMessages) {
@@ -568,8 +582,7 @@ func (g *guide) mayNotPost(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	err = g.person(ctx, personWithin, "the owner switches the bot's right to post on",
-		actions(asOwner, openChannel, openAdmins, openBot, "Switch on "+postRight+".", save),
+	err = g.person(ctx, personWithin, "the owner switches the bot's right to post on", switchAllOn(openBot),
 		func() error { return g.mayAll(ctx) })
 	if err != nil {
 		return "", err
@@ -579,6 +592,13 @@ func (g *guide) mayNotPost(ctx context.Context) (string, error) {
 	}
 	d, err := g.alertIs(ctx, g.admin, "sent")
 	return fmt.Sprintf("without the post right the admin saw the reason and D%d was revoked without a call; with it D%d was sent to the channel", id, d.ID), err
+}
+
+// switchAllOn is the instruction to leave the bot with every right it needs;
+// choose is how to get to the bot in the list of administrators.
+func switchAllOn(choose string) string {
+	const on = "Make sure that this is on: "
+	return actions(asOwner, openChannel, openAdmins, choose, on+postRight+".", on+inviteRight+".", on+banRight+".", save) + notInTheWeb
 }
 
 // mayAll checks that the bot has every right it needs.
@@ -597,7 +617,8 @@ func (g *guide) mayNotBan(ctx context.Context) (string, error) {
 	var bot telegram.Member
 	err := g.person(ctx, personWithin, "the owner switches the bot's right to ban off",
 		actions(asOwner, openChannel, openAdmins, openBot, "Switch off "+banRight+". Change nothing else.", save)+
-			"\nOnly if your app has no such switch: tap \"Dismiss Admin\" there instead of 5) and 6).",
+			notInTheWeb+
+			"\nOnly if your phone or desktop app has no such switch: tap \"Dismiss Admin\" there instead of 5) and 6).",
 		func() (err error) {
 			bot, err = g.botMember(ctx)
 			if err == nil && bot.CanRestrictMembers {
@@ -619,12 +640,11 @@ func (g *guide) mayNotBan(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("the admin sees %q as the reason of the failed removal", failed.LastError)
 	}
 	refused := time.Now()
-	instruction := actions(asOwner, openChannel, openAdmins, openBot, "Switch on "+banRight+".", save)
+	choose := openBot
 	if bot.Status != telegram.StatusAdministrator {
-		instruction = actions(asOwner, openChannel, openAdmins, "Tap \"Add Admin\" or \"Add Administrator\" and choose the bot.",
-			"Switch on "+postRight+".", "Switch on "+inviteRight+".", "Switch on "+banRight+".", save)
+		choose = "Tap \"Add Admin\" or \"Add Administrator\" and choose the bot."
 	}
-	err = g.person(ctx, personWithin, "the owner gives the bot the right to ban back", instruction,
+	err = g.person(ctx, personWithin, "the owner gives the bot the right to ban back", switchAllOn(choose),
 		func() error { return g.mayAll(ctx) })
 	if err != nil {
 		return "", err
@@ -679,9 +699,11 @@ func (g *guide) entersUntracked(ctx context.Context) (string, error) {
 		return "", err
 	}
 	g.restore = removeSecond
-	err = g.person(ctx, personWithin, "the second account joins by an ordinary link",
+	err = g.person(ctx, personWithin, "the second account enters the channel without the bot",
 		actions(asSecond, "Open this link: "+link.InviteLink, "Tap \"Join Channel\" or \"Join\", once.")+
-			"\nThe bot removes the account at once. That is the test; do not join again.",
+			oldChannel+
+			"\nIf that does not help either: as the OWNER, open the channel's \"Subscribers\", tap \"Add Subscribers\" (\"Add Members\", \"Add Users\") and add the second account, once."+
+			"\nThe bot removes the account at once. That is the test; do not enter again.",
 		func() error {
 			// More than one when the person joined again after all.
 			n, err := g.untrackedRemovals(ctx, g.live.account)
@@ -698,7 +720,7 @@ func (g *guide) entersUntracked(ctx context.Context) (string, error) {
 		return "", err
 	}
 	g.restore = ""
-	return "the untracked join was removed and audited", nil
+	return "the second account entered without the bot, was removed as an untracked member and audited", nil
 }
 
 // blocks sends alerts until one meets the block, then links the account

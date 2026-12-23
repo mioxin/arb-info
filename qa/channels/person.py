@@ -88,7 +88,7 @@ def play(step, link):
         press_start(OTHER if behaviour == "wrong-account" else ACCOUNT, link.partition("start=")[2])
     elif step == "the second account blocks the bot":
         refuse(403, "Forbidden: bot was blocked by the user", method="sendMessage", chat_id=ACCOUNT)
-    elif step == "the second account joins by an ordinary link":
+    elif step == "the second account enters the channel without the bot":
         join(link, ACCOUNT, False)
     elif step == "the second account asks to join through the bot's link":
         join(link, OWNER, True) if behaviour == "manual-approval" else request_join(link)
@@ -96,7 +96,7 @@ def play(step, link):
         rights(post=False)
         if behaviour == "stop":
             time.sleep(5)
-            os.kill(os.getppid(), signal.SIGTERM)
+            os.kill(run, signal.SIGTERM)
     elif step == "the owner switches the bot's right to post on":
         rights()
     elif step == "the owner switches the bot's right to ban off":
@@ -133,11 +133,12 @@ def follow(instructions):
             play(step[2], link[0] if link else "")
 
 
+run = os.getppid()  # run.sh; read once, a later parent would be another process
 double, path, behaviour = sys.argv[1:]
 try:
     if behaviour not in BEHAVIOURS:
         raise ValueError(f"QA_TELEGRAM_PERSON must be one of {', '.join(sorted(BEHAVIOURS))}")
     follow(path)
 except Exception:
-    os.kill(os.getppid(), signal.SIGTERM)  # or the run would wait for this step
+    os.kill(run, signal.SIGTERM)  # or the run would wait for this step
     raise

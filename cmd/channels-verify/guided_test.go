@@ -45,6 +45,9 @@ func TestExpectedMembers(t *testing.T) {
 			for id, status := range tc.members {
 				fake.SetMember(channel, id, status)
 			}
+			if tc.name == "empty" { // one failed count is repeated
+				fake.Queue(telegramtest.Fault{Method: "getChatMemberCount", Status: http.StatusBadGateway})
+			}
 			live := &liveEnv{token: testToken, channel: channel, account: account, apiURL: server.URL}
 			if err := expectedMembers(t.Context(), testClient(t, server.URL), live); (err == nil) != tc.ok {
 				t.Errorf("error %v", err)
