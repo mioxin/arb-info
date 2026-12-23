@@ -9,8 +9,8 @@ A number counts only together with its revision, load, machine and clock. Result
 | Run | Purpose | Length | Fields |
 | --- | --- | --- | --- |
 | Ramp | Find the highest rate that passes: every market sends 2, 4, 6, 8, then 10 updates/s | 10 min a step; the last passing step is repeated 3 times | `ramp.updates_per_s`, `step`, `repeat_last` |
-| Overload | See how the system degrades at twice the measured ceiling. The latency rules do not apply. Signals may be updated less often, but none may be shown after it expired, and every drop is counted | 5 min | `overload` |
-| Burst | Raise every venue to its documented rate with all assets in opportunity, and judge the recovery | 60 s in every 30 min, for 2 h | `burst` |
+| Overload | See how the system degrades at twice the measured ceiling. The latency rules do not apply. Signals may be updated less often, but none may be shown after it expired, and every drop is counted. Withdrawing all signals instead of updating them less often is a collapse, not a pass | 5 min | `overload` |
+| Burst | Raise every venue to its documented rate with all assets in opportunity, and judge freshness and recovery | 60 s in every 30 min, for 2 h | `burst` |
 | Soak | Show that a day at one rate stays within the rules | 30 min of warm-up, a 24 h window, 26 h in all | `soak` |
 
 - **Floor** (`ramp.floor`, 2 updates/s): the lowest acceptable rate. Below it the legs of a signal are often further apart than `max_leg_difference_ms` allows.
