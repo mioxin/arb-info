@@ -5,6 +5,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+# CHANNELS_ONLY=10,13 runs only those scenarios of the verifier, for local
+# work: the browser part is left out, and the run is no acceptance.
+partial=
+if [[ -n ${CHANNELS_ONLY:-} ]]; then
+    [[ -z ${CI:-} ]] || { echo "CHANNELS_ONLY is refused in CI: a partial run is no acceptance" >&2; exit 2; }
+    partial="PARTIAL RUN, no acceptance: scenarios $CHANNELS_ONLY only"
+fi
+
 root=${CHANNELS_EVIDENCE:-.omo/evidence/qa-channels}
 bin=build/qa-channels
 mkdir -p "$root" "$bin"
@@ -16,10 +24,10 @@ git rev-parse --verify HEAD > "$report/revision.txt"
 git status --porcelain > "$report/worktree-status.txt"
 cp qa/channels/topology.json qa/channels/feeds-*.json "$report/"
 
-free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+source qa/ports.sh
 secret() { openssl rand -hex 16; }
-export QA_PG_PORT=$(free_port) QA_REDIS_PORT=$(free_port) QA_NATS_PORT=$(free_port)
-export QA_WEB_PORT=$(free_port) QA_API_PORT=$(free_port) QA_FRONTEND_PORT=$(free_port)
+take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT
+take_ports QA_WEB_PORT QA_API_PORT QA_FRONTEND_PORT telegram_port
 export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
 (umask 077 && printf '7000000001:%s' "$(secret)" > "$runtime/bot-token")
 cat > "$secrets" <<END
@@ -87,6 +95,7 @@ cleanup() {
     rm -rf -- "$runtime"
     printf '%s\n' "$rc" > "$report/exit-code.txt"
     echo "evidence: $report"
+    [[ -z $partial ]] || echo "$partial"
     exit "$rc"
 }
 trap cleanup EXIT
@@ -138,18 +147,19 @@ redis="REDIS_URL=redis://127.0.0.1:$QA_REDIS_PORT/0"
 topology=TOPOLOGY_FILE=qa/channels/topology.json
 app_dsn=$(dsn arb_app "$QA_PG_APP_PASSWORD")
 
-telegram_port=$(free_port)
 "$bin/telegram-fake" -listen "127.0.0.1:$telegram_port" > "$report/telegram-fake.log" 2>&1 &
 pids+=("$!")
 wait_http telegram-fake "$!" "http://127.0.0.1:$telegram_port/control/calls"
 
-start arbitrage-engine "$(free_port)" arbitrage-engine "$nats" "$redis" "$topology" "POSTGRES_DSN=$app_dsn"
+take_ports port
+start arbitrage-engine "$port" arbitrage-engine "$nats" "$redis" "$topology" "POSTGRES_DSN=$app_dsn"
 engine=$started
 # One process per venue, so that a single venue can stop. The archive store
 # is not needed: its outage does not stop a feed (docs/decisions/archive.md).
 declare -A feed
 for venue in binance okx bybit; do
-    start "market-data-$venue" "$(free_port)" market-data "$nats" "MARKET_FEEDS=qa/channels/feeds-$venue.json" \
+    take_ports port
+    start "market-data-$venue" "$port" market-data "$nats" "MARKET_FEEDS=qa/channels/feeds-$venue.json" \
         ARCHIVE_S3_ENDPOINT=http://127.0.0.1:1 ARCHIVE_S3_BUCKET=none AWS_REGION=none \
         AWS_ACCESS_KEY_ID=none AWS_SECRET_ACCESS_KEY=none
     feed[$venue]=$started
@@ -157,7 +167,8 @@ done
 start api "$QA_API_PORT" api "$redis" "$topology" "POSTGRES_DSN=$app_dsn" TELEGRAM_BOT_USERNAME=qa_bot \
     API_TRUSTED_PROXIES=127.0.0.1/32 API_RATE_AUTH_PER_MINUTE=60
 notifier_dsn=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD")
-start notifier "$(free_port)" notifier "$nats" "POSTGRES_DSN=$notifier_dsn" \
+take_ports port
+start notifier "$port" notifier "$nats" "POSTGRES_DSN=$notifier_dsn" \
     "TELEGRAM_BOT_TOKEN_FILE=$runtime/bot-token" "TELEGRAM_API_URL=http://127.0.0.1:$telegram_port" \
     TELEGRAM_ALLOW_INSECURE_API_URL=1 "WEB_BASE_URL=$web"
 notifier=$started
@@ -165,25 +176,29 @@ wait_http traefik "" "$web/v1/clock"
 wait_http frontend "" "$web/"
 echo "PASS services"
 
-echo "== browser scenarios =="
-browser_ran=1
 status=0
-(
-    cd qa/channels/browser
-    CHANNELS_WEB_URL=$web \
-    CHANNELS_API_URL=http://127.0.0.1:$QA_API_PORT \
-    CHANNELS_TELEGRAM_URL=http://127.0.0.1:$telegram_port \
-    CHANNELS_BIN=$OLDPWD/$bin \
-    CHANNELS_REPORT=$report \
-    CHANNELS_SECRETS=$secrets \
-    CHANNELS_OKX_PID=${feed[okx]} \
-    CHANNELS_COMPOSE="docker compose -p $project -f $OLDPWD/qa/channels/compose.yaml" \
-    CHANNELS_CHROMIUM_PATH=$browser_path \
-    POSTGRES_DSN=$app_dsn \
-        npm test
-) > "$report/browser.log" 2>&1 || status=$?
-((status == 0)) || { echo "FAIL browser scenarios"; exit "$status"; }
-echo "PASS browser scenarios"
+if [[ -n $partial ]]; then
+    echo "$partial"
+else
+    echo "== browser scenarios =="
+    browser_ran=1
+    (
+        cd qa/channels/browser
+        CHANNELS_WEB_URL=$web \
+        CHANNELS_API_URL=http://127.0.0.1:$QA_API_PORT \
+        CHANNELS_TELEGRAM_URL=http://127.0.0.1:$telegram_port \
+        CHANNELS_BIN=$OLDPWD/$bin \
+        CHANNELS_REPORT=$report \
+        CHANNELS_SECRETS=$secrets \
+        CHANNELS_OKX_PID=${feed[okx]} \
+        CHANNELS_COMPOSE="docker compose -p $project -f $OLDPWD/qa/channels/compose.yaml" \
+        CHANNELS_CHROMIUM_PATH=$browser_path \
+        POSTGRES_DSN=$app_dsn \
+            npm test
+    ) > "$report/browser.log" 2>&1 || status=$?
+    ((status == 0)) || { echo "FAIL browser scenarios"; exit "$status"; }
+    echo "PASS browser scenarios"
+fi
 
 echo "== delivery fault scenarios =="
 # The verifier stops and restarts its own engine and notifier. The feeds and

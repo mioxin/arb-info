@@ -13,9 +13,9 @@ git rev-parse --verify HEAD > "$report/revision.txt"
 git status --porcelain > "$report/worktree-status.txt"
 cp qa/replay/feeds.json "$report/feeds.json"
 
-free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+source qa/ports.sh
 secret() { openssl rand -hex 16; }
-export QA_PG_PORT=$(free_port) QA_REDIS_PORT=$(free_port) QA_NATS_PORT=$(free_port) QA_S3_PORT=$(free_port) QA_VM_PORT=$(free_port)
+take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT QA_S3_PORT QA_VM_PORT
 export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
 export QA_S3_KEY=$(secret) QA_S3_SECRET=$(secret)
 project="arb-qa-replay-$$"

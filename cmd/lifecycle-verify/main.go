@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mioxin/arb-info/internal/access"
+	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
 type env struct {
@@ -73,8 +74,8 @@ type harness struct {
 	js     jetstream.JetStream
 	pool   *pgxpool.Pool
 	feed   *feeder
-	engine *process
-	api    *process
+	engine *qaproc.Process
+	api    *qaproc.Process
 	// key is the platform key the scenarios read the API with.
 	key    string
 	report []result
@@ -142,9 +143,9 @@ func seedReader(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 
 func (h *harness) close() {
 	h.feed.stop()
-	for _, p := range []*process{h.api, h.engine} {
+	for _, p := range []*qaproc.Process{h.api, h.engine} {
 		if p != nil {
-			p.stop()
+			p.Stop()
 		}
 	}
 	h.pool.Close()
@@ -170,12 +171,12 @@ func (h *harness) scenario(name, expected string, check func() (string, error)) 
 func (h *harness) run(ctx context.Context) (failed bool) {
 	var err error
 	if h.engine, err = h.startEngine(ctx, nil); err != nil {
-		h.engine.stop()
+		h.engine.Stop()
 		h.report = append(h.report, result{Scenario: "start", Expected: "engine ready", Observed: err.Error()})
 		return true
 	}
 	if h.api, err = h.startAPI(ctx); err != nil {
-		h.api.stop()
+		h.api.Stop()
 		h.report = append(h.report, result{Scenario: "start", Expected: "api ready", Observed: err.Error()})
 		return true
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mioxin/arb-info/internal/partition"
+	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
 // claimTimes reads when each of an instance's rows was last taken
@@ -30,17 +31,17 @@ func (h *harness) claimTimes(ctx context.Context, instance string) (map[string]t
 }
 
 // waitReleased waits until a process holds no row any more.
-func waitReleased(ctx context.Context, p *process, timeout time.Duration) error {
+func waitReleased(ctx context.Context, p *qaproc.Process, timeout time.Duration) error {
 	return waitUntil(ctx, timeout, func() (bool, error) {
-		st, err := p.partitions()
-		return err == nil && len(st.Rows) == 0, fmt.Errorf("%s still holds %d rows (%v)", p.name, len(st.Rows), err)
+		st, err := partitions(p)
+		return err == nil && len(st.Rows) == 0, fmt.Errorf("%s still holds %d rows (%v)", p.Name, len(st.Rows), err)
 	})
 }
 
 // sameNameEngine is scenario 10a.
 func (h *harness) sameNameEngine(ctx context.Context) (string, error) {
 	first := h.engines[engineB]
-	st, err := first.partitions()
+	st, err := partitions(first)
 	if err != nil {
 		return "", err
 	}
@@ -51,20 +52,20 @@ func (h *harness) sameNameEngine(ctx context.Context) (string, error) {
 	start := time.Now()
 	second, err := h.startEngine(ctx, engineB+"-2", engineB)
 	if err != nil {
-		second.stop()
+		second.Stop()
 		return "", err
 	}
 	if err := waitReleased(ctx, first, 5*time.Second); err != nil {
-		second.stop()
+		second.Stop()
 		return "", err
 	}
 	h.engines[engineB] = second
-	defer first.stop()
+	defer first.Stop()
 	claimed, err := h.claimTimes(ctx, engineB)
 	if err != nil {
 		return "", err
 	}
-	released, err := first.logLines(start, "row released", "ownership changed")
+	released, err := h.logLines(first, start, "row released", "ownership changed")
 	if err != nil {
 		return "", err
 	}
@@ -81,7 +82,7 @@ func (h *harness) sameNameEngine(ctx context.Context) (string, error) {
 		}
 		slowest = max(slowest, at.Sub(claimed[p]))
 	}
-	st, err = second.partitions()
+	st, err = partitions(second)
 	if err != nil {
 		return "", err
 	}
@@ -113,28 +114,28 @@ func (h *harness) sameNameConsumerHost(ctx context.Context) (string, error) {
 	start := time.Now()
 	second, err := h.startEngine(ctx, engineA+"-2", engineA)
 	if err != nil {
-		second.stop()
+		second.Stop()
 		return "", err
 	}
 	if err := waitReleased(ctx, first, 5*time.Second); err != nil {
-		second.stop()
+		second.Stop()
 		return "", err
 	}
 	h.engines[engineA] = second
-	defer first.stop()
+	defer first.Stop()
 	// Let the new holder pull for a while before judging the overlap.
 	if err := sleep(ctx, 5*time.Second); err != nil {
 		return "", err
 	}
-	stopped, err := first.logLines(start, "row released", "partition="+partition.Consumers)
+	stopped, err := h.logLines(first, start, "row released", "partition="+partition.Consumers)
 	if err != nil {
 		return "", err
 	}
-	acquired, err := second.logLines(start, "consumer role acquired")
+	acquired, err := h.logLines(second, start, "consumer role acquired")
 	if err != nil {
 		return "", err
 	}
-	displaced, err := second.logLines(start, "displaced consumer session stopped")
+	displaced, err := h.logLines(second, start, "displaced consumer session stopped")
 	if err != nil {
 		return "", err
 	}
@@ -147,10 +148,10 @@ func (h *harness) sameNameConsumerHost(ctx context.Context) (string, error) {
 	if handoff <= 0 {
 		return join(obs), errors.New("the second consumer host acquired the role before the first released it")
 	}
-	for _, p := range []*process{first, second} {
+	for _, p := range []*qaproc.Process{first, second} {
 		for _, needle := range []string{"stream sequence went back", "projection stream gap"} {
-			if lines, err := p.logLines(start, needle); err != nil || len(lines) > 0 {
-				return join(obs), fmt.Errorf("%s logged %q %d times (%v)", p.name, needle, len(lines), err)
+			if lines, err := h.logLines(p, start, needle); err != nil || len(lines) > 0 {
+				return join(obs), fmt.Errorf("%s logged %q %d times (%v)", p.Name, needle, len(lines), err)
 			}
 		}
 	}

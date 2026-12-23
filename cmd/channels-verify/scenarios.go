@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net/http"
 	"slices"
@@ -27,17 +28,42 @@ type scenario struct {
 	check func(context.Context) (string, error)
 }
 
+func (s scenario) number() string {
+	number, _, _ := strings.Cut(s.Scenario, ":")
+	return number
+}
+
+// allKnown refuses a selection that names a number no scenario has.
+func allKnown(only []string, checks []scenario) error {
+	for _, number := range only {
+		if !slices.ContainsFunc(checks, func(s scenario) bool { return s.number() == number }) {
+			return fmt.Errorf("CHANNELS_ONLY: there is no scenario %q", number)
+		}
+	}
+	return nil
+}
+
 // scenarios runs every check, also after a failure, so that the evidence
 // is complete. The numbers are those of the stage 10 plan. The lost
 // response is injected first and judged after its 60 s. Only scenarios that
 // leave the engine and the sender running may come between: once the episode
 // ends or the sender halts, nothing could repeat the send.
 func (h *harness) scenarios(ctx context.Context) bool {
-	lost, lostErr := h.loseResponse(ctx)
+	var lost lostSend
+	var lostErr error
 	checks := []scenario{
 		{result{Scenario: "7: 429",
 			Inputs:   "sendMessage answers 429 with retry_after 3 twice; max_age_ms 5000; the feed runs",
 			Expected: "sent at least 6 s after the first attempt, after the alert's first validity, as exactly one message"}, h.tooManyRequests},
+		{result{Scenario: "10: bot rights",
+			Inputs:   "a channel where the bot may not post, then a public one, then a private one with every right; then banChatMember answers \"not enough rights\" until it is cleared",
+			Expected: "no channel alert and the error on the admin's page in the first two, one message in the third; the removal shows revoke_failed, then completes and getChatMember confirms it"}, h.botRights},
+		{result{Scenario: "11: channel grant, identity and revocation",
+			Inputs:   "join requests from the bound account, another account and for another chat; an untracked join; a second account bound to the user; a blocked bot; the grant removed",
+			Expected: "only the bound account joins; the untracked one is removed and audited; the first account is out before the second may join; a blocked bot changes nothing; removed within 10 s with its link revoked"}, h.channelAccess},
+		{result{Scenario: "15: integration examples",
+			Inputs:   "docs/api/examples/rest.sh and wsclient with a platform key; a view change on wsclient's input; the key is revoked",
+			Expected: "rest.sh prints every section; wsclient prints a snapshot, consecutive changes, a new snapshot of the other view with its changes, and 4401 within 5 s of the revocation"}, h.examples},
 		{result{Scenario: "8: lost response",
 			Inputs:   "sendMessage takes effect, then the connection drops; the opportunity goes on",
 			Expected: "unknown in the user's log, exactly one message, no retry within 60 s, while other alerts of the same episode reach the same chat"},
@@ -56,15 +82,32 @@ func (h *harness) scenarios(ctx context.Context) bool {
 		{result{Scenario: "14: rejected token",
 			Inputs:   "every method answers 401 while three alerts are due, until just after a rejected getMe probe",
 			Expected: "the sender halts, the admin's channel page shows it, no alert becomes unknown; sending resumes within 60 s without a restart"}, h.rejectedToken},
+		{result{Scenario: "13: notifier failover",
+			Inputs:   "two notifiers with alerts due; (a) the leader's lock session is terminated, (b) the new leader is stopped with SIGSTOP during a send and resumed while alerts are due",
+			Expected: "the standby leads within 3 s and 8 s and its consumer advances within 20 s; the resumed process sends nothing; at most one message per delivery and per dedup key"}, h.failover},
 		{result{Scenario: "6: fee parity, deduplication and replay",
 			Inputs:   "max_age_ms 60000; per preset one rule between the two profits and one below both; then the durable is recreated before the first event the rules saw",
 			Expected: "the rule between fires for fee-low only, the rules below once per view, with the values of REST; the replay alerts nobody and replay_guarded grows"}, h.parityAndReplay},
 		{result{Scenario: "messages match the delivery log",
 			Inputs:   "every alert and sendMessage call of this run",
 			Expected: "one message per sent or unknown alert, none for any other"}, h.messagesMatchLog},
+		// Last: it takes the stand's notifier from the double to Telegram.
+		{result{Scenario: "17: live Telegram",
+			Inputs:   "QA_TELEGRAM_LIVE=1 with a test bot, a private test channel and an optional joined test account",
+			Expected: "the bot's rights and the channel's privacy are confirmed, one alert is sent, the account is removed"}, h.live},
+	}
+	if err := allKnown(h.env.only, checks); err != nil {
+		log.Printf("FAIL: %v", err)
+		return false
+	}
+	if h.env.selected("8") {
+		lost, lostErr = h.loseResponse(ctx)
 	}
 	passed := true
 	for _, s := range checks {
+		if !h.env.selected(s.number()) {
+			continue
+		}
 		var err error
 		s.Observed, err = s.check(ctx)
 		passed = h.record(s.result, err) && passed
@@ -210,7 +253,7 @@ func (h *harness) expiry(ctx context.Context) (string, error) {
 	if _, err := h.onlyDelivery(ctx, u, id, "retry_wait", alertWithin); err != nil {
 		return "", err
 	}
-	h.engine.stop()
+	h.engine.Stop()
 	d, expiredErr := h.onlyDelivery(ctx, u, id, "expired", 2*alertWithin)
 	// The other scenarios need the engine, whatever came of this one.
 	if err := errors.Join(expiredErr, h.startEngine(ctx, h.env.topology)); err != nil {
@@ -344,7 +387,7 @@ func (h *harness) rejectedToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	started, err := h.status(ctx)
+	started, err := status(ctx, h.notifier)
 	if err != nil {
 		return "", err
 	}
@@ -449,7 +492,7 @@ func (h *harness) rejectedToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	now, err := h.status(ctx)
+	now, err := status(ctx, h.notifier)
 	if err != nil {
 		return "", err
 	}
@@ -471,18 +514,14 @@ func (h *harness) rejectedToken(ctx context.Context) (string, error) {
 // senderState waits until the admin's channel page shows the state, and
 // returns the reason shown with it.
 func (h *harness) senderState(ctx context.Context, want string, within time.Duration) (string, error) {
-	var channel struct {
-		State string `json:"sender_state"`
-		Error string `json:"sender_error"`
-	}
-	err := waitUntil(ctx, within, "the admin sees the sender "+want, func() error {
-		err := h.api(ctx, h.admin, "GET", "/v1/admin/telegram/channel", nil, &channel, http.StatusOK)
-		if err == nil && channel.State != want {
-			err = fmt.Errorf("sender state %s", channel.State)
+	var page channelPage
+	err := waitUntil(ctx, within, "the admin sees the sender "+want, func() (err error) {
+		if page, err = h.channelPage(ctx); err == nil && page.SenderState != want {
+			err = fmt.Errorf("sender state %s", page.SenderState)
 		}
 		return err
 	})
-	return channel.Error, err
+	return page.SenderError, err
 }
 
 // --- 6
@@ -644,7 +683,7 @@ func alertText(web string, s engine.Signal, id int64) string {
 // from, moves the stored offset with it, and starts the notifier again. It
 // returns once the consumer has passed the stream's position at the stop.
 func (h *harness) replay(ctx context.Context, from uint64) (string, error) {
-	h.notifier.stop()
+	h.notifier.Stop()
 	stream, err := h.js.Stream(ctx, signals.StreamName)
 	if err != nil {
 		return "", err
@@ -669,12 +708,12 @@ func (h *harness) replay(ctx context.Context, from uint64) (string, error) {
 	if tag.RowsAffected() != 1 {
 		return "", errors.New("the notifier has no stored offset")
 	}
-	if err := h.startNotifier(ctx); err != nil {
+	if h.notifier, err = h.startNotifier(ctx, h.env.telegramURL); err != nil {
 		return "", err
 	}
 	var s notifierStatus
 	err = waitUntil(ctx, 2*alertWithin, "the replay is consumed", func() (err error) {
-		if s, err = h.status(ctx); err == nil && (s.ConsumerSeq == nil || uint64(*s.ConsumerSeq) <= info.State.LastSeq) {
+		if s, err = status(ctx, h.notifier); err == nil && (s.ConsumerSeq == nil || uint64(*s.ConsumerSeq) <= info.State.LastSeq) {
 			err = errors.New("the consumer is behind")
 		}
 		return err
@@ -684,7 +723,7 @@ func (h *harness) replay(ctx context.Context, from uint64) (string, error) {
 	}
 	// /status reads its counters before the position, so only a second
 	// answer surely counts every replayed event.
-	if s, err = h.status(ctx); err != nil {
+	if s, err = status(ctx, h.notifier); err != nil {
 		return "", err
 	}
 	observed := fmt.Sprintf("replay of %d events: replay_guarded %d, deliveries_inserted %d, expired_skipped %d, refresh_requests %d",

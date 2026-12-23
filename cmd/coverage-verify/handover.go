@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mioxin/arb-info/internal/lifecycle"
+	"github.com/mioxin/arb-info/internal/qaproc"
 	"github.com/mioxin/arb-info/internal/signals"
 )
 
@@ -82,16 +83,16 @@ func rowOf(st lifecycle.Status, p string) (lifecycle.HeldStatus, bool) {
 
 // waitServed waits until an engine serves a partition and returns its
 // epoch.
-func waitServed(ctx context.Context, e *process, p string, timeout time.Duration) (int64, error) {
+func waitServed(ctx context.Context, e *qaproc.Process, p string, timeout time.Duration) (int64, error) {
 	var epoch int64
 	err := waitUntil(ctx, timeout, func() (bool, error) {
-		st, err := e.partitions()
+		st, err := partitions(e)
 		if err != nil {
 			return false, err
 		}
 		r, ok := rowOf(st, p)
 		epoch = r.Epoch
-		return ok && r.Started, fmt.Errorf("%s does not serve %s yet", e.name, p)
+		return ok && r.Started, fmt.Errorf("%s does not serve %s yet", e.Name, p)
 	})
 	return epoch, err
 }
@@ -186,7 +187,7 @@ func (h *harness) reorderedHandover(ctx context.Context) (string, error) {
 	if err != nil {
 		return join(obs), err
 	}
-	if code, err := a.status("/ready", nil); code != 200 {
+	if code, err := status(a, "/ready", nil); code != 200 {
 		return join(obs), fmt.Errorf("engine-a not ready after the handover: %d %v", code, err)
 	}
 	return join(obs), nil
@@ -246,7 +247,7 @@ func (h *harness) waitRaiseServed(ctx context.Context, marker uint64, timeout ti
 		for _, api := range h.apis {
 			s, err := h.rest(ctx, api)
 			if err != nil || !afterRaise(s, epoch, cursor) {
-				return false, fmt.Errorf("%s at %s/%d, not yet at the raise %s/%d (%v)", api.name, s.Epoch, s.Cursor, epoch, cursor, err)
+				return false, fmt.Errorf("%s at %s/%d, not yet at the raise %s/%d (%v)", api.Name, s.Epoch, s.Cursor, epoch, cursor, err)
 			}
 		}
 		return true, nil
@@ -286,7 +287,7 @@ func (h *harness) watchNoOldEpisodes(ctx context.Context, p string, e int64, mar
 				}
 				for _, id := range s.episodes() {
 					if oldEpisode(id, p, e) {
-						return "", fmt.Errorf("%s serves %s at cursor %d after the raise at %d", api.name, id, s.Cursor, raiseCursor)
+						return "", fmt.Errorf("%s serves %s at cursor %d after the raise at %d", api.Name, id, s.Cursor, raiseCursor)
 					}
 				}
 				apiChecks++

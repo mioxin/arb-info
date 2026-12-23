@@ -19,6 +19,7 @@ import (
 	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/engine"
 	"github.com/mioxin/arb-info/internal/notify/telegramtest"
+	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
 const (
@@ -110,16 +111,30 @@ func (h *harness) member(ctx context.Context, name, role string, grants ...strin
 	return user{id: id.String(), session: session.Token}, h.secret("session", session.Token)
 }
 
-// subscriber is a member with the bot grant and a linked Telegram account,
-// whose confirmation message has arrived.
+// subscriber is a member with the bot grant and a linked Telegram account.
 func (h *harness) subscriber(ctx context.Context, name string, grants ...string) (user, error) {
 	u, err := h.member(ctx, name, access.RoleMember, append(grants, access.GrantBot)...)
 	if err != nil {
 		return u, err
 	}
+	return h.link(ctx, u)
+}
+
+func (h *harness) newAccount() int64 {
 	h.lastAccount++
+	return h.lastAccount
+}
+
+// update has the double deliver one update to the notifier.
+func (h *harness) update(ctx context.Context, kind string, content map[string]any) error {
 	h.lastUpdate++
-	u.chat = h.lastAccount
+	return h.control(ctx, "update", map[string]any{"update_id": h.lastUpdate, kind: content})
+}
+
+// link binds a new Telegram account to the user, in place of an earlier one,
+// and waits for its confirmation message.
+func (h *harness) link(ctx context.Context, u user) (user, error) {
+	u.chat = h.newAccount()
 	var issued struct {
 		Link string `json:"link"`
 	}
@@ -134,11 +149,10 @@ func (h *harness) subscriber(ctx context.Context, name string, grants ...string)
 	if err := h.secret("binding-token", token); err != nil {
 		return u, err
 	}
-	err = h.control(ctx, "update", map[string]any{"update_id": h.lastUpdate, "message": map[string]any{
-		"message_id": h.lastUpdate, "date": time.Now().Unix(), "text": "/start " + token,
-		"chat": map[string]any{"id": u.chat, "type": "private"},
-		"from": map[string]any{"id": u.chat, "is_bot": false, "first_name": "QA"},
-	}})
+	err = h.update(ctx, "message", map[string]any{
+		"message_id": 1, "date": time.Now().Unix(), "text": "/start " + token,
+		"chat": map[string]any{"id": u.chat, "type": "private"}, "from": telegramUser(u.chat),
+	})
 	if err != nil {
 		return u, err
 	}
@@ -151,7 +165,20 @@ func (h *harness) subscriber(ctx context.Context, name string, grants ...string)
 	})
 }
 
+func telegramUser(id int64) map[string]any {
+	return map[string]any{"id": id, "is_bot": false, "first_name": "QA"}
+}
+
 // --- rules and deliveries
+
+// scope is the path prefix of a user's own rules and deliveries. The admin
+// has the shared rules, which alert in the channel, and every delivery.
+func (h *harness) scope(u user) string {
+	if u.id == h.admin.id {
+		return "/v1/admin"
+	}
+	return "/v1"
+}
 
 // rule watches the synthetic ETH route in one view; its size is 100 USDT.
 // It returns the rule's ID.
@@ -159,7 +186,7 @@ func (h *harness) rule(ctx context.Context, u user, preset, threshold string) (s
 	var created struct {
 		ID string `json:"rule_id"`
 	}
-	err := h.api(ctx, u, "POST", "/v1/rules", map[string]any{
+	err := h.api(ctx, u, "POST", h.scope(u)+"/rules", map[string]any{
 		"preset_version": preset, "requested_quote": size, "assets": []string{eth},
 		"metric": "net_profit_quote", "threshold": threshold,
 	}, &created, http.StatusCreated)
@@ -183,7 +210,7 @@ func (h *harness) deliveries(ctx context.Context, u user) ([]delivery, error) {
 	var page struct {
 		Deliveries []delivery `json:"deliveries"`
 	}
-	err := h.api(ctx, u, "GET", "/v1/deliveries?limit=100", nil, &page, http.StatusOK)
+	err := h.api(ctx, u, "GET", h.scope(u)+"/deliveries?limit=100", nil, &page, http.StatusOK)
 	return page.Deliveries, err
 }
 
@@ -292,16 +319,21 @@ func messages(calls []telegramtest.Call) int {
 // --- the notifier
 
 type notifierStatus struct {
+	Role           string `json:"role"` // leader or standby
 	Terms          int64  `json:"leader_terms"`
-	ConsumerSeq    *int64 `json:"consumer_seq"`
+	ConsumerSeq    *int64 `json:"consumer_seq"` // stored, so the same on every process
+	Committed      int64  `json:"messages_committed"`
 	ReplayGuarded  int64  `json:"replay_guarded"`
 	ExpiredSkipped int64  `json:"expired_skipped"`
 	Inserted       int64  `json:"deliveries_inserted"`
 	Refreshes      int64  `json:"refresh_requests"`
 }
 
-func (h *harness) status(ctx context.Context) (notifierStatus, error) {
+func status(ctx context.Context, notifier *qaproc.Process) (notifierStatus, error) {
 	var s notifierStatus
-	err := request(ctx, "GET", h.notifier.base, "/status", "", nil, &s, http.StatusOK)
+	if notifier == nil { // an earlier scenario could not start it again
+		return s, errors.New("the notifier is not running")
+	}
+	err := request(ctx, "GET", notifier.Base, "/status", "", nil, &s, http.StatusOK)
 	return s, err
 }
