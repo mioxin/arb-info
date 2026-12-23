@@ -63,6 +63,9 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
       }
     });
     await Promise.all([page.goto("/"), mobile.goto("/")]);
+    // A page that connects after the start could miss the first revision.
+    await Promise.all([page, mobile].map((target) =>
+      expect(target.getByTestId("stream-status")).toHaveAttribute("data-status", "live", { timeout: 30000 })));
     await page.evaluate(async () => {
       const response = await fetch("/v1/start", { method: "POST" });
       if (!response.ok) throw new Error(`start status ${response.status}`);
@@ -80,16 +83,18 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
     const newMobileEpisodeCard = mobile.getByTestId(newEpisode);
     await expect(newEpisodeCard).toBeVisible({ timeout: 90000 });
     await expect(newMobileEpisodeCard).toBeVisible({ timeout: 90000 });
-    // Fees and the revision are in the expandable card. This episode stays
-    // unchanged for 36 s.
+    // Fees and the revision are in the expandable card. This episode stays for
+    // 24 s, until it expires.
     await newEpisodeCard.getByRole("button", { name: "Details" }).click();
     await expect(newEpisodeCard).toContainText("synthetic:USDT");
     await expect(newEpisodeCard).toContainText("revision 1");
-    // The first episode was withdrawn before the second one appeared.
+    // The first episode was withdrawn before the second one appeared, and
+    // nothing else was shown.
     for (const target of [page, mobile]) {
       const ids = await target.evaluate(() => (window as unknown as RecordingWindow).__rows.map((row) => row.id));
       const between = ids.slice(ids.lastIndexOf(firstEpisode) + 1, ids.indexOf(newEpisode));
       expect(new Set(between)).toEqual(new Set(["empty-state"]));
+      expect(new Set(ids)).toEqual(new Set(["empty-state", firstEpisode, newEpisode]));
     }
     releaseClock();
     await page.unroute("**/v1/clock");
