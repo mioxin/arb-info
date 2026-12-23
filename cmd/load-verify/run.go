@@ -227,6 +227,10 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (res stepResult, err e
 			if err := s.waitDrained(ctx, drainBetweenSteps); err != nil {
 				return res, err
 			}
+			// The next step would count what the engines have yet to log.
+			if err := s.waitEngines(ctx); err != nil {
+				return res, err
+			}
 		}
 		return res, err
 	}

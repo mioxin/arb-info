@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,9 @@ const (
 	// loginWithin is the longest a planned login takes: the request and the
 	// connection after it.
 	loginWithin = requestTimeout + dialTimeout
+	// loginEvery keeps the logins of the accounts apart. The API hashes only
+	// two passwords at a time and refuses a login that has to wait too long.
+	loginEvery = 500 * time.Millisecond
 	// slowPause is how long the slow client waits after every frame.
 	slowPause = time.Second
 	// lagEvery is the period of the client's measurement of its own delay.
@@ -133,23 +137,40 @@ func loopbackHTTP() *http.Client {
 	}}
 }
 
-// run keeps every stream connected until ctx ends.
+// run keeps every stream connected until ctx ends. The accounts log in one
+// after the other, at the start and again after reloginEvery.
 func (c *client) run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, s := range c.streams {
-		wg.Go(func() { c.keep(ctx, s) })
+		wg.Go(func() {
+			pause(ctx, c.turn(s.account))
+			c.keep(ctx, s)
+		})
 	}
 	wg.Go(func() { c.poll(ctx) })
 	wg.Go(func() { c.measureLag(ctx) })
 	wg.Go(func() {
 		every(ctx, c.reloginEvery, func(time.Time) {
-			for _, a := range c.accounts {
+			for i, a := range c.accounts {
+				if i > 0 {
+					pause(ctx, loginEvery)
+				}
 				a.finish(errRelogin)
 			}
 		})
 	})
 	wg.Wait()
 	c.http.CloseIdleConnections()
+}
+
+// turn is how long after the start an account logs in. An account that is
+// not the client's, the one of the browser, comes last.
+func (c *client) turn(a *account) time.Duration {
+	i := slices.Index(c.accounts, a)
+	if i < 0 {
+		i = len(c.accounts)
+	}
+	return time.Duration(i) * loginEvery
 }
 
 // live counts the streams that hold a state.

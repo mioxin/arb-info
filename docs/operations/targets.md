@@ -40,7 +40,10 @@ Latency covers only the events that arrive. A report therefore shows the eligibl
 
 ## Pass rules
 
-A functional run is judged by `samples_min`, `unexplained_drops`, `heartbeat_hole_max`, `restarts` and the rules below the table. An overload is judged by `current_share_min`, `unexplained_drops`, `heartbeat_hole_max`, `restarts` and expired signals.
+The table leaves out two kinds of run. Both are judged by `unexplained_drops`, `heartbeat_hole_max`, `restarts`, expired signals, invalid events and revisions that never were on the bus. In addition:
+
+- **Functional:** `samples_min`, dropped books, streams without samples, bus messages that the client missed, and the rules for a functional run below the table.
+- **Overload:** `current_share_min`.
 
 | Field in `rules` | Ramp step | Soak | Burst |
 | --- | --- | --- | --- |

@@ -159,6 +159,7 @@ type browser struct {
 // run keeps a page open until ctx ends. It opens a new one with a new login
 // as often as the streams log in again.
 func (b *browser) run(ctx context.Context) {
+	pause(ctx, b.client.turn(b.account))
 	down, reason := time.Now(), holeStart
 	for ctx.Err() == nil {
 		attempt := time.Now()

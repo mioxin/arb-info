@@ -29,13 +29,13 @@ A ramp climbs until a step fails; streams and markets that are not ready within 
 - PostgreSQL, NATS and the object store in containers with volumes on the disk; Redis in memory; the web workspace; Traefik as the one HTTPS origin.
 - As processes: one market-data service per venue, two engines, the API, and the notifier without a bot token, so that it evaluates one rule per view and sends nothing.
 - As clients: 100 streams of 20 accounts, spread over the three sizes. One of them reads one message a second and is reported on its own. A reader of the REST snapshot, and one page of the workspace in Chromium with an account of its own.
-- Every account logs in again after `relogin_every`. The hole this makes in its streams is recorded and not expected to hold samples.
+- The accounts log in one after the other, 500 ms apart, because the API hashes only two passwords at a time. Every account logs in again after `relogin_every`. The hole this makes in its streams is recorded and not expected to hold samples.
 
 ### Another disk
 
 With `LOAD_DATA` the run puts the three volumes into a directory of its own there. It removes this directory at the end and touches nothing else. The environment record then describes that disk. Compare a ceiling only with runs on the same storage. On a slow file system such a run measures the bytes of a stored event, not the throughput.
 
-The file system must keep Unix owners and modes, which NTFS does not; the run refuses it. Such a disk can hold an ext4 image file that is mounted before the run. The record then also names the file system that holds the image, and the free space is watched inside the image and on the disk under it.
+The path may hold only the letters A to Z and a to z, digits and `/ . _ -`. The file system must keep Unix owners and modes, which NTFS does not; the run refuses it. Such a disk can hold an ext4 image file that is mounted before the run. The record then also names the file system that holds the image, and the free space is watched inside the image and on the disk under it.
 
 ## Results
 

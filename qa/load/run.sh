@@ -23,10 +23,15 @@ mkdir -p "$root" "$bin"
 
 die() { echo "load run: $*" >&2; exit 1; }
 disk() { df --output="$1" "$2" | tail -n 1 | tr -d ' '; }
+if [[ -n ${LOAD_DATA:-} ]]; then
+    [[ -d $LOAD_DATA ]] || die "LOAD_DATA is not a directory"
+    # Others would break the mounts, or the replacement of the path in the evidence.
+    [[ $LOAD_DATA$(realpath "$LOAD_DATA") != *[!A-Za-z0-9/._-]* ]] ||
+        die "the path of LOAD_DATA may hold only the letters A to Z and a to z, digits and / . _ -"
+fi
 docker_root=$(docker info --format '{{.DockerRootDir}}')
 watched=("$(realpath "$root")" "$docker_root")
 if [[ -n ${LOAD_DATA:-} ]]; then
-    [[ -d $LOAD_DATA ]] || die "LOAD_DATA is not a directory"
     watched+=("$(realpath "$LOAD_DATA")")
     # A sparse image can outgrow the disk that its file lies on.
     if [[ $(disk source "$LOAD_DATA") == /dev/loop* ]]; then

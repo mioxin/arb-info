@@ -99,20 +99,24 @@ func TestFrozenPage(t *testing.T) {
 	}
 }
 
-// TestBrowserOutageAfterPlannedLogin replaces the probe: its first page
-// works, the next two end at once.
-func TestBrowserOutageAfterPlannedLogin(t *testing.T) {
+// fakeNode replaces the probe by a shell script, which has a directory of
+// its own in $DIR.
+func fakeNode(t *testing.T, script string) {
+	t.Helper()
 	dir := t.TempDir()
-	script := `#!/bin/sh
-echo x >> "` + dir + `/runs"
-case $(wc -l < "` + dir + `/runs") in 2|3) exit 1 ;; esac
-echo "{\"event\":\"live\",\"at_ms\":$(date +%s%3N)}"
-cat > /dev/null
-`
-	if err := os.WriteFile(filepath.Join(dir, "node"), []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "node"), []byte("#!/bin/sh\nDIR='"+dir+"'\n"+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// The first page works, the next two end at once.
+func TestBrowserOutageAfterPlannedLogin(t *testing.T) {
+	fakeNode(t, `echo x >> "$DIR/runs"
+case $(wc -l < "$DIR/runs") in 2|3) exit 1 ;; esac
+echo "{\"event\":\"live\",\"at_ms\":$(date +%s%3N)}"
+cat > /dev/null
+`)
 	p := loadProfile(t)
 	p.Clients.WebSocket = 0
 	b := &browser{

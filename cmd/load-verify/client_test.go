@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -23,11 +24,16 @@ type fakeAPI struct {
 	scripts []func(*fakeConn)
 
 	mu     sync.Mutex
-	logins int
-	valid  string // the session that is accepted
+	logins []login
+	valid  map[string]bool // the sessions that are accepted
 	opened int
 	// refuse is how many streams are turned away after the first one.
 	refuse int
+}
+
+type login struct {
+	name string
+	at   time.Time
 }
 
 type fakeConn struct {
@@ -39,20 +45,25 @@ type fakeConn struct {
 }
 
 func newFakeAPI(t *testing.T, scripts ...func(*fakeConn)) *fakeAPI {
-	f := &fakeAPI{scripts: scripts}
+	f := &fakeAPI{scripts: scripts, valid: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		var user struct{ Username string }
+		if err := json.NewDecoder(r.Body).Decode(&user); err != nil {
+			t.Error(err)
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		f.logins++
-		f.valid = fmt.Sprintf("session-%d", f.logins)
-		http.SetCookie(w, &http.Cookie{Name: access.SecureCookie, Value: f.valid, Path: "/", Secure: true})
+		f.logins = append(f.logins, login{user.Username, time.Now()})
+		token := fmt.Sprintf("session-%d", len(f.logins))
+		f.valid[token] = true
+		http.SetCookie(w, &http.Cookie{Name: access.SecureCookie, Value: token, Path: "/", Secure: true})
 	})
 	allowed := func(w http.ResponseWriter, r *http.Request) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		c, err := r.Cookie(access.SecureCookie)
-		if err != nil || c.Value != f.valid {
+		if err != nil || !f.valid[c.Value] {
 			w.WriteHeader(http.StatusUnauthorized)
 			return false
 		}
@@ -98,11 +109,11 @@ func newFakeAPI(t *testing.T, scripts ...func(*fakeConn)) *fakeAPI {
 	return f
 }
 
-// revoke makes the server refuse the current session.
+// revoke makes the server refuse the sessions so far.
 func (f *fakeAPI) revoke() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.valid = ""
+	clear(f.valid)
 }
 
 // testSignal is a revision whose two books are new and left the exchange at
@@ -243,8 +254,8 @@ func TestSkippedCursorStartsAgain(t *testing.T) {
 	if ev := s.follower.events; ev.CursorBreaks != 1 || ev.Snapshots != 2 || ev.Timed != 1 {
 		t.Errorf("events %+v, want one break and a new snapshot", ev)
 	}
-	if got := reasons(s); len(got) != 2 || got[1] != holeCursor || api.logins != 1 {
-		t.Errorf("holes %v after %d logins, want the cursor break in the same session", got, api.logins)
+	if got := reasons(s); len(got) != 2 || got[1] != holeCursor || len(api.logins) != 1 {
+		t.Errorf("holes %v after %d logins, want the cursor break in the same session", got, len(api.logins))
 	}
 }
 
@@ -259,8 +270,8 @@ func TestExpiredSessionLogsInAgain(t *testing.T) {
 		close(finished)
 		conn.hold()
 	})
-	if got := reasons(c.streams[0]); len(got) != 2 || got[1] != holeSession || api.logins < 2 {
-		t.Errorf("holes %v after %d logins, want one ended session and a new login", got, api.logins)
+	if got := reasons(c.streams[0]); len(got) != 2 || got[1] != holeSession || len(api.logins) < 2 {
+		t.Errorf("holes %v after %d logins, want one ended session and a new login", got, len(api.logins))
 	}
 }
 
@@ -279,6 +290,48 @@ func TestPlannedLogin(t *testing.T) {
 	}
 	if ev := c.streams[0].follower.events; ev.CursorBreaks != 0 || ev.Invalid != 0 {
 		t.Errorf("events %+v: a planned login is no fault", ev)
+	}
+}
+
+func TestLoginsAreSpread(t *testing.T) {
+	fakeNode(t, `echo "{\"event\":\"live\",\"at_ms\":$(date +%s%3N)}"
+cat > /dev/null
+`)
+	api := newFakeAPI(t, func(conn *fakeConn) {
+		conn.snapshot()
+		conn.hold()
+	})
+	p := loadProfile(t)
+	p.Clients.WebSocket, p.Clients.PerAccount, p.Clients.Slow = 6, 2, 0
+	accounts := []*account{{name: "a"}, {name: "b"}, {name: "c"}}
+	c := newClient(api.URL, p, accounts, []topology.View{{PresetVersion: "p", RequestedQuote: "100"}}, 2*time.Second)
+	page := &browser{
+		client: c, account: &account{name: "page"},
+		renders: newRenders(func(string, int64) (start, bool) { return start{}, false }, 400, 800),
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 3900*time.Millisecond) // two logins of each account
+	defer stop()
+	var clients sync.WaitGroup
+	clients.Go(func() { c.run(ctx) })
+	clients.Go(func() { page.run(ctx) })
+	clients.Wait()
+
+	var names []string
+	for i, l := range api.logins {
+		names = append(names, l.name)
+		if i > 0 && l.at.Sub(api.logins[i-1].at) < loginEvery/2 {
+			t.Errorf("login %d of %s came %v after the one before", i+1, l.name, l.at.Sub(api.logins[i-1].at))
+		}
+	}
+	if want := []string{"a", "b", "c", "page", "a", "b", "c", "page"}; !slices.Equal(names, want) {
+		t.Errorf("logins of %v, want %v", names, want)
+	}
+	for i, s := range c.streams {
+		if got := reasons(s); !slices.Equal(got, []string{holeStart, holeRelogin}) {
+			t.Errorf("stream %d: holes %v, want the start and one planned login", i, got)
+		} else if h := s.holes[1]; h.to.Sub(h.from) > loginEvery {
+			t.Errorf("stream %d: the planned login took %v, with the wait for the other accounts", i, h.to.Sub(h.from))
+		}
 	}
 }
 
