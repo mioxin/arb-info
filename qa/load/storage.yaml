@@ -1,0 +1,10 @@
+# Added to compose.yaml when LOAD_STORAGE is set: the write-ahead log and the
+# database arb live in a directory of the host. The rest of the cluster stays
+# in its volume, because PostgreSQL requires a data directory with an owner
+# and mode of its own, which not every file system can keep.
+services:
+  postgres:
+    environment:
+      POSTGRES_INITDB_WALDIR: /storage/wal
+    volumes:
+      - {type: bind, source: "${LOAD_STORAGE_DIR:?}", target: /storage}

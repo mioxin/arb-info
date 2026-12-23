@@ -31,20 +31,24 @@ type results struct {
 	Mode  string `json:"mode"`
 	Label string `json:"label"`
 	// Pinned: the system and the clients ran on threads of their own.
-	Pinned        bool           `json:"pinned"`
-	SystemThreads int            `json:"system_threads"`
-	Ceiling       *ceilingResult `json:"ceiling,omitempty"` // of a ramp
-	Steps         []stepResult   `json:"steps"`
+	Pinned        bool `json:"pinned"`
+	SystemThreads int  `json:"system_threads"`
+	// Ceiling of a ramp is null until a step has held all its repeats.
+	Ceiling *ceilingResult `json:"ceiling"`
+	Steps   []stepResult   `json:"steps"`
 	// NotMeasured names what a reader could miss, with the reason.
 	NotMeasured []string `json:"not_measured"`
 
 	dir string
 }
 
+// ceilingResult is the highest step that passed and held all its repeats.
 type ceilingResult struct {
-	UpdatesPerS int `json:"updates_per_s"`
-	Repeated    int `json:"repeats_passed"`
-	Repeats     int `json:"repeats"`
+	UpdatesPerS int     `json:"updates_per_s"`
+	Repeats     int     `json:"repeats"`
+	CPUFree     float64 `json:"system_cpu_free"` // the least of the step and its repeats
+	// GoalMet: the ceiling reaches ramp.goal with ramp.cpu_free left.
+	GoalMet bool `json:"goal_met"`
 }
 
 func newResults(dir string, p loadprofile.Profile, mode string, pinned bool) *results {
@@ -67,7 +71,9 @@ type stepResult struct {
 	From        time.Time `json:"from"`
 	To          time.Time `json:"to"`
 	Passed      bool      `json:"passed"`
-	Findings    []finding `json:"findings"`
+	// NotReady says why the step had no window; nothing else is measured then.
+	NotReady string    `json:"not_ready,omitempty"`
+	Findings []finding `json:"findings"`
 
 	Input   inputResult            `json:"input"`
 	Signals signalResult           `json:"signals"`
@@ -105,7 +111,7 @@ type signalResult struct {
 	// in time.
 	PublishedShare *float64 `json:"published_share"`
 	Seen           events   `json:"seen"`
-	Merged         int64    `json:"merged"`
+	Merged         *int64   `json:"merged"` // null: no counter exists
 	// Slow is the slow client, which is in no other number of the streams.
 	Slow            events `json:"slow_client"`
 	SlowDisconnects int    `json:"slow_client_disconnects"`
@@ -186,9 +192,9 @@ type storageResult struct {
 }
 
 type ownResult struct {
-	Lag        *histogram `json:"lag"`
-	Cores      float64    `json:"cores"`
-	BusDropped int        `json:"bus_messages_missed"`
+	Lag       *histogram `json:"lag"`
+	Cores     float64    `json:"cores"`
+	BusMissed int        `json:"bus_messages_missed"`
 }
 
 // window is everything observed while a step was measured.
@@ -202,7 +208,7 @@ type window struct {
 	coverageLoss  float64
 	offline       []*stream // at the end of the window
 	clientCPU     time.Duration
-	busDropped    int
+	busMissed     int
 	drained       bool
 	drainedIn     time.Duration
 }
@@ -216,6 +222,11 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 		nominal = p.BurstInput(plan.rate, w.from, w.to)
 	}
 	published := w.after.Published - w.before.Published
+	var excused []interval
+	if plan.kind == kindBurst {
+		excused = recovering(p, w.from, w.to)
+	}
+	w.client.rest.CurrentShare = currentShare(w.client.rest.polls, w.from, w.to, p.Clients.RestEvery, expected.SignalsPerView, excused)
 	res := stepResult{
 		Name: plan.name, Kind: plan.kind, UpdatesPerS: plan.rate, From: w.from.UTC(), To: w.to.UTC(),
 		Input: inputResult{
@@ -223,14 +234,14 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 			CoverageLoss: w.coverageLoss, ExpectedLoss: expected.CoverageLoss,
 		},
 		REST: w.client.rest, Holes: map[string]holeResult{}, Backlog: map[string]stageResult{}, Usage: map[string]usageResult{},
-		Client: ownResult{Lag: w.client.lag, Cores: w.clientCPU.Seconds() / seconds, BusDropped: w.busDropped},
+		Client: ownResult{Lag: w.client.lag, Cores: w.clientCPU.Seconds() / seconds, BusMissed: w.busMissed},
 	}
 	latency := newLatencies(p.Rules.ReportShareMS, p.Rules.P95MS)
 	m := measured{
 		InputShare: ptr(float64(published) / nominal), PlannedLogins: math.MaxInt64, CoverageExtra: w.coverageLoss - expected.CoverageLoss,
-		HeartbeatHole: w.sampler.hole, Restarts: int64(w.sampler.restarts), CurrentShare: w.client.rest.currentShare(),
-		ClientLag: time.Duration(w.client.lag.quantile(0.99) * float64(time.Millisecond)), BusMissed: int64(w.busDropped),
-		Merged: 0, // the engines have no merging; see NotMeasured
+		HeartbeatHole: w.sampler.hole, Restarts: int64(w.sampler.restarts), CurrentShare: res.REST.CurrentShare,
+		RESTErrors: res.REST.Errors, ClientLag: time.Duration(w.client.lag.quantile(0.99) * float64(time.Millisecond)),
+		BusMissed: int64(w.busMissed),
 	}
 
 	// The streams.
@@ -250,7 +261,7 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 		onBus := w.views[s.view]
 		res.Signals.Eligible += onBus.Upserts
 		res.Drops.MissingAtUsers += max(0, ev.Skipped-onBus.Skipped)
-		if ev.Timed == 0 || slices.Contains(w.offline, s) {
+		if ev.TimedCurrent == 0 || slices.Contains(w.offline, s) {
 			m.SilentStreams++
 		}
 		logins := int64(0)
@@ -278,6 +289,7 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 		res.Browser = w.page.renders
 		res.Latency.RenderShare = sharesOf(res.Browser.Latency, p.Rules)
 		m.ExpiredShown += res.Browser.Expired
+		m.UnknownShown, m.TimedRenders = res.Browser.Unknown, res.Browser.Timed
 		if res.Browser.Timed > 0 {
 			m.RenderWithinP95 = ptr(res.Latency.RenderShare.P95)
 		}
@@ -285,8 +297,10 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 	if measuring := len(w.client.streams) - p.Clients.Slow; plan.kind != kindBurst && measuring > 0 {
 		res.Signals.PublishedShare = ptr(float64(res.Signals.Eligible) / (expected.UpsertsPerS * seconds * float64(measuring)))
 	}
-	res.Hours = r.hours(plan, w, latency)
-	m.Samples = lowestShare(res.Hours, elapsed)
+	m.Published = res.Signals.PublishedShare
+	var whole hourSlice
+	whole, res.Hours = r.slices(plan, w, latency)
+	m.Samples = lowestShare(append([]hourSlice{whole}, res.Hours...), elapsed)
 
 	// Losses.
 	d := &res.Drops
@@ -303,10 +317,6 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 
 	// The stages.
 	keeps := streamWindow(w.before.Stream, w.after.Stream, elapsed)
-	var excused []interval
-	if plan.kind == kindBurst {
-		excused = recovering(p, w.from, w.to)
-	}
 	for _, name := range consumerNames {
 		ages := w.sampler.ages[name]
 		above := longestAbove(ages, p.Rules.BacklogAge.Max, excused)
@@ -328,6 +338,7 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 		res.Cores += u.cores()
 	}
 	res.CPUFree = w.sampler.idle.cores() / float64(r.results.SystemThreads)
+	m.CPUFree = res.CPUFree
 	res.Storage = storageResult{
 		DatabaseBytes: w.after.Database - w.before.Database, WALBytes: w.after.WAL - w.before.WAL,
 		ArchiveBytes: w.after.Archive - w.before.Archive, StreamKeepsS: keeps.Seconds(),
@@ -341,8 +352,9 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 	return res
 }
 
-// hours cuts the window at the full hours of the clock.
-func (r *runner) hours(plan stepPlan, w window, latency *latencies) []hourSlice {
+// slices compares the samples with the expected ones, for the whole window
+// and for its parts between the full hours of the clock.
+func (r *runner) slices(plan stepPlan, w window, latency *latencies) (whole hourSlice, hours []hourSlice) {
 	p, expected := r.profile, r.profile.Expect(plan.rate)
 	share := func(n int64, of float64) *float64 {
 		if plan.kind == kindBurst || of <= 0 {
@@ -350,39 +362,42 @@ func (r *runner) hours(plan stepPlan, w window, latency *latencies) []hourSlice 
 		}
 		return ptr(float64(n) / of)
 	}
-	var out []hourSlice
+	cut := func(from, to time.Time, api *histogram, rest int64, render *histogram) hourSlice {
+		seconds := to.Sub(from).Seconds()
+		streamSeconds := 0.0
+		for _, s := range w.client.streams {
+			if !s.slow {
+				streamSeconds += seconds - loginTime(s.holes, from, to).Seconds()
+			}
+		}
+		slice := hourSlice{
+			From: from.UTC(), Seconds: seconds,
+			API: api.n, APIShare: share(api.n, expected.UpsertsPerS*streamSeconds), APIWithin: sharesOf(api, p.Rules),
+			REST: rest, RESTShare: share(rest, seconds/p.Clients.RestEvery.Seconds()),
+		}
+		if w.page != nil {
+			if render != nil {
+				slice.Render = render.n
+			}
+			slice.RenderShare = share(slice.Render, expected.RendersPerS*(seconds-loginTime(w.page.holes, from, to).Seconds()))
+		}
+		return slice
+	}
+	shown := &renders{}
+	if w.page != nil {
+		shown = w.page.renders
+	}
 	for h := w.from.Unix() / 3600; h <= w.to.Unix()/3600; h++ {
-		start := time.Unix(h*3600, 0).UTC()
-		from, to := start, start.Add(time.Hour)
+		from, to := time.Unix(h*3600, 0), time.Unix((h+1)*3600, 0)
 		if from.Before(w.from) {
 			from = w.from
 		}
 		if to.After(w.to) {
 			to = w.to
 		}
-		seconds := to.Sub(from).Seconds()
-		streamSeconds := 0.0
-		for _, s := range w.client.streams {
-			if !s.slow {
-				streamSeconds += seconds - downtime(s.holes, from, to, holeRelogin).Seconds()
-			}
-		}
-		api := latency.hour(h)
-		slice := hourSlice{
-			From: start, Seconds: seconds,
-			API: api.n, APIShare: share(api.n, expected.UpsertsPerS*streamSeconds), APIWithin: sharesOf(api, p.Rules),
-			REST: w.client.rest.Hours[h], RESTShare: share(w.client.rest.Hours[h], seconds/p.Clients.RestEvery.Seconds()),
-		}
-		if w.page != nil {
-			if shown := w.page.renders.Hours[h]; shown != nil {
-				slice.Render = shown.n
-			}
-			slice.RenderShare = share(slice.Render,
-				expected.RendersPerS*(seconds-downtime(w.page.holes, from, to, holeRelogin).Seconds()))
-		}
-		out = append(out, slice)
+		hours = append(hours, cut(from, to, latency.hour(h), w.client.rest.Hours[h], shown.Hours[h]))
 	}
-	return out
+	return cut(w.from, w.to, latency.Total, w.client.rest.Answers, shown.Latency), hours
 }
 
 // lowestShare is the lowest share of the expected samples in any slice that
@@ -407,8 +422,8 @@ func lowestShare(hours []hourSlice, elapsed time.Duration) *float64 {
 // ceiling fail by design.
 func (r *results) verdict() error {
 	if r.Mode == kindRamp {
-		if c := r.Ceiling; c.Repeated < c.Repeats {
-			return fmt.Errorf("the ceiling of %d updates/s held in only %d of %d repeats", c.UpdatesPerS, c.Repeated, c.Repeats)
+		if r.Ceiling == nil {
+			return errors.New("the ramp has no ceiling; see summary.txt")
 		}
 		return nil
 	}
@@ -429,7 +444,14 @@ func (r *results) write() error {
 	var text bytes.Buffer
 	fmt.Fprintf(&text, "%s run, %s input, %d threads for the system, pinned: %v\n", r.Mode, r.Label, r.SystemThreads, r.Pinned)
 	if c := r.Ceiling; c != nil {
-		fmt.Fprintf(&text, "ceiling: %d updates/s in every market, held in %d of %d repeats\n", c.UpdatesPerS, c.Repeated, c.Repeats)
+		goal := "met"
+		if !c.GoalMet {
+			goal = "not met"
+		}
+		fmt.Fprintf(&text, "ceiling: %d updates/s in every market, held in all %d repeats, at least %.0f %% of the CPU free; goal %s\n",
+			c.UpdatesPerS, c.Repeats, 100*c.CPUFree, goal)
+	} else if r.Mode == kindRamp {
+		fmt.Fprintln(&text, "ceiling: none, no step has held all its repeats")
 	}
 	for _, s := range r.Steps {
 		s.print(&text)
@@ -445,6 +467,10 @@ func (s stepResult) print(w io.Writer) {
 		verdict = "FAIL"
 	}
 	fmt.Fprintf(w, "\n%s %s: %d updates/s in every market, %v\n", verdict, s.Name, s.UpdatesPerS, s.To.Sub(s.From).Round(time.Second))
+	if s.NotReady != "" {
+		fmt.Fprintf(w, "  %s\n", s.NotReady)
+		return
+	}
 	t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	row := func(cells ...string) { fmt.Fprintln(t, "  "+strings.Join(cells, "\t")) }
 	row("input", fmt.Sprintf("%.1f of %.1f updates/s", s.Input.Achieved, s.Input.Nominal))
@@ -459,7 +485,9 @@ func (s stepResult) print(w io.Writer) {
 		}
 		row(cells...)
 	}
+	seen := s.Signals.Seen
 	latency("exchange to API", s.Latency.API, &s.Latency.APIShares)
+	row("  eligible, not seen", fmt.Sprintf("%d of %d events, in no latency", max(0, s.Signals.Eligible-seen.Upserts), s.Signals.Eligible))
 	latency("  to calculated", s.Latency.Engine, nil)
 	latency("  calculated to API", s.Latency.Delivery, nil)
 	if s.Browser != nil {
@@ -467,12 +495,14 @@ func (s stepResult) print(w io.Writer) {
 	}
 	latency("REST age", s.REST.Age, nil)
 	row("REST answers", fmt.Sprintf("%d, %d without a current signal, %d errors", s.REST.Answers, s.REST.Empty, s.REST.Errors))
+	if share := s.REST.CurrentShare; share != nil {
+		row("  current signals", fmt.Sprintf("%.1f %% of the expected ones", 100**share))
+	}
 	if share := s.Signals.PublishedShare; share != nil {
 		row("engines", fmt.Sprintf("published %.1f %% of the expected signals", 100**share))
 	}
-	seen := s.Signals.Seen
-	row("events", fmt.Sprintf("%d eligible, %d seen, %d of them expired on arrival, %d refreshes, %d skipped, %d invalid, %d merged",
-		s.Signals.Eligible, seen.Upserts, seen.LateExpired, seen.Refreshes, seen.Skipped, seen.Invalid, s.Signals.Merged))
+	row("events", fmt.Sprintf("%d eligible, %d seen, %d of them expired on arrival, %d refreshes, %d skipped, %d invalid",
+		s.Signals.Eligible, seen.Upserts, seen.LateExpired, seen.Refreshes, seen.Skipped, seen.Invalid))
 	row("drops", fmt.Sprintf("%d book states, %d events of the publisher, %d unexplained", s.Drops.BookStates, s.Drops.Publisher, s.Drops.Unexplained))
 	for _, name := range slices.Sorted(maps.Keys(s.Backlog)) {
 		b := s.Backlog[name]
@@ -492,14 +522,6 @@ func (s stepResult) print(w io.Writer) {
 		row(f.Verdict, f.Rule, value, f.Limit)
 	}
 	_ = t.Flush() // the writer is a buffer or the terminal
-}
-
-// currentShare is the share of the requests answered with a current signal.
-func (r restResult) currentShare() float64 {
-	if r.Answers == 0 {
-		return 0
-	}
-	return float64(r.Answers-r.Empty) / float64(r.Answers+r.Errors)
 }
 
 func ptr(f float64) *float64 { return &f }

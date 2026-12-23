@@ -31,6 +31,7 @@ type bus struct {
 	browserView topology.View
 	starts      map[revision]start
 	pruned      time.Time
+	unreadable  int // messages
 }
 
 // published counts the events of one view in the window.
@@ -75,7 +76,7 @@ func (b *bus) subscribe(nc *nats.Conn) error {
 			return err
 		}
 		b.subs = append(b.subs, sub)
-		// Some seconds of a burst; a loss is counted by dropped.
+		// Some seconds of a burst; a loss is counted by missed.
 		if err := sub.SetPendingLimits(1<<16, 1<<28); err != nil {
 			b.close()
 			return err
@@ -90,8 +91,12 @@ func (b *bus) close() {
 	}
 }
 
-// dropped counts the messages this observer was too slow for.
-func (b *bus) dropped() (n int, err error) {
+// missed counts the messages this observer was too slow for or could not
+// read.
+func (b *bus) missed() (n int, err error) {
+	b.mu.Lock()
+	n = b.unreadable
+	b.mu.Unlock()
 	for _, s := range b.subs {
 		d, dropErr := s.Dropped()
 		n, err = n+d, errors.Join(err, dropErr)
@@ -148,11 +153,13 @@ func (b *bus) onBook(data []byte, at time.Time) {
 		BaseAssetID string `json:"base_asset_id"`
 		Quality     string `json:"quality"`
 	}
-	if json.Unmarshal(data, &st) != nil {
-		return
-	}
+	err := json.Unmarshal(data, &st)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err != nil {
+		b.unreadable++
+		return
+	}
 	key := st.Venue + "|" + st.BaseAssetID
 	m := b.markets[key]
 	if m == nil {
@@ -169,11 +176,13 @@ func (b *bus) onBook(data []byte, at time.Time) {
 
 func (b *bus) onMutation(data []byte, at time.Time) {
 	var m mutation
-	if json.Unmarshal(data, &m) != nil {
-		return
-	}
+	err := json.Unmarshal(data, &m)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err != nil {
+		b.unreadable++
+		return
+	}
 	if m.Signal == nil {
 		if prev := b.episodes[m.EpisodeID]; prev != nil {
 			b.count(viewOf(prev), 0, m.Revision-prev.Revision-1)

@@ -34,7 +34,8 @@ type settings struct {
 	compose             []string
 	archive             []string // environment of market-data
 	minFreeBytes        int64
-	pinned              bool // the system and the clients have threads of their own
+	disks               []string // a directory on each disk that the run can fill
+	pinned              bool     // the system and the clients have threads of their own
 }
 
 func loadSettings() (settings, error) {
@@ -52,6 +53,7 @@ func loadSettings() (settings, error) {
 		bin: get("LOAD_BIN"), apiAddr: get("LOAD_API_ADDR"), webURL: get("LOAD_WEB_URL"),
 		chromium: os.Getenv("LOAD_CHROMIUM_PATH"), password: get("LOAD_PASSWORD"),
 		compose: strings.Fields(get("QA_COMPOSE")), pinned: os.Getenv("LOAD_PINNED") == "1",
+		disks: strings.Split(get("LOAD_DISKS"), "\n"),
 	}
 	for _, name := range []string{"ARCHIVE_S3_ENDPOINT", "ARCHIVE_S3_BUCKET", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
 		s.archive = append(s.archive, name+"="+get(name))
@@ -283,15 +285,16 @@ func (s *stand) waitDrained(ctx context.Context, limit time.Duration) error {
 	return ctx.Err()
 }
 
-// checkDisk stops a run before it fills the disk, which the evidence shares
-// with the volumes.
+// checkDisk stops a run before it fills a disk.
 func (s *stand) checkDisk() error {
-	var fs syscall.Statfs_t
-	if err := syscall.Statfs(s.evidence, &fs); err != nil {
-		return err
-	}
-	if free := int64(fs.Bavail) * int64(fs.Bsize); free < s.minFreeBytes {
-		return fmt.Errorf("only %d GB of disk are free, the limit is %d GB: the run stops", free>>30, s.minFreeBytes>>30)
+	for _, dir := range s.disks {
+		var fs syscall.Statfs_t
+		if err := syscall.Statfs(dir, &fs); err != nil {
+			return fmt.Errorf("read the free disk space: %w", err)
+		}
+		if free := int64(fs.Bavail) * int64(fs.Bsize); free < s.minFreeBytes {
+			return fmt.Errorf("only %d GB of a disk are free, the limit is %d GB: the run stops", free>>30, s.minFreeBytes>>30)
+		}
 	}
 	return nil
 }

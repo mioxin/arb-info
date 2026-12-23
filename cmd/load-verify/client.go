@@ -28,6 +28,9 @@ const (
 	requestTimeout = 5 * time.Second
 	dialTimeout    = 10 * time.Second
 	retryAfter     = 500 * time.Millisecond
+	// loginWithin is the longest a planned login takes: the request and the
+	// connection after it.
+	loginWithin = requestTimeout + dialTimeout
 	// slowPause is how long the slow client waits after every frame.
 	slowPause = time.Second
 	// lagEvery is the period of the client's measurement of its own delay.
@@ -257,12 +260,17 @@ func (c *client) addRule(ctx context.Context, admin *session, v topology.View) e
 func (c *client) keep(ctx context.Context, s *stream) {
 	s.downSince, s.downFor = time.Now(), holeStart
 	for ctx.Err() == nil {
+		attempt := time.Now()
 		reason, err := c.follow(ctx, s)
 		if ctx.Err() != nil {
 			break
 		}
 		if s.live.CompareAndSwap(true, false) {
 			s.downSince, s.downFor = time.Now(), reason
+		} else if s.downFor == holeRelogin && reason != holeRelogin {
+			// The login was planned, this failure was not.
+			s.holes = append(s.holes, hole{s.downSince, attempt, s.downFor})
+			s.downSince, s.downFor = attempt, reason
 		}
 		if reason == holeRelogin {
 			continue
@@ -342,11 +350,16 @@ func endReason(s *session, err error) string {
 	return holeLost
 }
 
-// downtime is the time within a window that holes with one reason cover.
-func downtime(holes []hole, from, to time.Time, reason string) (total time.Duration) {
+// loginTime is the time within a window that planned logins excuse. An
+// attempt that hangs instead of failing excuses no more than loginWithin.
+func loginTime(holes []hole, from, to time.Time) (total time.Duration) {
 	for _, h := range holes {
-		if h.reason == reason {
-			total += overlap(from, to, h.from, h.to)
+		if h.reason == holeRelogin {
+			end := h.to
+			if latest := h.from.Add(loginWithin); end.After(latest) {
+				end = latest
+			}
+			total += overlap(from, to, h.from, end)
 		}
 	}
 	return total
@@ -370,17 +383,49 @@ func overlap(from, to, a, b time.Time) time.Duration {
 type restResult struct {
 	Age     *histogram      `json:"age"`
 	Hours   map[int64]int64 `json:"-"` // answers by hour of the Unix epoch
-	Answers int64           `json:"answers"`
+	polls   []poll
+	Answers int64 `json:"answers"`
 	// Empty answers hold no current signal.
 	Empty        int64 `json:"empty"`
 	Errors       int64 `json:"errors"`
 	ExpiredShown int64 `json:"expired_shown"`
+	// CurrentShare is the share of the expected current signals that the
+	// answers held; null when no time counts.
+	CurrentShare *float64 `json:"current_share"`
+}
+
+// poll is one answer: when it was due, and how many of its signals were
+// current when it arrived.
+type poll struct {
+	due     time.Time
+	current int
+}
+
+// currentShare compares the answers of a window with one answer of expected
+// signals every period. A request that failed or was not made counts as an
+// answer without signals. The excused intervals do not count.
+func currentShare(polls []poll, from, to time.Time, period time.Duration, expected int, excused []interval) *float64 {
+	due, got := 0, 0
+	for at := from; at.Before(to); at = at.Add(period) {
+		if !within(at, excused) {
+			due++
+		}
+	}
+	for _, p := range polls {
+		if !within(p.due, excused) {
+			got += min(p.current, expected)
+		}
+	}
+	if due == 0 || expected == 0 {
+		return nil
+	}
+	return ptr(min(1, float64(got)/float64(due*expected)))
 }
 
 // poll reads the snapshot of one view after the other.
 func (c *client) poll(ctx context.Context) {
 	turn := 0
-	every(ctx, c.restEvery, func(time.Time) {
+	every(ctx, c.restEvery, func(due time.Time) {
 		view := c.views[turn%len(c.views)]
 		turn++
 		fr, asked, at, err := c.read(ctx, view)
@@ -395,6 +440,7 @@ func (c *client) poll(ctx context.Context) {
 		c.rest.Answers++
 		c.rest.Hours[at.Unix()/3600]++
 		c.rest.ExpiredShown += expired(fr.Signals, asked)
+		c.rest.polls = append(c.rest.polls, poll{due, len(fr.Signals) - int(expired(fr.Signals, at))})
 		if len(fr.Signals) == 0 {
 			c.rest.Empty++
 			return

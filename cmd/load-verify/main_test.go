@@ -57,7 +57,7 @@ esac`)
 	if env.OtherContainers == nil || *env.OtherContainers != 2 || env.ClockSynchronized != "yes" {
 		t.Errorf("containers %v, clock %s; want 2 and yes", env.OtherContainers, env.ClockSynchronized)
 	}
-	if env.Threads < 1 || env.MemoryMB < 1 || env.Disk.SyncWriteMS <= 0 || env.Disk.FileSystem == "" || len(env.Revision) != 40 || len(env.Digests) != 3 {
+	if env.Threads < 1 || env.MemoryMB < 1 || env.Disk.SyncWriteMS <= 0 || env.Disk.FileSystem == "" || len(env.Revision) != 40 || len(env.Digests) != 4 {
 		t.Errorf("incomplete record: %s", raw)
 	}
 
@@ -90,6 +90,11 @@ func TestDiskInMemoryIsRefused(t *testing.T) {
 	}
 	if _, err := measureDisk(shm); err == nil || !strings.Contains(err.Error(), "in memory (tmpfs)") {
 		t.Errorf("got %v, want a refusal", err)
+	}
+	t.Chdir("../..")
+	err := run([]string{"env", "-disk", shm, "-out", "build/environment.json"})
+	if err == nil || !strings.Contains(err.Error(), "in memory (tmpfs)") {
+		t.Errorf("env -disk: got %v, want a refusal", err)
 	}
 }
 

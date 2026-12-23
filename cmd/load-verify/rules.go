@@ -42,20 +42,25 @@ type measured struct {
 	APIWithinP95    *float64 // share of the events within rules.p95_ms
 	RenderWithinP95 *float64
 
-	SilentStreams int64 // streams, without the slow ones, that timed nothing or ended without a state
+	SilentStreams int64 // streams, without the slow ones, that timed no current event or ended without a state
+	TimedRenders  int64
+	RESTErrors    int64
 	PlannedLogins int64 // the fewest of any account
 	Invalid       int64 // events that contradict the ones before, or the clock
 	ExpiredShown  int64
+	UnknownShown  int64 // revisions on the page that never were on the bus
 
-	BookDrops   int64   // book states the engines had no room for
-	Unexplained int64   // other losses without a recorded gap
-	Merged      float64 // share of book states merged with a newer one
+	BookDrops   int64    // book states the engines had no room for
+	Unexplained int64    // other losses without a recorded gap
+	Merged      *float64 // share of book states merged with a newer one; not judged until the engines count it
 
 	BacklogAbove  time.Duration // longest time a consumer's age was above the maximum
 	BacklogWindow float64       // largest age as a share of the time the stream keeps messages
 
-	Samples       *float64 // lowest hourly share of the expected samples of API, REST and render
-	CurrentShare  float64  // share of the REST answers that held a current signal
+	Published     *float64 // share of the expected signals that the engines published
+	Samples       *float64 // lowest share of the expected samples of API, REST and render, in the window or an hour
+	CurrentShare  *float64 // share of the expected current signals in the REST answers
+	CPUFree       float64  // of the system's threads
 	CoverageExtra float64  // share of time without a usable book above the expected
 	HeartbeatHole time.Duration
 	Restarts      int64
@@ -63,7 +68,7 @@ type measured struct {
 	Pruned        *int64
 
 	ClientLag time.Duration
-	BusMissed int64 // messages the observer of the bus was too slow for
+	BusMissed int64 // messages the observer of the bus was too slow for or could not read
 }
 
 // finding is one rule applied to one step.
@@ -99,25 +104,35 @@ func judge(kind string, p loadprofile.Profile, m measured) []finding {
 	timed := []string{kindRamp, kindSoak, kindBurst}
 	correct := []string{kindFunctional, kindRamp, kindSoak, kindBurst}
 	every := append(slices.Clone(correct), kindOverload)
+	complete := []string{kindFunctional, kindRamp, kindSoak} // the input gives a known number of signals
 
 	atLeast("input_rate_min", m.InputShare, r.InputRateMin, steady...)
 	atLeast("p95_ms api", m.APIWithinP95, p95Share, steady...)
 	atLeast("p95_ms render", m.RenderWithinP95, p95Share, steady...)
 	atMost("streams without samples", float64(m.SilentStreams), 0, correct...)
-	planned := float64(m.PlannedLogins)
-	atLeast("planned logins per account", &planned, 1, kindFunctional)
+	atLeast("timed revisions on the page", ptr(float64(m.TimedRenders)), 1, kindFunctional)
+	atMost("REST errors", float64(m.RESTErrors), 0, kindFunctional)
+	atLeast("planned logins per account", ptr(float64(m.PlannedLogins)), 1, kindFunctional)
 	atMost("invalid events", float64(m.Invalid), 0, every...)
 	atMost("expired signals shown", float64(m.ExpiredShown), 0, every...)
+	atMost("shown revisions unknown to the bus", float64(m.UnknownShown), 0, every...)
 	// A burst and an overload declare that the engines drop books. Those
 	// drops are counted; every other loss is still unexplained.
 	atMost("dropped books", float64(m.BookDrops), float64(r.UnexplainedDrops), append([]string{kindFunctional}, steady...)...)
 	atMost("unexplained_drops", float64(m.Unexplained), float64(r.UnexplainedDrops), every...)
-	atMost("merged_max", m.Merged, r.MergedMax, steady...)
+	var merging []string
+	if m.Merged != nil {
+		merging = steady
+	}
+	add("merged_max", m.Merged, false, r.MergedMax, merging...)
 	atMost("backlog_age seconds above max", m.BacklogAbove.Seconds(), r.BacklogAge.Tolerated.Seconds(), timed...)
 	atMost("backlog_age.window_share_max", m.BacklogWindow, r.BacklogAge.WindowShareMax, timed...)
-	atLeast("samples_min", m.Samples, r.SamplesMin, kindSoak)
-	// Withdrawing every signal is a collapse, not a way to degrade.
-	atLeast("answers with a current signal", &m.CurrentShare, r.SamplesMin, kindOverload)
+	// The latency rules see only what arrived; these see what is missing.
+	atLeast("samples_min published", m.Published, r.SamplesMin, complete...)
+	atLeast("samples_min", m.Samples, r.SamplesMin, complete...)
+	// Withdrawing signals is a collapse, not a way to degrade.
+	atLeast("current_share_min", m.CurrentShare, r.CurrentShareMin, kindOverload, kindBurst)
+	atLeast("cpu_free", &m.CPUFree, p.Ramp.CPUFree) // part of the goal, not of a verdict
 	atMost("coverage_loss_extra", m.CoverageExtra, r.CoverageLossExtra, kindSoak)
 	atMost("heartbeat_hole_max seconds", m.HeartbeatHole.Seconds(), r.HeartbeatHoleMax.Seconds(), every...)
 	atMost("restarts", float64(m.Restarts), float64(r.Restarts), every...)

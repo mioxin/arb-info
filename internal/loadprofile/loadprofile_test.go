@@ -62,7 +62,9 @@ func TestRefusedProfiles(t *testing.T) {
 		"duration without unit":  {"step: 10m", "step: 10", "cannot unmarshal !!int"},
 		"burst for a stranger":   {"bitget: 20", "kraken: 20", "burst.updates_per_s.bitget"},
 		"no login when it runs":  {"relogin_every: 90s", "relogin_every: 3m", "functional.duration must exceed"},
-		"floor off the ramp":     {"floor: 2", "floor: 3", "ramp.floor 3 is not a step"},
+		"floor off the ramp":     {"floor: 2", "floor: 7", "ramp.floor 7 is not a step"},
+		"goal off the ramp":      {"goal: 5", "goal: 7", "ramp.goal 7 is not a step"},
+		"no share of answers":    {"current_share_min: 0.95", "current_share_min: 0", "rules.current_share_min is 0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := loadEdited(t, tc.old, tc.new); err == nil || !strings.Contains(err.Error(), tc.want) {

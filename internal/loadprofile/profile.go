@@ -121,8 +121,9 @@ type Functional struct {
 	ReloginEvery time.Duration `yaml:"relogin_every"` // instead of the clients'
 }
 
-// Ramp raises the rate of every market step by step. The last passing step
-// is repeated RepeatLast times with CPUFree of the CPU left.
+// Ramp raises the rate of every market step by step. The ceiling is the
+// highest step that passes and then holds RepeatLast repeats. It meets the
+// goal at Goal or above with CPUFree of the CPU left.
 type Ramp struct {
 	UpdatesPerS []int         `yaml:"updates_per_s"`
 	Step        time.Duration `yaml:"step"`
@@ -167,6 +168,7 @@ type Rules struct {
 	BacklogAge        BacklogAge    `yaml:"backlog_age"`
 	BurstRecovery     time.Duration `yaml:"burst_recovery"`
 	SamplesMin        float64       `yaml:"samples_min"`
+	CurrentShareMin   float64       `yaml:"current_share_min"`
 	CoverageLossExtra float64       `yaml:"coverage_loss_extra"`
 	HeartbeatHoleMax  time.Duration `yaml:"heartbeat_hole_max"`
 	Restarts          int           `yaml:"restarts"`

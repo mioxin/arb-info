@@ -26,6 +26,8 @@ type fakeAPI struct {
 	logins int
 	valid  string // the session that is accepted
 	opened int
+	// refuse is how many streams are turned away after the first one.
+	refuse int
 }
 
 type fakeConn struct {
@@ -58,6 +60,16 @@ func newFakeAPI(t *testing.T, scripts ...func(*fakeConn)) *fakeAPI {
 	}
 	mux.HandleFunc("GET /v1/stream", func(w http.ResponseWriter, r *http.Request) {
 		if !allowed(w, r) {
+			return
+		}
+		f.mu.Lock()
+		refused := f.opened > 0 && f.refuse > 0
+		if refused {
+			f.refuse--
+		}
+		f.mu.Unlock()
+		if refused {
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		conn, err := websocket.Accept(w, r, nil)
@@ -198,7 +210,7 @@ func TestStreamEvents(t *testing.T) {
 		close(finished)
 		conn.hold()
 	})
-	want := events{Snapshots: 1, Upserts: 5, Timed: 3, Refreshes: 1, Skipped: 2, Invalid: 1, FutureSource: 1, ExpiredShown: 1}
+	want := events{Snapshots: 1, Upserts: 5, Timed: 3, TimedCurrent: 3, Refreshes: 1, Skipped: 2, Invalid: 1, FutureSource: 1, ExpiredShown: 1}
 	if got := c.streams[0].follower.events; got != want {
 		t.Errorf("events\n%+v, want\n%+v", got, want)
 	}
@@ -206,7 +218,7 @@ func TestStreamEvents(t *testing.T) {
 	if total.n != 3 || total.within(800) != 2.0/3 || total.max < 1200*time.Millisecond || total.max > 3*time.Second {
 		t.Errorf("%d samples, %v within 800 ms, max %v: want the late one alone above", total.n, total.within(800), total.max)
 	}
-	if c.rest.Answers == 0 || c.rest.ExpiredShown != c.rest.Answers || c.rest.currentShare() != 1 {
+	if c.rest.Answers == 0 || c.rest.ExpiredShown != c.rest.Answers || int64(len(c.rest.polls)) != c.rest.Answers || c.rest.polls[0].current != 1 {
 		t.Errorf("REST %+v, want an expired signal and a current one in every answer", c.rest)
 	}
 	if age := c.rest.Age; age.max < 300*time.Millisecond || age.within(200) != 0 {
@@ -267,5 +279,76 @@ func TestPlannedLogin(t *testing.T) {
 	}
 	if ev := c.streams[0].follower.events; ev.CursorBreaks != 0 || ev.Invalid != 0 {
 		t.Errorf("events %+v: a planned login is no fault", ev)
+	}
+}
+
+func TestOutageAfterPlannedLogin(t *testing.T) {
+	c, _ := play(t, time.Second, func(f *fakeAPI) bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.opened >= 2
+	}, func(conn *fakeConn) {
+		conn.api.mu.Lock()
+		conn.api.refuse = 3
+		conn.api.mu.Unlock()
+		conn.snapshot()
+		conn.hold()
+	}, func(conn *fakeConn) {
+		conn.snapshot()
+		conn.hold()
+	})
+	s := c.streams[0]
+	if got := reasons(s); len(got) < 3 || got[1] != holeRelogin || got[2] != holeLost {
+		t.Fatalf("holes %v, want the outage after the planned login on its own", got)
+	}
+	if lost := s.holes[2]; lost.to.Sub(lost.from) < 2*retryAfter {
+		t.Errorf("the outage lasted %v, want the time of three refusals", lost.to.Sub(lost.from))
+	}
+}
+
+func TestLoginTime(t *testing.T) {
+	from := time.Unix(1_800_000_000, 0)
+	at := func(seconds int) time.Time { return from.Add(time.Duration(seconds) * time.Second) }
+	holes := []hole{
+		{at(-1), at(2), holeRelogin},
+		{at(10), at(20), holeLost},
+		{at(100), at(400), holeRelogin}, // hung
+	}
+	if got, want := loginTime(holes, from, at(600)), 2*time.Second+loginWithin; got != want {
+		t.Errorf("excused %v, want %v", got, want)
+	}
+}
+
+func TestCurrentShare(t *testing.T) {
+	from := time.Unix(1_800_000_000, 0)
+	at := func(second int) time.Time { return from.Add(time.Duration(second) * time.Second) }
+	// Ten seconds, one answer each; -1 is a request that failed.
+	answers := func(current ...int) (out []poll) {
+		for i, n := range current {
+			if n >= 0 {
+				out = append(out, poll{at(i), n})
+			}
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		polls   []poll
+		excused []interval
+		want    float64
+	}{
+		"complete":             {answers(4, 4, 4, 4, 4, 4, 4, 4, 4, 4), nil, 1},
+		"one signal of four":   {answers(1, 1, 1, 1, 1, 1, 1, 1, 1, 1), nil, 0.25},
+		"more is not better":   {answers(8, 0, 8, 0, 8, 0, 8, 0, 8, 0), nil, 0.5},
+		"failed and not made":  {answers(4, 4, 4, 4, 4, -1, -1, -1), nil, 0.5},
+		"empty in the excuse":  {answers(4, 4, 0, 0, 0, 0, 4, 4, 4, 4), []interval{{at(2), at(6)}}, 1},
+		"empty after a burst":  {answers(4, 4, 4, 0, 0, 0, 0, 0, 0, 0), []interval{{at(0), at(3)}}, 0},
+		"nothing ever arrived": {nil, nil, 0},
+	} {
+		if got := currentShare(tc.polls, from, at(10), time.Second, 4, tc.excused); got == nil || *got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	if got := currentShare(nil, from, at(10), time.Second, 4, []interval{{from, at(10)}}); got != nil {
+		t.Errorf("without a time that counts: %v, want none", *got)
 	}
 }

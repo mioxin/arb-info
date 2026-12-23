@@ -79,37 +79,76 @@ func runLoad(ctx context.Context, p loadprofile.Profile, mode string, rate int, 
 	return r.results.verdict()
 }
 
-// ramp climbs until a step fails and then repeats the last passing one.
-func (r *runner) ramp(ctx context.Context) error {
-	ceiling := 0
-	plan := func(name string, rate int) stepPlan {
-		return stepPlan{name: name, kind: kindRamp, rate: rate, length: r.profile.Ramp.Step, relogin: r.profile.Clients.ReloginEvery}
-	}
-	for _, rate := range r.profile.Ramp.UpdatesPerS {
-		ok, err := r.step(ctx, plan(fmt.Sprintf("ramp-%d", rate), rate))
-		if err != nil {
-			return err
+func (r *runner) ramp(ctx context.Context) (err error) {
+	r.results.Ceiling, err = climb(r.profile.Ramp, func(name string, rate int) (stepResult, error) {
+		return r.step(ctx, stepPlan{name: name, kind: kindRamp, rate: rate, length: r.profile.Ramp.Step, relogin: r.profile.Clients.ReloginEvery})
+	})
+	return errors.Join(err, r.results.write())
+}
+
+// errNotReady is a step whose clients or markets did not start in time.
+var errNotReady = errors.New("not ready")
+
+// climb raises the rate until a step fails. The ceiling is the highest step
+// that passed and then also holds all its repeats; without one there is an
+// error. When the lowest step fails, one more is made, because its numbers
+// show the limit of each stage. A step that is not ready has failed, except
+// the lowest, where the stand itself must be broken.
+func climb(p loadprofile.Ramp, step func(name string, rate int) (stepResult, error)) (*ceilingResult, error) {
+	try := func(name string, rate int) (stepResult, error) {
+		res, err := step(name, rate)
+		if errors.Is(err, errNotReady) {
+			err = nil // res has not passed
 		}
-		if !ok {
+		return res, err
+	}
+	var passed []stepResult
+	for i, rate := range p.UpdatesPerS {
+		name := fmt.Sprintf("ramp-%d", rate)
+		if i == 0 {
+			res, err := step(name, rate)
+			if err != nil {
+				return nil, err
+			}
+			if res.Passed {
+				passed = append(passed, res)
+				continue
+			}
+			err = fmt.Errorf("the ramp failed at its lowest step, %d updates/s: there is no ceiling", rate)
+			if len(p.UpdatesPerS) > 1 {
+				next := p.UpdatesPerS[1]
+				_, nextErr := try(fmt.Sprintf("ramp-%d", next), next)
+				err = errors.Join(err, nextErr)
+			}
+			return nil, err
+		}
+		res, err := try(name, rate)
+		if err != nil {
+			return nil, fmt.Errorf("%w; the highest step that passed, %d updates/s, was not repeated", err, passed[len(passed)-1].UpdatesPerS)
+		}
+		if !res.Passed {
 			break
 		}
-		ceiling = rate
+		passed = append(passed, res)
 	}
-	if ceiling == 0 {
-		return errors.New("the ramp failed at its floor: there is no rate to repeat")
-	}
-	repeated := 0
-	for i := range r.profile.Ramp.RepeatLast {
-		ok, err := r.step(ctx, plan(fmt.Sprintf("ramp-%d-repeat-%d", ceiling, i+1), ceiling))
-		if err != nil {
-			return err
+	for ; len(passed) > 0; passed = passed[:len(passed)-1] {
+		top := passed[len(passed)-1]
+		free, held := top.CPUFree, true
+		for i := 0; held && i < p.RepeatLast; i++ {
+			res, err := try(fmt.Sprintf("ramp-%d-repeat-%d", top.UpdatesPerS, i+1), top.UpdatesPerS)
+			if err != nil {
+				return nil, err
+			}
+			free, held = min(free, res.CPUFree), res.Passed
 		}
-		if ok {
-			repeated++
+		if held {
+			return &ceilingResult{
+				UpdatesPerS: top.UpdatesPerS, Repeats: p.RepeatLast, CPUFree: free,
+				GoalMet: top.UpdatesPerS >= p.Goal && free >= p.CPUFree,
+			}, nil
 		}
 	}
-	r.results.Ceiling = &ceilingResult{UpdatesPerS: ceiling, Repeated: repeated, Repeats: r.profile.Ramp.RepeatLast}
-	return r.results.write()
+	return nil, errors.New("no step held all its repeats: there is no ceiling")
 }
 
 type stepPlan struct {
@@ -121,7 +160,7 @@ type stepPlan struct {
 
 // step runs the feeds at one rate against the running services and judges
 // the window.
-func (r *runner) step(ctx context.Context, plan stepPlan) (ok bool, err error) {
+func (r *runner) step(ctx context.Context, plan stepPlan) (res stepResult, err error) {
 	log.Printf("step %s: %d updates/s in every market for %v", plan.name, plan.rate, plan.length)
 	p, s := r.profile, r.stand
 	run := loadprofile.RunSteady
@@ -130,11 +169,11 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (ok bool, err error) {
 	}
 	files, err := p.Render(run, plan.rate)
 	if err != nil {
-		return false, err
+		return res, err
 	}
 	config := filepath.Join(s.evidence, "config", plan.name)
 	if err := files.Write(config); err != nil {
-		return false, err
+		return res, err
 	}
 
 	members := len(r.accounts) - p.Clients.Browser
@@ -155,7 +194,7 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (ok bool, err error) {
 		}
 	}
 	if err := watched.subscribe(s.nc); err != nil {
-		return false, err
+		return res, err
 	}
 	defer watched.close()
 	if plan.kind == kindBurst {
@@ -163,15 +202,33 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (ok bool, err error) {
 	}
 	defer s.stopFeeds()
 	if err := s.startFeeds(ctx, plan.name, config); err != nil {
-		return false, err
+		return res, err
 	}
 	clients.Go(func() { c.run(stepCtx) })
 	if page != nil {
 		clients.Go(func() { page.run(stepCtx) })
 	}
 	markets := p.Input.Assets * len(p.Input.Venues)
+	started := time.Now()
 	if err := waitReady(ctx, c, page, watched, markets); err != nil {
-		return false, err
+		if !errors.Is(err, errNotReady) || s.alive() != nil {
+			return res, errors.Join(err, s.alive())
+		}
+		stopClients()
+		clients.Wait()
+		s.stopFeeds()
+		res = stepResult{
+			Name: plan.name, Kind: plan.kind, UpdatesPerS: plan.rate, From: started.UTC(), To: time.Now().UTC(), NotReady: err.Error(),
+		}
+		if err := r.finish(res); err != nil {
+			return res, err
+		}
+		if plan.kind == kindRamp {
+			if err := s.waitDrained(ctx, drainBetweenSteps); err != nil {
+				return res, err
+			}
+		}
+		return res, err
 	}
 	pause(ctx, settle)
 	if plan.kind == kindBurst {
@@ -181,42 +238,52 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (ok bool, err error) {
 	// The window.
 	var before, after counters
 	if err := errors.Join(s.readStorage(ctx, &before), s.readFeeds(ctx, &before)); err != nil {
-		return false, err
+		return res, err
 	}
 	if _, err := s.readEngines(&before); err != nil {
-		return false, err
+		return res, err
 	}
 	timeline, err := os.Create(filepath.Join(s.evidence, plan.name+"-timeline.csv"))
 	if err != nil {
-		return false, err
+		return res, err
 	}
 	defer timeline.Close()
 	m, err := newSampler(ctx, s, r.results.SystemThreads, timeline)
 	if err != nil {
-		return false, err
+		return res, err
 	}
 	from, cpu := time.Now(), ownCPU()
 	watched.begin(from)
+	if page != nil {
+		page.renders.begin(from)
+	}
 	c.measuring.Store(true)
 	windowCtx, closeWindow := context.WithTimeout(ctx, plan.length)
 	runErr := m.run(windowCtx)
 	closeWindow()
 	c.measuring.Store(false)
 	to := time.Now()
+	if page != nil {
+		page.renders.end(to)
+	}
 	cpu = ownCPU() - cpu
 	views, loss := watched.end(from, to, markets)
 	offline := c.offline()
 	if ctx.Err() != nil {
-		return false, ctx.Err()
+		return res, ctx.Err()
 	}
 	if runErr != nil {
-		return false, runErr
+		return res, runErr
 	}
 	if err := errors.Join(s.readFeeds(ctx, &after), s.readStorage(ctx, &after)); err != nil {
-		return false, err
+		return res, err
 	}
+	pause(ctx, probeLag)
 	stopClients()
 	clients.Wait()
+	if page != nil {
+		page.renders.finish()
+	}
 	s.stopFeeds()
 
 	// What the services still do and log after the window.
@@ -228,37 +295,51 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (ok bool, err error) {
 	drainErr := s.waitDrained(ctx, limit)
 	drainedIn := time.Since(drained)
 	if ctx.Err() != nil {
-		return false, ctx.Err()
+		return res, ctx.Err()
 	}
 	if drainErr != nil {
 		log.Print(drainErr)
 	}
 	if err := s.waitEngines(ctx); err != nil {
-		return false, err
+		return res, err
 	}
 	if _, err := s.readEngines(&after); err != nil {
-		return false, err
+		return res, err
 	}
-	busDropped, err := watched.dropped()
+	// The losses counted above can have their gaps recorded only by now.
+	var late counters
+	if err := s.readStorage(ctx, &late); err != nil {
+		return res, err
+	}
+	after.PublishGaps, after.StreamGaps = late.PublishGaps, late.StreamGaps
+	busMissed, err := watched.missed()
 	if err != nil {
-		return false, err
+		return res, err
 	}
 
-	res := r.collect(plan, window{
+	res = r.collect(plan, window{
 		from: from, to: to, client: c, page: page, sampler: m, before: before, after: after,
-		views: views, coverageLoss: loss, offline: offline, clientCPU: cpu, busDropped: busDropped,
+		views: views, coverageLoss: loss, offline: offline, clientCPU: cpu, busMissed: busMissed,
 		drained: drainErr == nil, drainedIn: drainedIn,
 	})
-	r.results.Steps = append(r.results.Steps, res)
-	if err := r.results.write(); err != nil {
-		return false, err
+	if err := r.finish(res); err != nil {
+		return res, err
 	}
-	res.print(os.Stdout)
 	if drainErr != nil && plan.kind == kindRamp {
 		// The next step would start with this one's backlog.
-		return false, drainErr
+		return res, drainErr
 	}
-	return res.Passed, nil
+	return res, nil
+}
+
+// finish adds a step to the results.
+func (r *runner) finish(res stepResult) error {
+	r.results.Steps = append(r.results.Steps, res)
+	if err := r.results.write(); err != nil {
+		return err
+	}
+	res.print(os.Stdout)
+	return nil
 }
 
 // waitReady waits until every stream has a state, every market a usable
@@ -273,8 +354,8 @@ func waitReady(ctx context.Context, c *client, page *browser, b *bus, markets in
 			return err
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("not ready within %v: %d of %d streams, %d of %d markets, browser %v",
-				readyWithin, streams, len(c.streams), usable, markets, open)
+			return fmt.Errorf("%w within %v: %d of %d streams, %d of %d markets, browser %v",
+				errNotReady, readyWithin, streams, len(c.streams), usable, markets, open)
 		}
 	}
 }

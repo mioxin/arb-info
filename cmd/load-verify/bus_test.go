@@ -39,6 +39,11 @@ func TestBusCountsWhatWasPublished(t *testing.T) {
 	if _, ok := b.start("a", 4); ok {
 		t.Error("a revision that was never published has a start")
 	}
+	b.onMutation([]byte("{"), start)
+	b.onBook([]byte("{"), start)
+	if n, err := b.missed(); n != 2 || err != nil {
+		t.Errorf("%d messages missed (%v), want the two that cannot be read", n, err)
+	}
 }
 
 func TestBusMeasuresCoverage(t *testing.T) {

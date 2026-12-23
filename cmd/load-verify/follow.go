@@ -148,6 +148,8 @@ type events struct {
 	// LateExpired upserts arrived after their signal had expired. They are
 	// timed; a client must not show them.
 	LateExpired int64 `json:"expired_on_arrival"`
+	// TimedCurrent are the timed events that had not expired.
+	TimedCurrent int64 `json:"timed_current"`
 	// ExpiredShown are signals a server answer held although they had
 	// expired before the request.
 	ExpiredShown int64 `json:"expired_shown"`
@@ -164,6 +166,7 @@ func (e *events) add(o events) {
 	e.Invalid += o.Invalid
 	e.FutureSource += o.FutureSource
 	e.LateExpired += o.LateExpired
+	e.TimedCurrent += o.TimedCurrent
 	e.ExpiredShown += o.ExpiredShown
 }
 
@@ -282,7 +285,8 @@ func (f *follower) apply(fr *frame, asked, at time.Time, count bool, ev *events)
 	default:
 		ev.Skipped += s.Revision - prev.Revision - 1
 	}
-	if s.ExpiresAtMS < at.UnixMilli() {
+	late := s.ExpiresAtMS < at.UnixMilli()
+	if late {
 		ev.LateExpired++
 	}
 	source, isNew := s.source(prev)
@@ -294,6 +298,9 @@ func (f *follower) apply(fr *frame, asked, at time.Time, count bool, ev *events)
 		ev.FutureSource++
 	default:
 		ev.Timed++
+		if !late {
+			ev.TimedCurrent++
+		}
 		if count {
 			f.latencies.add(source, time.UnixMilli(s.CalculatedAtMS), at)
 		}

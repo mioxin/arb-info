@@ -7,8 +7,10 @@
 #
 #   LOAD_RATE         updates/s of every market; for overload the measured ceiling
 #   LOAD_PROFILE      another profile in this repository, for a trial run
-#   LOAD_MIN_FREE_GB  the run stops before the disk has less left (default 15)
-#   LOAD_EVIDENCE     where the results go; must be on the disk of the Docker volumes
+#   LOAD_MIN_FREE_GB  the run stops before a disk has less left (default 15)
+#   LOAD_DATA         existing directory for the volumes (default: Docker's own)
+#   LOAD_EVIDENCE     where the results go; without LOAD_DATA it must be on the
+#                     disk of the Docker volumes
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -21,16 +23,30 @@ mkdir -p "$root" "$bin"
 
 die() { echo "load run: $*" >&2; exit 1; }
 disk() { df --output="$1" "$2" | tail -n 1 | tr -d ' '; }
-free_gb=$(($(disk avail "$root") / 1024 / 1024))
-((free_gb >= LOAD_MIN_FREE_GB)) || die "only $free_gb GB of disk are free, the limit is $LOAD_MIN_FREE_GB GB"
-if [[ $(disk source "$root") != "$(disk source "$(docker info --format '{{.DockerRootDir}}')")" ]]; then
+docker_root=$(docker info --format '{{.DockerRootDir}}')
+watched=("$(realpath "$root")" "$docker_root")
+if [[ -n ${LOAD_DATA:-} ]]; then
+    [[ -d $LOAD_DATA ]] || die "LOAD_DATA is not a directory"
+    watched+=("$(realpath "$LOAD_DATA")")
+    # A sparse image can outgrow the disk that its file lies on.
+    if [[ $(disk source "$LOAD_DATA") == /dev/loop* ]]; then
+        watched+=("$(dirname "$(losetup --noheadings --output BACK-FILE "$(disk source "$LOAD_DATA")")")")
+    fi
+elif [[ $(disk source "$root") != "$(disk source "$docker_root")" ]]; then
     [[ $mode == functional ]] || die "LOAD_EVIDENCE must be on the disk that holds the Docker volumes"
     echo "WARNING: the environment record measures another disk than the one of the Docker volumes"
 fi
+for dir in "${watched[@]}"; do
+    free_gb=$(($(disk avail "$dir") / 1024 / 1024))
+    ((free_gb >= LOAD_MIN_FREE_GB)) || die "only $free_gb GB of a disk are free, the limit is $LOAD_MIN_FREE_GB GB"
+done
+LOAD_DISKS=$(printf '%s\n' "${watched[@]}")
+export LOAD_DISKS
 
-report=$(mktemp -d "$(realpath "$root")/$mode.XXXXXXXX")
 # Secrets live outside the evidence, readable by this user only.
 runtime=$(mktemp -d)
+trap 'rm -rf -- "$runtime"' EXIT # until cleanup takes over
+report=$(mktemp -d "$(realpath "$root")/$mode.XXXXXXXX")
 secrets=$runtime/secrets
 git status --porcelain > "$report/worktree-status.txt"
 cp "$profile" "$report/profile.yaml"
@@ -60,6 +76,14 @@ fi
 project="arb-qa-load-$$"
 compose=(docker compose -p "$project" -f "$PWD/qa/load/compose.yaml")
 verifier=
+export LOAD_DATA_DIR='' # of this run, inside LOAD_DATA
+
+# The files belong to the users of the containers, so a container removes them.
+remove_data() {
+    docker run --rm --network none --volume "$LOAD_DATA_DIR:/data" --entrypoint find \
+        "$("${compose[@]}" config --images postgres)" /data -mindepth 1 -delete &&
+        rmdir -- "$LOAD_DATA_DIR"
+}
 
 cleanup() {
     local rc=$?
@@ -71,6 +95,12 @@ cleanup() {
     "${compose[@]}" logs --no-color > "$report/stack.log" 2>&1
     "${compose[@]}" down --volumes --rmi local --remove-orphans > "$runtime/down.log" 2>&1 ||
         { echo "FAIL the stack was not removed:"; cat "$runtime/down.log"; rc=$((rc == 0 ? 1 : rc)); }
+    if [[ -n $LOAD_DATA_DIR ]]; then
+        remove_data > "$runtime/data.log" 2>&1 ||
+            { echo "FAIL the data was not removed:"; cat "$runtime/data.log"; rc=$((rc == 0 ? 1 : rc)); }
+        # An error message of Docker can hold the local path.
+        find "$report" -type f -exec sed -i "s#$LOAD_DATA_DIR#LOAD_DATA#g" {} +
+    fi
     if bash qa/channels/scan.sh "$secrets" "$report"; then
         echo "PASS leak scan"
     else
@@ -89,6 +119,15 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+
+if [[ -n ${LOAD_DATA:-} ]]; then
+    LOAD_DATA_DIR=$(mktemp -d "$(realpath "$LOAD_DATA")/arb-qa-load.XXXXXXXX")
+    mkdir "$LOAD_DATA_DIR"/{postgres,nats,s3}
+    compose+=(-f "$PWD/qa/load/data.yaml")
+    # PostgreSQL would refuse such a disk with a less clear message.
+    [[ $(stat --format=%a:%u "$LOAD_DATA_DIR") == "700:$(id -u)" ]] ||
+        die "LOAD_DATA is on a file system without Unix owners and modes"
+fi
 
 echo "== build =="
 CGO_ENABLED=0 go build -trimpath -o "$bin/" \
@@ -111,7 +150,7 @@ echo "PASS build"
 
 # Before the stack starts, so that it counts the other containers. The error
 # text can hold a path, which does not belong into a published log.
-if ! "$bin/load-verify" env -profile "$profile" -out "$report/environment.json" 2> "$runtime/env.log"; then
+if ! "$bin/load-verify" env -profile "$profile" -disk "${LOAD_DATA_DIR:-$report}" -out "$report/environment.json" 2> "$runtime/env.log"; then
     sed -E 's#(/[^/ :]+)+#PATH#g' "$runtime/env.log" >&2
     exit 1
 fi

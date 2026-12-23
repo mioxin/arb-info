@@ -2,15 +2,15 @@
 // (docs/operations/targets.md). It runs from the repository root:
 //
 //	load-verify render -run steady|burst|soak [-rate N] -out DIR
-//	load-verify env -out FILE
+//	load-verify env [-disk DIR] -out FILE
 //	load-verify run -mode functional|ramp|overload|burst [-rate N] -out DIR
 //
 // render expands qa/load/profile.yaml into the feeds, topology and
 // partitions files of the services. env records the machine a run is
 // measured on, without anything that identifies it. It measures the disk of
-// FILE, which must be the one that holds the database volumes. run measures
-// the system with real clients; qa/load/run.sh prepares its stand and calls
-// it (docs/operations/load-runs.md).
+// DIR, by default the directory of FILE, which must be the one that holds
+// the database. run measures the system with real clients; qa/load/run.sh
+// prepares its stand and calls it (docs/operations/load-runs.md).
 package main
 
 import (
@@ -29,7 +29,7 @@ import (
 )
 
 const usage = `usage: load-verify render -run steady|burst|soak [-rate N] -out DIR
-       load-verify env -out FILE   (on the disk that holds the database volumes)
+       load-verify env [-disk DIR] -out FILE   (DIR on the disk that holds the database, default that of FILE)
        load-verify run -mode functional|ramp|overload|burst [-rate N] -out DIR   (by qa/load/run.sh)
 all take -profile FILE (default qa/load/profile.yaml)`
 
@@ -86,13 +86,17 @@ func run(args []string) error {
 		defer stop()
 		return runLoad(ctx, profile, *mode, *rate, *out)
 	case "env":
+		measured := fs.String("disk", "", "directory on the disk to measure (default that of -out)")
 		profile, err := parse()
 		if err != nil {
 			return err
 		}
+		if *measured == "" {
+			*measured = filepath.Dir(*out)
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		record, err := recordEnvironment(ctx, filepath.Dir(*out), *profileFile, profile.Input.Fees, "qa/load/compose.yaml")
+		record, err := recordEnvironment(ctx, *measured, *profileFile, profile.Input.Fees, "qa/load/compose.yaml", "qa/load/data.yaml")
 		if err != nil {
 			return err
 		}

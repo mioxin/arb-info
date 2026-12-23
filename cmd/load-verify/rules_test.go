@@ -21,8 +21,8 @@ func loadProfile(t *testing.T) loadprofile.Profile {
 func good() measured {
 	pruned := int64(3)
 	return measured{
-		InputShare: ptr(0.995), APIWithinP95: ptr(0.99), RenderWithinP95: ptr(0.96), PlannedLogins: 1,
-		BacklogAbove: 10 * time.Second, BacklogWindow: 0.25, Samples: ptr(0.95), CurrentShare: 1, CoverageExtra: 0.01,
+		InputShare: ptr(0.995), APIWithinP95: ptr(0.99), RenderWithinP95: ptr(0.96), PlannedLogins: 1, TimedRenders: 1,
+		BacklogAbove: 10 * time.Second, BacklogWindow: 0.25, Published: ptr(0.95), Samples: ptr(0.95), CurrentShare: ptr(0.95), CoverageExtra: 0.01,
 		HeartbeatHole: 30 * time.Second, MemoryGrowth: ptr(0.1), Pruned: &pruned, ClientLag: 5 * time.Millisecond,
 	}
 }
@@ -30,6 +30,7 @@ func good() measured {
 func TestJudge(t *testing.T) {
 	p := loadProfile(t)
 	all := []string{kindFunctional, kindRamp, kindOverload, kindBurst, kindSoak}
+	complete := []string{kindFunctional, kindRamp, kindSoak}
 	for _, kind := range all {
 		if f := judge(kind, p, good()); !passed(f) {
 			t.Errorf("%s: a good step fails: %+v", kind, f)
@@ -48,17 +49,24 @@ func TestJudge(t *testing.T) {
 		{"p95_ms render", func(m *measured) { m.RenderWithinP95 = ptr(0.949) }, []string{kindRamp, kindSoak}},
 		{"p95_ms render", func(m *measured) { m.RenderWithinP95 = nil }, []string{kindRamp, kindSoak}},
 		{"streams without samples", func(m *measured) { m.SilentStreams = 1 }, []string{kindFunctional, kindRamp, kindBurst, kindSoak}},
+		{"timed revisions on the page", func(m *measured) { m.TimedRenders = 0 }, []string{kindFunctional}},
+		{"REST errors", func(m *measured) { m.RESTErrors = 1 }, []string{kindFunctional}},
+		{"shown revisions unknown to the bus", func(m *measured) { m.UnknownShown = 1 }, all},
 		{"planned logins per account", func(m *measured) { m.PlannedLogins = 0 }, []string{kindFunctional}},
 		{"invalid events", func(m *measured) { m.Invalid = 1 }, all},
 		{"expired signals shown", func(m *measured) { m.ExpiredShown = 1 }, all},
 		{"dropped books", func(m *measured) { m.BookDrops = 1 }, []string{kindFunctional, kindRamp, kindSoak}},
 		{"unexplained_drops", func(m *measured) { m.Unexplained = 1 }, all},
-		{"merged_max", func(m *measured) { m.Merged = 0.011 }, []string{kindRamp, kindSoak}},
+		{"merged_max", func(m *measured) { m.Merged = ptr(0.011) }, []string{kindRamp, kindSoak}},
 		{"backlog_age seconds above max", func(m *measured) { m.BacklogAbove = 11 * time.Second }, []string{kindRamp, kindBurst, kindSoak}},
 		{"backlog_age.window_share_max", func(m *measured) { m.BacklogWindow = 0.26 }, []string{kindRamp, kindBurst, kindSoak}},
-		{"samples_min", func(m *measured) { m.Samples = ptr(0.949) }, []string{kindSoak}},
-		{"samples_min", func(m *measured) { m.Samples = nil }, []string{kindSoak}},
-		{"answers with a current signal", func(m *measured) { m.CurrentShare = 0 }, []string{kindOverload}},
+		{"samples_min published", func(m *measured) { m.Published = ptr(0.949) }, complete},
+		{"samples_min published", func(m *measured) { m.Published = nil }, complete},
+		{"samples_min", func(m *measured) { m.Samples = ptr(0.949) }, complete},
+		{"samples_min", func(m *measured) { m.Samples = nil }, complete},
+		{"current_share_min", func(m *measured) { m.CurrentShare = ptr(0.949) }, []string{kindOverload, kindBurst}},
+		{"current_share_min", func(m *measured) { m.CurrentShare = nil }, []string{kindOverload, kindBurst}},
+		{"cpu_free", func(m *measured) { m.CPUFree = 0 }, nil},
 		{"coverage_loss_extra", func(m *measured) { m.CoverageExtra = 0.011 }, []string{kindSoak}},
 		{"heartbeat_hole_max seconds", func(m *measured) { m.HeartbeatHole = 31 * time.Second }, all},
 		{"restarts", func(m *measured) { m.Restarts = 1 }, all},

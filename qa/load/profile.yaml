@@ -36,7 +36,7 @@ presets: {count: 1, sizes: ["100", "1000", "10000"]}
 engines: 2
 clients: {websocket: 100, per_account: 5, browser: 1, slow: 1, rest_every: 1s, filters: none, relogin_every: 8h}
 functional: {duration: 3m, relogin_every: 90s} # at the floor of the ramp, on every pull request
-ramp: {updates_per_s: [2, 4, 6, 8, 10], step: 10m, repeat_last: 3, floor: 2, goal: 5, cpu_free: 0.3}
+ramp: {updates_per_s: [2, 3, 4, 5, 6, 8, 10], step: 10m, repeat_last: 3, floor: 2, goal: 5, cpu_free: 0.3}
 overload: {factor: 2, duration: 5m}
 burst:
   updates_per_s: {binance: 10, bybit: 50, okx: 10, bitget: 20}
@@ -54,6 +54,7 @@ rules:
   backlog_age: {max: 1s, tolerated: 10s, window_share_max: 0.25}
   burst_recovery: 60s
   samples_min: 0.95
+  current_share_min: 0.95
   coverage_loss_extra: 0.01
   heartbeat_hole_max: 30s
   restarts: 0
