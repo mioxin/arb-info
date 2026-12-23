@@ -33,7 +33,7 @@ A ramp climbs until a step fails; streams and markets that are not ready within 
 
 ### Another disk
 
-With `LOAD_DATA` the run puts the three volumes into a directory of its own there. It removes this directory at the end and touches nothing else. The environment record then describes that disk. Compare a ceiling only with runs on the same storage.
+With `LOAD_DATA` the run puts the three volumes into a directory of its own there. It removes this directory at the end and touches nothing else. The environment record then describes that disk. Compare a ceiling only with runs on the same storage. On a slow file system such a run measures the bytes of a stored event, not the throughput.
 
 The file system must keep Unix owners and modes, which NTFS does not; the run refuses it. Such a disk can hold an ext4 image file that is mounted before the run. The record then also names the file system that holds the image, and the free space is watched inside the image and on the disk under it.
 
