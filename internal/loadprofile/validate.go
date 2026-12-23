@@ -149,6 +149,10 @@ func (p Profile) validateRuns(bad *problems) {
 	f := p.Functional
 	bad.atLeast("functional.relogin_every", f.ReloginEvery, time.Second)
 	bad.require(f.Duration > f.ReloginEvery, "functional.duration must exceed relogin_every")
+	bad.require(f.Assets >= p.Engines && f.Assets <= p.Input.Assets,
+		"functional.assets is %d, want the number of engines, %d, to input.assets, %d", f.Assets, p.Engines, p.Input.Assets)
+	bad.share("functional.opportunity_share", f.OpportunityShare)
+	p.ForFunctional().wholeAssets(bad, "functional.opportunity_share", f.OpportunityShare)
 
 	r := p.Ramp
 	ascending := len(r.UpdatesPerS) > 0 && slices.IsSorted(r.UpdatesPerS) && !repeats(r.UpdatesPerS)

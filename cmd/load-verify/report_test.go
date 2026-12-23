@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/mioxin/arb-info/internal/loadprofile"
 	"github.com/mioxin/arb-info/internal/topology"
 )
 
@@ -46,6 +48,25 @@ func TestVerdict(t *testing.T) {
 	} {
 		if err := tc.r.verdict(); (err != nil) != tc.failed {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestResultsNameTheInput(t *testing.T) {
+	p := loadProfile(t)
+	for mode, tc := range map[string]struct {
+		p    loadprofile.Profile
+		want string
+	}{
+		kindRamp:       {p, "input: 10 assets, 40 markets, 30 % of the assets with an opportunity\n"},
+		kindFunctional: {p.ForFunctional(), "input: 5 assets, 20 markets, 40 % of the assets with an opportunity; the smaller input of a functional run\n"},
+	} {
+		dir := t.TempDir()
+		if err := newResults(dir, tc.p, mode, false).write(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "summary.txt")); err != nil || !strings.Contains(string(got), tc.want) {
+			t.Errorf("%s: %v, %q, want %q in it", mode, err, got, tc.want)
 		}
 	}
 }

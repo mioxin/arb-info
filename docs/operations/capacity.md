@@ -207,6 +207,8 @@ To show it, a trial version looked each missing revision up again after one seco
 
 **Not shown: that the 5 of the burst and the one of the functional run had this cause.** Their results hold neither time nor name. It is likely: one early look can miss several revisions at once, the 99 measured streams had no missing and no invalid revision, and no known revision was shown later than 2.2 s after its start, while the tool remembers 30 s. No burst was run with either version.
 
+All functional runs named here used the full input of 10 assets; later ones use 5, because a hosted runner cannot hold the full input reliably.
+
 ## Limits of this evidence
 
 - The input is synthetic. Time from an exchange to our receipt and usable clocks were not measured.

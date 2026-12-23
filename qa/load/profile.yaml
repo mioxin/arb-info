@@ -35,7 +35,10 @@ input:
 presets: {count: 1, sizes: ["100", "1000", "10000"]}
 engines: 2
 clients: {websocket: 100, per_account: 5, browser: 1, slow: 1, rest_every: 1s, filters: none, relogin_every: 8h}
-functional: {duration: 3m, relogin_every: 90s} # at the floor of the ramp, on every pull request
+# At the floor of the ramp, on every pull request. assets and
+# opportunity_share replace those of the input, only here: a hosted runner has
+# 4 threads for the system, the clients and the browser.
+functional: {duration: 3m, relogin_every: 90s, assets: 5, opportunity_share: 0.4}
 ramp: {updates_per_s: [2, 3, 4, 5, 6, 8, 10], step: 10m, repeat_last: 3, floor: 2, goal: 5, cpu_free: 0.3}
 overload: {factor: 2, duration: 5m}
 burst:

@@ -14,20 +14,24 @@ func TestExpect(t *testing.T) {
 	// 5 s in 30 min and 2 s in 45 min without a book.
 	loss := 5.0/1800 + 2.0/2700
 	usable := (1 - loss) * (1 - loss)
+	functional := p.ForFunctional()
 	for _, tc := range []struct {
-		rate                    int
-		input, upserts, renders float64
+		p                                Profile
+		rate                             int
+		input, signals, upserts, renders float64
 	}{
-		{rate: 2, input: 80, upserts: 72, renders: 72},
-		{rate: 10, input: 400, upserts: 360, renders: 360},
-		{rate: 50, input: 2000, upserts: 1800, renders: 18 * 60}, // one frame, one revision
+		// 3 open assets, 6 venue pairs
+		{p: p, rate: 2, input: 80, signals: 18, upserts: 72, renders: 72},
+		{p: p, rate: 10, input: 400, signals: 18, upserts: 360, renders: 360},
+		{p: p, rate: 50, input: 2000, signals: 18, upserts: 1800, renders: 18 * 60}, // one frame, one revision
+		{p: functional, rate: 2, input: 40, signals: 12, upserts: 48, renders: 48},  // 2 open assets
 	} {
-		got := p.Expect(tc.rate)
+		got := tc.p.Expect(tc.rate)
 		for name, pair := range map[string][2]float64{
 			"input":    {got.InputPerS, tc.input},
 			"upserts":  {got.UpsertsPerS, tc.upserts * usable},
 			"renders":  {got.RendersPerS, tc.renders * usable},
-			"signals":  {float64(got.SignalsPerView), 18}, // 3 open assets, 6 venue pairs
+			"signals":  {float64(got.SignalsPerView), tc.signals},
 			"coverage": {got.CoverageLoss, loss},
 		} {
 			if math.Abs(pair[0]-pair[1]) > 1e-9 {

@@ -42,6 +42,9 @@ func runLoad(ctx context.Context, p loadprofile.Profile, mode string, rate int, 
 	if rate == 0 {
 		rate = p.Ramp.Floor
 	}
+	if mode == kindFunctional {
+		p = p.ForFunctional()
+	}
 	set, err := loadSettings()
 	if err != nil {
 		return err
