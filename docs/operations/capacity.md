@@ -136,15 +136,15 @@ A further run of 1 h at 2 updates/s gave the same: 132, 934 and 13 MB, growing e
 
 | Run | Openings + withdrawals | Rows of the 5 s rule | Formula | Measured |
 | --- | --- | --- | --- | --- |
-| 1 update/s, 2 h | 551,000 | few, taken as 0: a signal lives about 1 s on average | sets the 2.4 KB | 1,348 MB |
+| 1 update/s, 2 h | 551,000 | taken as 0; at most 26,000, which would lower the 2.4 KB to 2.3 | sets the 2.4 KB | 1,348 MB |
 | 2 updates/s, 1 h | 2,736 | about 38,700 | sets the 3.2 KB | 132 MB |
 | 2 updates/s, 10 min | 324 | 6,480 | 22 MB | 22 MB |
 | Burst, 2 h, the 68 % that history read | about 307,000 | about 53,000 | 925 MB | 895 MB |
 | Overload, 5 min, the 26 % that history read | about 19,000 | about 900 | 49 MB | 48 MB |
 
-- The two sizes include indexes, the row of each signal and the tables of the notifier. Rows are calculated from the events; in the 1 h run they were also counted. In 58 minutes 37,304 rows of the 5 s rule were stored, against 37,600 calculated, and a row of the event table took 3.1 KB. The 2.4 KB were not checked by counting: at 2 updates/s openings and withdrawals are too few.
-- **Why signals flap at 1 update/s:** the venues of an asset update a quarter of a second apart, so the legs of most pairs are in turn 250 and 750 ms apart, and 500 ms are allowed. This predicts 36 withdrawals per second and 67 % of the expected signals published; measured were 38 and 64 %. The recorded reasons were not read. At 2 updates/s the legs are at most 375 ms apart.
-- **30 days take between 95 GB** (steady signals, 2 updates/s) **and 490 GB** (flapping, 1 update/s); the burst run lies at 320 GB. All with 3 of 10 assets open, except during the bursts. Which end real markets are near is not known.
+- The two sizes include indexes, the row of each signal and the tables of the notifier. Rows are calculated from the events; for the burst and the overload this assumes that the events history read were an average share. In the 1 h run they were also counted: in 58 minutes 37,304 rows of the 5 s rule were stored, against 37,600 calculated, and a row of the event table took 3.1 KB. The 2.4 KB were not checked by counting: at 2 updates/s openings and withdrawals are too few.
+- **Why signals flap at 1 update/s:** the venues of an asset update a quarter of a second apart, so the legs of most pairs are in turn 250 and 750 ms apart, and 500 ms are allowed. This predicts 36 withdrawals per second and 67 % of the expected signals published; measured were 38 and 64 %. An independent check fits too: four of six pairs would be current for 750 ms of each second and two always, which is 83 % current signals in REST answers; measured were 81 %. The recorded reasons were not read. At 2 updates/s the legs are at most 375 ms apart.
+- **30 days at the measured loads take 95 GB** (steady signals, 2 updates/s) **to 490 GB** (flapping, 1 update/s). The burst run lies at 320 GB with a third of its events lost, and at about 480 GB with all of them. These are extrapolations, not bounds: more open assets or more flapping need more. All have 3 of 10 assets open, except during the bursts. Which end real markets are near is not known.
 - Storing an open signal less often than every 5 s helps only near the lower end. Against flapping, only fewer openings and withdrawals help, or fewer bytes for each.
 - **The signal stream keeps minutes, not an hour.** Its limit of 1 GiB holds 41 minutes at 1 update/s, 14 at 2, 9 at 3 and, calculated, 5.5 at 5. An event takes about 6 KB, at 1 update/s 4 KB, because withdrawals are small.
 
@@ -184,21 +184,26 @@ Also for #87:
 - **The projection needs room as well.** The goal gives it 540 events/s, more than it handles without free CPU.
 - **Gaps should not add load.** One refresh every 2 s from each consumer keeps an overload going.
 - **Counters** for late and merged book states are missing.
-- **A second lookup of unknown revisions** in the measuring tool. See [Five unknown revisions](#five-unknown-revisions).
 
 ## Five unknown revisions
 
-In the burst run the page showed 5 revisions that the measuring tool could not find among the published ones. The rule allows none, so the run fails it. **The cause is not known.** Nothing found points to the product, but no explanation is shown either.
+In the burst run the page showed 5 revisions that the measuring tool could not find among the published ones. The rule allows none, so the run fails it. A functional run later had one such revision of 12,819.
 
-The tool compares two independent paths: it listens to the bus itself, and it looks a revision up once, when the report of the page arrives. The page reports every 250 ms.
+**The tool can look too early; this is shown.** It listens to the bus itself, and it looked a revision up once, when the report of the page arrived, which happens every 250 ms. When a frame came just before a report, the page could be faster than the tool's own reading of the bus.
 
-| Possible cause | Assessment |
-| --- | --- |
-| The report of the page overtook the tool's own reading of the bus | Possible, not shown. The bus usually leads by the time to the next report, 125 ms on average. Only a frame just before a report leaves a few milliseconds, but one such frame can show all 5. How long messages of the bus waited inside the tool was not measured |
-| The tool had forgotten the revision, which it does after 30 s | Unlikely. A signal expires after 2 s, the page hides it then, and no known revision was shown later than 2.2 s after its start. Being 190 s behind does not change this: the page hides what arrives expired |
-| The page showed something that was never published | Unlikely. Services pass revisions on and do not create them. The 99 measured streams had no missing and no invalid revision |
+The tool now looks a missing revision up again after one second and records both lookups. Four functional runs with this change, at 2 updates/s:
 
-The result does not hold the time or the name of the 5, so nothing more can be read from it. They were also not checked for expiry. The cheapest check is to look a missing revision up again after one second and to log it with its time, its expiry and the newest known revision of the same signal. Found then: the tool was late. Known only in a newer revision: the tool had forgotten it. Never found: look at the product first. One burst is enough to try it.
+| Work beside the run | Revisions shown | Missing at first | Found by the second lookup |
+| --- | --- | --- | --- |
+| None | 12,841 | 2 | 2 |
+| 4 busy loops on the 2 client threads | 12,675 | 0 | |
+| 10 busy loops, twice | 12,340 and 12,345 | 9 and 1 | all |
+
+- Of the 12, ten messages reached the tool 0.1 to 10.4 ms after the report. Two had reached it 18 and 49 ms before, but were not stored yet.
+- In each case the tool knew the revision just before the missing one, so it had not forgotten anything. The page had been live for 8 to 76 s, so no login was involved.
+- A revision found by the second lookup counts like any other, with the latency from its source time, and is checked for expiry. One that is not found still fails the rule.
+
+**Not shown: that the 5 of the burst and the one of the functional run had this cause.** Their results hold neither time nor name. It is likely: one early look can miss several revisions at once, the 99 measured streams had no missing and no invalid revision, and no known revision was shown later than 2.2 s after its start, while the tool remembers 30 s. No burst was run with the second lookup.
 
 ## Limits of this evidence
 
