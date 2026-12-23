@@ -1,6 +1,6 @@
 # Load runs
 
-`make qa-load` starts the real services on the synthetic load of [qa/load/profile.yaml](../../qa/load/profile.yaml), measures them with real clients and removes everything again, also after a failure. [targets.md](targets.md) defines the runs, the latencies and the pass rules.
+`make qa-load` starts the real services on the synthetic load of [qa/load/profile.yaml](../../qa/load/profile.yaml), measures them with real clients and removes everything again, also after a failure. [targets.md](targets.md) defines the runs, the latencies and the pass rules; [capacity.md](capacity.md) holds the measured results.
 
 ## Running
 
