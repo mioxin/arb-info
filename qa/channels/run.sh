@@ -92,10 +92,15 @@ cleanup() {
     for log in browser channels-verify; do
         [[ ! -f $report/$log.log ]] || cat "$report/$log.log"
     done
+    # What a stopped guided run asks to put back in Telegram; it has no link.
+    if grep -qs '^RESTORE IN TELEGRAM: ' "$runtime/instructions.txt"; then
+        cp -p "$runtime/instructions.txt" "$report/restore.txt"
+    fi
     rm -rf -- "$runtime"
     printf '%s\n' "$rc" > "$report/exit-code.txt"
     echo "evidence: $report"
     [[ -z $partial ]] || echo "$partial"
+    [[ ! -f $report/restore.txt ]] || { cat "$report/restore.txt"; echo "This text is also in $report/restore.txt"; }
     exit "$rc"
 }
 trap cleanup EXIT
@@ -216,6 +221,15 @@ jq '.max_age_ms = 60000' qa/channels/topology.json > "$report/topology-replay.js
 # Without the traps such a run would record the exit code 0.
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+# Only a guided Telegram run writes to stdout: the steps the person has to
+# take, without a link or a secret. Those are in the instructions file.
+if [[ ${QA_TELEGRAM_LIVE:-} == rehearsal ]]; then
+    # A script takes the person's part, on the double only.
+    python3 -I qa/channels/person.py "http://127.0.0.1:$telegram_port" "$runtime/instructions.txt" \
+        "${QA_TELEGRAM_PERSON:-willing}" > "$report/person.log" 2>&1 &
+    pids+=("$!")
+fi
+CHANNELS_INSTRUCTIONS=$runtime/instructions.txt \
 CHANNELS_API_URL=http://127.0.0.1:$QA_API_PORT \
 CHANNELS_TELEGRAM_URL=http://127.0.0.1:$telegram_port \
 CHANNELS_WEB_URL=$web \
@@ -229,7 +243,7 @@ POSTGRES_DSN=$app_dsn \
 NOTIFIER_DSN=$notifier_dsn \
 NATS_URL=nats://127.0.0.1:$QA_NATS_PORT \
 REDIS_URL=redis://127.0.0.1:$QA_REDIS_PORT/0 \
-    "$bin/channels-verify" > "$report/channels-verify.log" 2>&1 &
+    "$bin/channels-verify" 2> "$report/channels-verify.log" &
 pids+=("$!")
 wait "$!" || status=$?
 ((status == 0)) && echo "PASS delivery fault scenarios" || echo "FAIL delivery fault scenarios"

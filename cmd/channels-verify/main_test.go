@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mioxin/arb-info/internal/notify/telegram"
 	"github.com/mioxin/arb-info/internal/notify/telegramtest"
 )
 
@@ -56,14 +57,32 @@ func TestLoadLive(t *testing.T) {
 	if err := os.WriteFile(file, []byte(testToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const double, steps = "http://127.0.0.1:1", "/private/instructions"
+	want := func(channel, account int64, url string, guided bool) *liveEnv {
+		l := &liveEnv{tokenFile: file, token: testToken, channel: channel, account: account, apiURL: url, guided: guided}
+		if guided {
+			l.instructions = steps
+		}
+		return l
+	}
+	// The stand's own settings, which only a rehearsal uses.
+	t.Setenv("TELEGRAM_BOT_TOKEN_FILE", file)
+	t.Setenv("CHANNELS_TELEGRAM_URL", double)
+	t.Setenv("CHANNELS_INSTRUCTIONS", steps)
 	for _, tc := range []struct {
 		name, live, file, channel, account string
 		want                               *liveEnv
 		ok                                 bool
 	}{
 		{"off", "", "", "", "", nil, true},
-		{"without an account", "1", file, "-1001", "", &liveEnv{file, testToken, -1001, 0}, true},
-		{"with an account", "1", file, "-1001", "42", &liveEnv{file, testToken, -1001, 42}, true},
+		{"a mistyped mode", "guide", file, "-1001", "42", nil, false},
+		{"without an account", "1", file, "-1001", "", want(-1001, 0, telegram.DefaultAPIURL, false), true},
+		{"with an account", "1", file, "-1001", "42", want(-1001, 42, telegram.DefaultAPIURL, false), true},
+		{"guided", "guided", file, "-1001", "42", want(-1001, 42, telegram.DefaultAPIURL, true), true},
+		{"guided without an account", "guided", file, "-1001", "", nil, false},
+		{"a rehearsal", "rehearsal", "", "", "", want(rehearsalChannel, rehearsalAccount, double, true), true},
+		{"a rehearsal with a real bot", "rehearsal", file, "", "", nil, false},
+		{"a rehearsal with a real channel", "rehearsal", "", "-1001", "", nil, false},
 		{"no token file", "1", "", "-1001", "", nil, false},
 		{"a wrong path", "1", file + "-none", "-1001", "", nil, false},
 		{"a user for the channel", "1", file, "1001", "", nil, false},

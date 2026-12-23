@@ -93,8 +93,8 @@ func (h *harness) scenarios(ctx context.Context) bool {
 			Expected: "one message per sent or unknown alert, none for any other"}, h.messagesMatchLog},
 		// Last: it takes the stand's notifier from the double to Telegram.
 		{result{Scenario: "17: live Telegram",
-			Inputs:   "QA_TELEGRAM_LIVE=1 with a test bot, a private test channel and an optional joined test account",
-			Expected: "the bot's rights and the channel's privacy are confirmed, one alert is sent, the account is removed"}, h.live},
+			Inputs:   "QA_TELEGRAM_LIVE=1 with a test bot, a private test channel and an optional joined test account; or guided, with a person at both accounts",
+			Expected: "the bot's rights and the channel's privacy are confirmed, one alert is sent, the account is removed; guided: every step of guided.go"}, h.live},
 	}
 	if err := allKnown(h.env.only, checks); err != nil {
 		log.Printf("FAIL: %v", err)
