@@ -1,0 +1,61 @@
+# The load profile of the release gate: what is offered, for how long, and
+# which numbers decide. internal/loadprofile documents and checks every
+# field; docs/operations/targets.md defines the targets.
+version: 1
+label: synthetic # live needs two entries in approved_live_venues of catalog.yaml
+environment:
+  site: workstation
+  region: null # country of the machine; a soak is refused until it is set
+  client_location: same-host
+  system_threads: 4
+  client_threads: 2
+clocks: {source: synthetic, require_synchronized: true, max_offset_ms: 50}
+input:
+  venues: [binance, bybit, okx, bitget]
+  assets: 10
+  depth_levels: 50
+  mid: "100.00"
+  # Two mids of one asset are at most 2 x band_ticks apart while it is
+  # closed, which is less than both fees; gap_ticks more per venue while it
+  # is open pays the fees and the depth of the largest size in every pair.
+  band_ticks: 8
+  quantity_scale: 10
+  opportunity: {share: 0.3, rotate_every: 5m, gap_ticks: 50}
+  seed: 11
+  faults:
+    reconnect_every: 30m
+    sync_for: 5s
+    gap_every: 45m
+    gap_recovery_max: 2s
+    duplicate_every: 30m # 0s switches duplicates off
+  max_age_ms: 2000
+  max_leg_difference_ms: 500
+  prefunded_sell_base: "200" # 20 in the coverage topology would exclude size 10000
+  fees: qa/coverage/topology.json # source of the market rules and fees only
+presets: {count: 1, sizes: ["100", "1000", "10000"]}
+engines: 2
+clients: {websocket: 100, per_account: 5, browser: 1, slow: 1, rest_every: 1s, filters: none, relogin_every: 8h}
+ramp: {updates_per_s: [2, 4, 6, 8, 10], step: 10m, repeat_last: 3, floor: 2, goal: 5, cpu_free: 0.3}
+overload: {factor: 2, duration: 5m}
+burst:
+  updates_per_s: {binance: 10, bybit: 50, okx: 10, bitget: 20}
+  share: 1.0
+  duration: 60s
+  every: 30m
+  total: 2h
+soak: {updates_per_s: null, warmup: 30m, window: 24h, total: 26h} # refused until the rate is measured
+rules:
+  p95_ms: 800
+  report_share_ms: 400
+  input_rate_min: 0.99
+  merged_max: 0.01
+  unexplained_drops: 0
+  backlog_age: {max: 1s, tolerated: 10s, window_share_max: 0.25}
+  burst_recovery: 60s
+  samples_min: 0.95
+  coverage_loss_extra: 0.01
+  heartbeat_hole_max: 30s
+  restarts: 0
+  memory_growth_max: 0.10
+  pruning_seen: true
+recovery: {rpo: 1h, rto: 4h, rto_scripted: 3h, archive_timeout: 5m}

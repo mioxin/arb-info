@@ -24,14 +24,18 @@ func TestReducerMatchesTheTrueBook(t *testing.T) {
 		t.Run(format, func(t *testing.T) {
 			for seed := uint64(1); seed <= 4; seed++ {
 				for _, dup := range []int{2, 3, 7, 13} {
-					matchTrueBook(t, format, seed, dup)
+					matchTrueBook(t, format, seed, dup, Config{})
 				}
 			}
+			// A load feed replaces much of its book when its turn starts.
+			matchTrueBook(t, format, 1, -1, Config{BandTicks: 3, QuantityScale: 10,
+				Opportunity: &Opportunity{Assets: 2, Open: 1, RotateEvery: Dur{4 * time.Second}, ShiftTicks: 30}})
 		})
 	}
 }
 
-func matchTrueBook(t *testing.T, format string, seed uint64, dup int) {
+// matchTrueBook takes the optional load fields from load.
+func matchTrueBook(t *testing.T, format string, seed uint64, dup int, load Config) {
 	t.Helper()
 	clock := time.UnixMilli(1_000_000)
 	var control bytes.Buffer
@@ -42,6 +46,7 @@ func matchTrueBook(t *testing.T, format string, seed uint64, dup int) {
 	f, err := New(Config{
 		Venue: "v", Format: format, Symbol: symbol, Seed: seed, Rate: 20, TickCents: 10,
 		Reconnect: Dur{3 * time.Second}, SyncFor: Dur{1500 * time.Millisecond}, Gap: Dur{1100 * time.Millisecond}, Duplicate: dup,
+		BandTicks: load.BandTicks, QuantityScale: load.QuantityScale, Opportunity: load.Opportunity,
 	}, &control, func() time.Time { return clock })
 	if err != nil {
 		t.Fatal(err)
