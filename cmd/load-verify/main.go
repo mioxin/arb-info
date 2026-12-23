@@ -3,11 +3,14 @@
 //
 //	load-verify render -run steady|burst|soak [-rate N] -out DIR
 //	load-verify env -out FILE
+//	load-verify run -mode functional|ramp|overload|burst [-rate N] -out DIR
 //
 // render expands qa/load/profile.yaml into the feeds, topology and
 // partitions files of the services. env records the machine a run is
 // measured on, without anything that identifies it. It measures the disk of
-// FILE, which must be the one that holds the database volumes.
+// FILE, which must be the one that holds the database volumes. run measures
+// the system with real clients; qa/load/run.sh prepares its stand and calls
+// it (docs/operations/load-runs.md).
 package main
 
 import (
@@ -19,13 +22,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"syscall"
 
 	"github.com/mioxin/arb-info/internal/loadprofile"
 )
 
 const usage = `usage: load-verify render -run steady|burst|soak [-rate N] -out DIR
        load-verify env -out FILE   (on the disk that holds the database volumes)
-both take -profile FILE (default qa/load/profile.yaml)`
+       load-verify run -mode functional|ramp|overload|burst [-rate N] -out DIR   (by qa/load/run.sh)
+all take -profile FILE (default qa/load/profile.yaml)`
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -43,7 +49,7 @@ func run(args []string) error {
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	profileFile := fs.String("profile", "qa/load/profile.yaml", "load profile")
-	out := fs.String("out", "", "output directory of render, output file of env")
+	out := fs.String("out", "", "output directory of render and run, output file of env")
 	parse := func() (loadprofile.Profile, error) {
 		if err := fs.Parse(args[1:]); err != nil {
 			return loadprofile.Profile{}, err
@@ -66,6 +72,19 @@ func run(args []string) error {
 			return err
 		}
 		return files.Write(*out)
+	case "run":
+		mode := fs.String("mode", "", "functional, ramp, overload or burst")
+		rate := fs.Int("rate", 0, "updates per second of every market (default ramp.floor); the measured ceiling for an overload; not for a ramp")
+		profile, err := parse()
+		if err != nil {
+			return err
+		}
+		if !slices.Contains([]string{kindFunctional, kindRamp, kindOverload, kindBurst}, *mode) || *mode == kindRamp && *rate != 0 {
+			return errors.New(usage)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer stop()
+		return runLoad(ctx, profile, *mode, *rate, *out)
 	case "env":
 		profile, err := parse()
 		if err != nil {
@@ -73,7 +92,7 @@ func run(args []string) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		record, err := recordEnvironment(ctx, filepath.Dir(*out), *profileFile, profile.Input.Fees, "compose.yaml")
+		record, err := recordEnvironment(ctx, filepath.Dir(*out), *profileFile, profile.Input.Fees, "qa/load/compose.yaml")
 		if err != nil {
 			return err
 		}

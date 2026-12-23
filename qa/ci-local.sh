@@ -136,7 +136,7 @@ quick) steps=(whitespace vet test govulncheck) ;;
 # qa-smoke runs without CI's SMOKE_REQUIRE_CLEAN=1 on purpose: local edits and
 # untracked files would always make a developer tree "dirty".
 full) steps=(tools whitespace actionlint syntax qa-contracts sqlc
-    qa-book qa-pricing qa-lifecycle qa-access qa-replay qa-coverage qa-slice qa-channels qa-smoke) ;;
+    qa-book qa-pricing qa-lifecycle qa-access qa-replay qa-coverage qa-slice qa-channels qa-load qa-smoke) ;;
 *) die "unknown mode $mode; use quick or full" ;;
 esac
 

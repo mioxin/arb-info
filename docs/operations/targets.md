@@ -8,6 +8,7 @@ A number counts only together with its revision, load, machine and clock. Result
 
 | Run | Purpose | Length | Fields |
 | --- | --- | --- | --- |
+| Functional | Show on every pull request that the tool and the system work at the floor. It judges lost, invalid and expired events, logins and restarts, not latency | 3 min | `functional` |
 | Ramp | Find the highest rate that passes: every market sends 2, 4, 6, 8, then 10 updates/s | 10 min a step; the last passing step is repeated 3 times | `ramp.updates_per_s`, `step`, `repeat_last` |
 | Overload | See how the system degrades at twice the measured ceiling. The latency rules do not apply. Signals may be updated less often, but none may be shown after it expired, and every drop is counted. Withdrawing all signals instead of updating them less often is a collapse, not a pass | 5 min | `overload` |
 | Burst | Raise every venue to its documented rate with all assets in opportunity, and judge freshness and recovery | 60 s in every 30 min, for 2 h | `burst` |
@@ -54,11 +55,14 @@ Latency covers only the events that arrive. A report therefore shows the eligibl
 | `memory_growth_max`: the last 4 h against hours 2 to 6 | no | yes | no |
 | `pruning_seen`: the archive deleted segments older than 24 h | no | yes | no |
 
+`cmd/load-verify/rules.go` applies these rules, together with some that keep a measurement honest: every stream delivered samples, no event was invalid, and the client itself was not late. [load-runs.md](load-runs.md) explains how to run them and how the expected samples are calculated. Memory growth and pruning belong to the soak, which has no mode of its own yet.
+
 ## Synthetic load
 
 `load-verify render` turns the profile into one feeds file per venue, a topology and a partitions file.
 
 - **Rate.** Every market sends the same number of updates per second. In a burst run each venue rises to its documented rate for `burst.duration` at every multiple of `burst.every` on the wall clock, so separate processes burst together. The clocks must therefore be synchronized.
+- **Phase.** The updates of the 40 markets are spread evenly over one update interval of the wall clock, which puts two venues of an asset a quarter of it apart. Without this, two venues that tick almost together exceed `max_leg_difference_ms` at 2 updates/s by timer jitter alone, for a whole run.
 - **Prices.** Each mid walks at most `band_ticks` from its centre and is pulled back to it. Each side always holds exactly `depth_levels` levels.
 - **Opportunities.** Exactly `opportunity.share` of the assets is open at any time; the assets take turns every `rotate_every`. The centres of an open asset lie `gap_ticks` apart from venue to venue, which makes every venue pair profitable at every size. A venue changes over at its next update, so the change takes up to one update interval.
 - **Faults.** Reconnects and gaps are spread within 10 % around their period, so the markets do not fail together. A gap lasts about 1 s. A duplicate replaces one update; its period is counted in records at the base rate, so duplicates come more often in a burst.

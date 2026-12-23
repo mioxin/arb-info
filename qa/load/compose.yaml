@@ -1,0 +1,70 @@
+# Disposable stack for make qa-load. Host ports are chosen by run.sh, which
+# also removes the volumes. PostgreSQL, NATS and the object store write to
+# the disk, because the synced writes are part of what is measured. An empty
+# LOAD_SYSTEM_CPUS leaves the containers on every CPU.
+name: arb-qa-load
+
+services:
+  postgres:
+    image: postgres:17.12-alpine3.24@sha256:b1a82bbd00d3a590fa07ae000cf6043af30b41589fe4d1bfc758239d5ea610d7
+    cpuset: ${LOAD_SYSTEM_CPUS-}
+    environment:
+      POSTGRES_USER: arb
+      POSTGRES_DB: arb
+      POSTGRES_PASSWORD: ${QA_PG_ADMIN_PASSWORD:?}
+      POSTGRES_MIGRATE_PASSWORD: ${QA_PG_MIGRATE_PASSWORD:?}
+      POSTGRES_APP_PASSWORD: ${QA_PG_APP_PASSWORD:?}
+    ports: ["127.0.0.1:${QA_PG_PORT:?}:5432"]
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ../../migrations/bootstrap/roles.sql:/docker-entrypoint-initdb.d/01-arb-roles.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "arb", "-d", "arb"]
+      interval: 1s
+      start_period: 60s
+      retries: 60
+
+  provision-roles:
+    extends: {file: ../channels/compose.yaml, service: provision-roles}
+
+  migrate:
+    extends: {file: ../channels/compose.yaml, service: migrate}
+
+  redis:
+    extends: {file: ../channels/compose.yaml, service: redis}
+    cpuset: ${LOAD_SYSTEM_CPUS-}
+
+  nats:
+    image: nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
+    cpuset: ${LOAD_SYSTEM_CPUS-}
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes: ["nats:/data"]
+    ports: ["127.0.0.1:${QA_NATS_PORT:?}:4222"]
+
+  s3:
+    image: chrislusf/seaweedfs:4.55
+    cpuset: ${LOAD_SYSTEM_CPUS-}
+    command: ["mini", "-dir=/data"]
+    environment:
+      S3_BUCKET: arb-archive
+      AWS_ACCESS_KEY_ID: ${QA_S3_KEY:?}
+      AWS_SECRET_ACCESS_KEY: ${QA_S3_SECRET:?}
+    volumes: ["s3:/data"]
+    ports: ["127.0.0.1:${QA_S3_PORT:?}:8333"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user \"$$AWS_ACCESS_KEY_ID:$$AWS_SECRET_ACCESS_KEY\" -o /dev/null http://127.0.0.1:8333/arb-archive"]
+      interval: 1s
+      retries: 120
+
+  frontend:
+    extends: {file: ../channels/compose.yaml, service: frontend}
+    cpuset: ${LOAD_SYSTEM_CPUS-}
+
+  traefik:
+    extends: {file: ../channels/compose.yaml, service: traefik}
+    cpuset: ${LOAD_SYSTEM_CPUS-}
+
+volumes:
+  postgres:
+  nats:
+  s3:

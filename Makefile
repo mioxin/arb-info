@@ -48,6 +48,13 @@ qa-channels:
 qa-coverage:
 	bash qa/coverage/run.sh
 
+# LOAD_MODE=ramp|overload|burst measures; docs/operations/load-runs.md.
+LOAD_MODE ?= functional
+
+.PHONY: qa-load
+qa-load:
+	bash qa/load/run.sh "$(LOAD_MODE)"
+
 # Local mirror of the PR workflows: ci-quick between fixes, ci-local before
 # pushing. CI_SKIP="qa-smoke ..." skips steps by name.
 .PHONY: ci-quick

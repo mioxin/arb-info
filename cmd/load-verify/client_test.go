@@ -1,0 +1,271 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/mioxin/arb-info/internal/access"
+	"github.com/mioxin/arb-info/internal/topology"
+)
+
+// fakeAPI is the login, the stream and the snapshot of the API. Every
+// connection of a stream plays the next script; the last one is repeated.
+type fakeAPI struct {
+	*httptest.Server
+	scripts []func(*fakeConn)
+
+	mu     sync.Mutex
+	logins int
+	valid  string // the session that is accepted
+	opened int
+}
+
+type fakeConn struct {
+	*websocket.Conn
+	t      *testing.T
+	ctx    context.Context
+	api    *fakeAPI
+	cursor int64
+}
+
+func newFakeAPI(t *testing.T, scripts ...func(*fakeConn)) *fakeAPI {
+	f := &fakeAPI{scripts: scripts}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.logins++
+		f.valid = fmt.Sprintf("session-%d", f.logins)
+		http.SetCookie(w, &http.Cookie{Name: access.SecureCookie, Value: f.valid, Path: "/", Secure: true})
+	})
+	allowed := func(w http.ResponseWriter, r *http.Request) bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		c, err := r.Cookie(access.SecureCookie)
+		if err != nil || c.Value != f.valid {
+			w.WriteHeader(http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /v1/stream", func(w http.ResponseWriter, r *http.Request) {
+		if !allowed(w, r) {
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		f.mu.Lock()
+		script := f.scripts[min(f.opened, len(f.scripts)-1)]
+		f.opened++
+		f.mu.Unlock()
+		script(&fakeConn{Conn: conn, t: t, ctx: conn.CloseRead(r.Context()), api: f, cursor: 100})
+	})
+	mux.HandleFunc("GET /v1/signals", func(w http.ResponseWriter, r *http.Request) {
+		if allowed(w, r) {
+			now := time.Now()
+			_ = json.NewEncoder(w).Encode(frame{Type: "stream.snapshot.v1", Signals: []upsert{
+				testSignal("rest", 1, now.Add(-300*time.Millisecond)),
+				expiredSignal("rest-old", now),
+			}})
+		}
+	})
+	f.Server = httptest.NewTLSServer(mux)
+	t.Cleanup(f.Close)
+	return f
+}
+
+// revoke makes the server refuse the current session.
+func (f *fakeAPI) revoke() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.valid = ""
+}
+
+// testSignal is a revision whose two books are new and left the exchange at
+// source; the buying side is older.
+func testSignal(episode string, revision int64, source time.Time) upsert {
+	return upsert{
+		EpisodeID: episode, Revision: revision, PresetVersion: "p", RequestedQuote: "100",
+		FirstSeenMS: source.UnixMilli(), CalculatedAtMS: source.Add(10 * time.Millisecond).UnixMilli(),
+		ExpiresAtMS: time.Now().Add(time.Minute).UnixMilli(),
+		Buy:         leg{"a", "e", 10 * revision, source.Add(-100 * time.Millisecond).UnixMilli()},
+		Sell:        leg{"b", "e", 10 * revision, source.UnixMilli()},
+	}
+}
+
+func expiredSignal(episode string, now time.Time) upsert {
+	s := testSignal(episode, 1, now.Add(-3*time.Second))
+	s.ExpiresAtMS = now.Add(-time.Second).UnixMilli()
+	return s
+}
+
+func (c *fakeConn) send(f frame) {
+	f.Epoch, f.Cursor = "epoch", c.cursor
+	raw, err := json.Marshal(f)
+	if err != nil {
+		c.t.Error(err)
+	}
+	_ = c.Write(c.ctx, websocket.MessageText, raw) // the client may have left
+}
+
+func (c *fakeConn) snapshot(signals ...upsert) {
+	c.send(frame{Type: "stream.snapshot.v1", Signals: signals})
+}
+
+func (c *fakeConn) change(s upsert) {
+	c.cursor++
+	c.send(frame{Type: "stream.change.v1", Change: mutation{Type: "signal.upsert.v1", Signal: &s}})
+}
+
+func (c *fakeConn) hold() { <-c.ctx.Done() }
+
+// play runs one stream against the scripts until done says so.
+func play(t *testing.T, relogin time.Duration, done func(*fakeAPI) bool, scripts ...func(*fakeConn)) (*client, *fakeAPI) {
+	t.Helper()
+	api := newFakeAPI(t, scripts...)
+	p := loadProfile(t)
+	p.Clients.WebSocket, p.Clients.PerAccount, p.Clients.Slow = 1, 1, 0
+	p.Clients.RestEvery = 20 * time.Millisecond
+	c := newClient(api.URL, p, []*account{{name: "load-1", password: "secret"}}, []topology.View{{PresetVersion: "p", RequestedQuote: "100"}}, relogin)
+	c.measuring.Store(true)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan struct{})
+	go func() { defer close(ended); c.run(ctx) }()
+	for deadline := time.Now().Add(20 * time.Second); !done(api); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("the scripts did not finish")
+			break
+		}
+	}
+	stop()
+	<-ended
+	return c, api
+}
+
+// after waits until a script closes finished; the client then gets a moment
+// to read what was sent last.
+func after(finished chan struct{}) func(*fakeAPI) bool {
+	return func(*fakeAPI) bool {
+		select {
+		case <-finished:
+			time.Sleep(100 * time.Millisecond)
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+func reasons(s *stream) (out []string) {
+	for _, h := range s.holes {
+		out = append(out, h.reason)
+	}
+	return out
+}
+
+func TestStreamEvents(t *testing.T) {
+	finished := make(chan struct{})
+	c, _ := play(t, time.Hour, after(finished), func(conn *fakeConn) {
+		now := time.Now()
+		conn.snapshot(testSignal("known", 5, now.Add(-time.Second)), expiredSignal("old", now))
+		// Late: 1.2 s after its source.
+		conn.change(testSignal("late", 1, now.Add(-1200*time.Millisecond)))
+		// A refresh repeats both books.
+		refresh := testSignal("known", 5, now.Add(-time.Second))
+		refresh.Revision = 6
+		conn.change(refresh)
+		// One new book counts from that book.
+		half := refresh
+		half.Revision, half.Buy = 7, leg{"a", "e", 999, now.Add(-200 * time.Millisecond).UnixMilli()}
+		conn.change(half)
+		// Two revisions are missing.
+		conn.change(testSignal("known", 10, now.Add(-50*time.Millisecond)))
+		// The clock of the exchange is ahead.
+		conn.change(testSignal("future", 1, now.Add(time.Minute)))
+		close(finished)
+		conn.hold()
+	})
+	want := events{Snapshots: 1, Upserts: 5, Timed: 3, Refreshes: 1, Skipped: 2, Invalid: 1, FutureSource: 1, ExpiredShown: 1}
+	if got := c.streams[0].follower.events; got != want {
+		t.Errorf("events\n%+v, want\n%+v", got, want)
+	}
+	total := c.streams[0].follower.latencies.Total
+	if total.n != 3 || total.within(800) != 2.0/3 || total.max < 1200*time.Millisecond || total.max > 3*time.Second {
+		t.Errorf("%d samples, %v within 800 ms, max %v: want the late one alone above", total.n, total.within(800), total.max)
+	}
+	if c.rest.Answers == 0 || c.rest.ExpiredShown != c.rest.Answers || c.rest.currentShare() != 1 {
+		t.Errorf("REST %+v, want an expired signal and a current one in every answer", c.rest)
+	}
+	if age := c.rest.Age; age.max < 300*time.Millisecond || age.within(200) != 0 {
+		t.Errorf("REST age up to %v, want at least 300 ms", age.max)
+	}
+}
+
+func TestSkippedCursorStartsAgain(t *testing.T) {
+	finished := make(chan struct{})
+	c, api := play(t, time.Hour, after(finished), func(conn *fakeConn) {
+		conn.snapshot()
+		conn.cursor++ // one frame is lost
+		conn.change(testSignal("a", 1, time.Now()))
+		conn.hold()
+	}, func(conn *fakeConn) {
+		conn.snapshot()
+		conn.change(testSignal("b", 1, time.Now().Add(-10*time.Millisecond)))
+		close(finished)
+		conn.hold()
+	})
+	s := c.streams[0]
+	if ev := s.follower.events; ev.CursorBreaks != 1 || ev.Snapshots != 2 || ev.Timed != 1 {
+		t.Errorf("events %+v, want one break and a new snapshot", ev)
+	}
+	if got := reasons(s); len(got) != 2 || got[1] != holeCursor || api.logins != 1 {
+		t.Errorf("holes %v after %d logins, want the cursor break in the same session", got, api.logins)
+	}
+}
+
+func TestExpiredSessionLogsInAgain(t *testing.T) {
+	finished := make(chan struct{})
+	c, api := play(t, time.Hour, after(finished), func(conn *fakeConn) {
+		conn.snapshot()
+		conn.api.revoke()
+		_ = conn.Close(access.CloseRevoked, "session ended")
+	}, func(conn *fakeConn) {
+		conn.snapshot()
+		close(finished)
+		conn.hold()
+	})
+	if got := reasons(c.streams[0]); len(got) != 2 || got[1] != holeSession || api.logins < 2 {
+		t.Errorf("holes %v after %d logins, want one ended session and a new login", got, api.logins)
+	}
+}
+
+func TestPlannedLogin(t *testing.T) {
+	c, _ := play(t, 200*time.Millisecond, func(f *fakeAPI) bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.opened >= 3
+	}, func(conn *fakeConn) {
+		conn.snapshot()
+		conn.hold()
+	})
+	got := reasons(c.streams[0])
+	if len(got) < 2 || got[0] != holeStart || got[1] != holeRelogin {
+		t.Errorf("holes %v, want planned logins after the start", got)
+	}
+	if ev := c.streams[0].follower.events; ev.CursorBreaks != 0 || ev.Invalid != 0 {
+		t.Errorf("events %+v: a planned login is no fault", ev)
+	}
+}
