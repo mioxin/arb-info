@@ -203,7 +203,20 @@ Final states of the 44 alerts of that run: 37 `sent`, 2 `unknown`, 1 `expired`, 
 
 `CHANNELS_ONLY=10,13 make qa-channels` runs only those delivery fault scenarios, without the browser part; the run, in its last line, and its report are marked partial and are no acceptance. An unknown number fails the run, and `CHANNELS_ONLY` is refused when `CI` is set.
 
-**Live Telegram** (scenario 17, optional). Use a bot and a private channel made only for this test, with no other people in the channel: the notifier removes whoever joins it during the run. `TELEGRAM_TEST_ACCOUNT_ID` must be the test account, because the run removes that account from the channel; a mistyped ID of another member would remove that person. The recommended run is scenario 17 alone, where no synthetic account was ever linked:
+**Live Telegram** (scenario 17, optional). Use a bot and a private channel made only for this test, with no other people in the channel: the notifier removes whoever joins it during the run. `TELEGRAM_TEST_ACCOUNT_ID` must be the test account, because the run removes that account from the channel; a mistyped ID of another member would remove that person. The recommended run is scenario 17 alone, where no synthetic account was ever linked.
+
+1. Create the bot with BotFather and save its token, and nothing else, in a file outside the repository with mode 600.
+2. Create the private channel and make the bot its administrator with the rights to post, to add subscribers and to ban users. If Telegram shows no switch for the last one, leave it: the run names a missing right before it sends anything.
+3. Let the test account join by an ordinary invite link and send `/start` to the bot. Post any message in the channel.
+4. Read both numeric IDs. The token must not get into a browser, the shell history or the process list, so it is read from the file; do this before the run, which drops these updates:
+
+   ```bash
+   curl -sS --config <(printf 'url = "https://api.telegram.org/bot%s/getUpdates"\n' "$(< /absolute/path/token)") \
+     -d 'allowed_updates=["message","channel_post"]' |
+     jq -c '.result[] | {channel: .channel_post.chat.id, account: .message.from.id}'
+   ```
+
+5. Run from the root of the repository:
 
 ```
 QA_TELEGRAM_LIVE=1 TELEGRAM_TEST_BOT_TOKEN_FILE=/absolute/path/token \
@@ -211,7 +224,7 @@ TELEGRAM_TEST_CHANNEL_ID=-100... TELEGRAM_TEST_ACCOUNT_ID=... \
 CHANNELS_ONLY=17 make qa-channels
 ```
 
-The file holds only the bot's token. The channel is private, and the bot is its administrator with the rights to post, invite and restrict. The account ID is optional: the numeric user ID of an ordinary account that has joined the channel; it must join again before the next run. No other program may poll the bot meanwhile. Without `CHANNELS_ONLY` the leg runs after all other scenarios; a selection without 17 is refused while the switch is on.
+Success is the line `PASS 17: live Telegram: external_telegram: rights and privacy confirmed, D<n> sent; the test account was removed` and exit code 0. The last line, `PARTIAL RUN, no acceptance`, is normal here: it refers to the other scenarios. The account ID is optional; the account must join again before the next run. No other program may poll the bot meanwhile. Without `CHANNELS_ONLY` the leg runs after all other scenarios; a selection without 17 is refused while the switch is on.
 
 The harness unlinks every synthetic account, so that none of their IDs reaches Telegram, and drops the updates Telegram has queued for the bot since its last poll: a join from before the run would otherwise get that person removed. If that fails, the live notifier is not started. Updates that arrive after the drop are handled as usual. The notifier then checks the channel, sends one alert and removes the account. Linking an account and joining through the bot are not proved live, and the leg creates no invite link.
 
