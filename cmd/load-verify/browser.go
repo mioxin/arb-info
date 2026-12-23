@@ -126,9 +126,9 @@ func (r *renders) finish() {
 }
 
 // event takes a line of the probe, which arrived now, and handles the lines
-// that have waited long enough. No timer is needed: a row that is shown soon
-// gives another line, and what a frozen page showed last fails the run even
-// when the bus has forgotten it.
+// that have waited long enough. No timer is needed: a live page removes
+// each row within seconds, which gives another line. The last lines of a
+// frozen page wait until finish, when the bus may have forgotten them.
 func (r *renders) event(e probeEvent, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -156,6 +156,11 @@ func (r *renders) handle(l line) {
 			return
 		}
 		s, ok := r.bus.start(revision{l.Episode, l.Revision})
+		if !ok {
+			// No signal is valid that long, so only a frozen page keeps the row
+			// until then.
+			s.expires = at.Add(remember)
+		}
 		r.rows[l.Episode] = s
 		if r.from.IsZero() || at.Before(r.from) {
 			return

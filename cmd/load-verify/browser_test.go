@@ -77,6 +77,34 @@ func TestFrozenPage(t *testing.T) {
 			t.Errorf("a row that %s: %d expired, want 1", name, r.Expired)
 		}
 	}
+
+	// The bus forgets the row before its line is handled.
+	for name, begin := range map[string]int{"before the window": 15, "in the first second of a page": 0} {
+		b := newBus(topology.View{PresetVersion: "p", RequestedQuote: "100"})
+		publish := func(revision int64, seconds int) {
+			s := testSignal("a", revision, at(seconds))
+			s.ExpiresAtMS = at(seconds + 2).UnixMilli()
+			raw, err := json.Marshal(mutation{Type: "signal.upsert.v1", Signal: &s})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.onMutation(raw, at(seconds))
+		}
+		r := newRenders(b, 400, 800)
+		publish(1, 1)
+		r.event(probeEvent{Event: "live", AtMS: at(1).UnixMilli()}, at(1))
+		r.event(probeEvent{Event: "shown", Episode: "a", Revision: 1, AtMS: at(1).UnixMilli()}, at(1))
+		r.begin(at(begin))
+		publish(2, 40)
+		if _, ok := b.start(revision{"a", 1}); ok {
+			t.Fatal("the bus still knows the revision")
+		}
+		r.end(at(200))
+		r.finish()
+		if r.Expired != 1 || r.Unknown != 0 {
+			t.Errorf("a page frozen %s: %d expired and %d unknown, want 1 and 0", name, r.Expired, r.Unknown)
+		}
+	}
 }
 
 func TestUnknownRevisions(t *testing.T) {
