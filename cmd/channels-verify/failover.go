@@ -76,6 +76,7 @@ func (h *harness) loseLock(ctx context.Context, standby *qaproc.Process) (string
 	if err != nil {
 		return "", err
 	}
+	fault := time.Now()
 	// A standby's own attempts use the same name but hold no lock.
 	tag, err := h.db.Exec(ctx, `SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
 		WHERE a.application_name = 'arb-notifier-leader' AND l.locktype = 'advisory' AND l.granted`)
@@ -85,7 +86,7 @@ func (h *harness) loseLock(ctx context.Context, standby *qaproc.Process) (string
 	if tag.RowsAffected() != 1 {
 		return "", fmt.Errorf("%d sessions held the leader's lock", tag.RowsAffected())
 	}
-	took, err := takesOver(ctx, standby, was, time.Now(), leadsAfterLostLock)
+	took, err := takesOver(ctx, standby, was, fault, leadsAfterLostLock)
 	if err != nil {
 		return "", err
 	}
@@ -295,20 +296,24 @@ func takesOver(ctx context.Context, standby *qaproc.Process, before notifierStat
 		return "", errors.New("no consumer position before the fault")
 	}
 	var now notifierStatus
-	poll := func(until time.Time, what string, done func() bool) (time.Duration, error) {
-		err := waitUntil(ctx, time.Until(until), what, func() (err error) {
+	poll := func(within time.Duration, what string, done func() bool) (time.Duration, error) {
+		err := waitUntil(ctx, time.Until(fault.Add(within)), what, func() (err error) {
 			if now, err = status(ctx, standby); err == nil && !done() {
 				err = fmt.Errorf("role %s, %d messages committed", now.Role, now.Committed)
 			}
 			return err
 		})
-		return time.Since(fault).Round(time.Millisecond), err
+		took := time.Since(fault)
+		if err == nil && took > within { // the last status call ended too late
+			err = fmt.Errorf("%s: after %s, not within %s", what, took, within)
+		}
+		return took.Round(time.Millisecond), err
 	}
-	led, err := poll(fault.Add(bound), "the standby leads", func() bool { return now.Role == "leader" })
+	led, err := poll(bound, "the standby leads", func() bool { return now.Role == "leader" })
 	if err != nil {
 		return "", err
 	}
-	advanced, err := poll(fault.Add(advancesWithin), "the standby's consumer advances", func() bool {
+	advanced, err := poll(advancesWithin, "the standby's consumer advances", func() bool {
 		return now.Committed > before.Committed && now.ConsumerSeq != nil && *now.ConsumerSeq > *before.ConsumerSeq
 	})
 	if err != nil {

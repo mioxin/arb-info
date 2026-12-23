@@ -165,27 +165,27 @@ Procedure for the admin:
 
 ## Measured delivery faults (task #43)
 
-`cmd/channels-verify` runs after the browser part of `make qa-channels` on the same stack, with the Telegram double. It creates its accounts in the access service and does everything else as a user or admin does, over HTTP. The scenario numbers are those of the stage 10 plan. Synthetic feeds, one notifier except in 13; local runs of 2026-12-22 (6, 7, 8, 9, 12, 14) and 2026-12-23 (the others):
+`cmd/channels-verify` runs after the browser part of `make qa-channels` on the same stack, with the Telegram double. It creates its accounts in the access service and does everything else as a user or admin does, over HTTP. The scenario numbers are those of the stage 10 plan. Synthetic feeds, one notifier except in 13; the full local run of 2026-12-23:
 
 | Scenario | Expected | Observed |
 | --- | --- | --- |
-| 6 fee parity | a rule between the two profits fires for `fee-low` only; a rule below both fires once per view; every message equals the API's signal at its revision | profits 3.7815 and 3.2640, threshold 3.5626: 3 alerts, none from `fee-high` |
-| 6 replay | a durable recreated before the arming events alerts nobody, `replay_guarded` grows | 481 events replayed: `replay_guarded` 18, no new delivery; a new rule then alerted |
-| 7 429 twice, `retry_after` 3 | sent after both waits, one message | one message, 6.4 s after the first attempt |
+| 6 fee parity | a rule between the two profits fires for `fee-low` only; a rule below both fires once per view; every message equals the API's signal at its revision | profits 3.9417 and 3.4233, threshold 3.6713: 3 alerts, none from `fee-high` |
+| 6 replay | a durable recreated before the arming events alerts nobody, `replay_guarded` grows | 353 events replayed: `replay_guarded` 6, no new delivery; a new rule then alerted |
+| 7 429 twice, `retry_after` 3 | sent after both waits, one message | one message, 6.5 s after the first attempt |
 | 8 lost response | `unknown`, no retry within 60 s | 1 call and 1 message in 62 s; the episode stayed open and 8 other alerts of it reached the same chat, the last after the 60 s |
 | 9 expired before send | `expired`, no message | 1 refused call, no message; the next episode alerted in the same chat |
 | 10 bot rights | no channel alert without the post right or in a public channel, the reason on the admin's page; a removal refused with "not enough rights" shows `revoke_failed` and completes after the right returns | both alerts `revoked` without a call, the third sent; removed 6.1 s after the right returned, on the second ban, then confirmed by `getChatMember` |
-| 11 channel access | only the bound account joins; an untracked one is removed and audited; a replaced account is out before the new one joins; a blocked bot changes nothing; `removed` within 10 s of the grant | as expected; removed after 0.8 s, with the link revoked |
+| 11 channel access | only the bound account joins; an untracked one is removed and audited; a replaced account is out before the new one joins; a blocked bot changes nothing; `removed` within 10 s of the grant | as expected; removed after 0.9 s, with the link revoked |
 | 12 `bot` grant removed | the waiting alert becomes `revoked`, no call and no new alert | 0 calls after the removal; a second user with the same rule got both alerts |
-| 13a lock session terminated | the standby leads within 3 s, its consumer advances within 20 s | 0.1 to 2.0 s (it retries every 2 s), 0.2 to 2.0 s |
-| 13b leader frozen (`SIGSTOP`) during a send | the standby leads within 8 s, its consumer advances within 20 s; resumed, the old leader sends nothing | 6.3 s, 12.2 s; 0 sends by the resumed process while 7 alerts were due; the interrupted alert is `unknown` with one message |
-| 14 token rejected | halted and shown to the admin, no `unknown`; resumes within 60 s without a restart | 3 alerts stayed `pending` and were sent; resumed after 30.2 s in the same term |
-| 15 examples | `rest.sh` prints every section; `wsclient` prints a snapshot, consecutive changes, a new snapshot after a view change, and 4401 within 5 s of the key's revocation | as expected; closed after 0.7 s |
+| 13a lock session terminated | the standby leads within 3 s, its consumer advances within 20 s | 0.1 s, 0.3 s; 2.0 s for both in a partial run, because the standby retries every 2 s |
+| 13b leader frozen (`SIGSTOP`) during a send | the standby leads within 8 s, its consumer advances within 20 s; resumed, the old leader sends nothing | 6.4 s, 12.0 s; 0 sends by the resumed process while 7 alerts were due; the interrupted alert is `unknown` with one message |
+| 14 token rejected | halted and shown to the admin, no `unknown`; resumes within 60 s without a restart | 3 alerts stayed `pending` and were sent; resumed after 30.1 s in the same term |
+| 15 examples | `rest.sh` prints every section; `wsclient` prints a snapshot, consecutive changes, a new snapshot after a view change, and 4401 within 5 s of the key's revocation | as expected; closed after 0.2 s |
 | 17 live Telegram | rights, one alert and a removal in a test channel | `external_telegram: unverified`: never run |
 
 In 13 the 18 alerts of both parts produced 18 messages, none twice for a delivery or a dedup key.
 
-Final states of the alerts in the run of 2026-12-22: 19 `sent`, 1 `unknown`, 1 `expired`, 1 `revoked`; the double holds exactly one message for each `sent` or `unknown` alert and none for the others. `latency_ms` of the 19 sent alerts: p50 55 ms, p95 370 ms. It is the age of the content when Telegram accepted it, not how long the alert waited: a waiting alert takes over the values and the calculation time of each new revision, so alerts held back for 30 s count with their last revision. With 19 samples the p95 is the maximum. The double answers at once on the same host, so the numbers exclude Telegram and the network.
+Final states of the 44 alerts of that run: 37 `sent`, 2 `unknown`, 1 `expired`, 3 `revoked` and 1 `failed`, the alert to the user who blocked the bot in 11; the double holds exactly one message for each `sent` or `unknown` alert and none for the others. `latency_ms` of the 37 sent alerts: p50 15 ms, p95 331 ms, at most 345 ms. It is the age of the content when Telegram accepted it, not how long the alert waited: a waiting alert takes over the values and the calculation time of each new revision, so alerts held back for 30 s count with their last revision. The double answers at once on the same host, so the numbers exclude Telegram and the network.
 
 - **Halted probe.** Scenario 14 found that a token that worked again just after a rejected probe resumed sending after 61.1 s: the minute until the next probe, plus the poll and the dispatch. The probe period is therefore 30 s while the sender does not run.
 - **Handover.** After a clean stop the next leader could wait the whole `CONSUMER_ACK_WAIT` (12 s) for its first event: the consumer loop, which the engine shares, discarded a message that was delivered but not yet read. It now drains and hands such a message back.
@@ -201,9 +201,9 @@ Final states of the alerts in the run of 2026-12-22: 19 `sent`, 1 `unknown`, 1 `
 
 `cmd/telegram-fake -listen 127.0.0.1:18081` serves the fake. Point the notifier at it with `TELEGRAM_API_URL=http://127.0.0.1:18081` and `TELEGRAM_ALLOW_INSECURE_API_URL=1`. Its control endpoints (documented in `internal/notify/telegramtest`) queue faults and updates, set a chat's privacy, the bot's rights and member statuses, and list the recorded calls. The recorded calls contain message texts and are a declared exception of the leak scan.
 
-`CHANNELS_ONLY=10,13 make qa-channels` runs only those delivery fault scenarios, without the browser part; the run and its report are marked partial and are no acceptance.
+`CHANNELS_ONLY=10,13 make qa-channels` runs only those delivery fault scenarios, without the browser part; the run, in its last line, and its report are marked partial and are no acceptance. An unknown number fails the run, and `CHANNELS_ONLY` is refused when `CI` is set.
 
-**Live Telegram** (scenario 17, optional):
+**Live Telegram** (scenario 17, optional). Use a bot and a private channel made only for this test, with no other people in the channel: the notifier removes whoever joins it during the run. `TELEGRAM_TEST_ACCOUNT_ID` must be the test account, because the run removes that account from the channel; a mistyped ID of another member would remove that person. The recommended run is scenario 17 alone, where no synthetic account was ever linked:
 
 ```
 QA_TELEGRAM_LIVE=1 TELEGRAM_TEST_BOT_TOKEN_FILE=/absolute/path/token \
@@ -211,7 +211,13 @@ TELEGRAM_TEST_CHANNEL_ID=-100... TELEGRAM_TEST_ACCOUNT_ID=... \
 CHANNELS_ONLY=17 make qa-channels
 ```
 
-The file holds only the bot's token. The channel is private, and the bot is its administrator with the rights to post, invite and restrict. The account ID is optional: the numeric user ID of an ordinary account that has joined the channel; the run removes it, so it must join again before the next one. No other program may poll the bot meanwhile. Without `CHANNELS_ONLY` the leg runs after all other scenarios. First the harness unlinks every synthetic account, so that none of their IDs reaches Telegram, checks the channel, sends one alert and removes the account. The token is in the leak scan; the channel and account IDs stay in the database log of the evidence, so do not share that. Without the switch the run reports `external_telegram: unverified`.
+The file holds only the bot's token. The channel is private, and the bot is its administrator with the rights to post, invite and restrict. The account ID is optional: the numeric user ID of an ordinary account that has joined the channel; it must join again before the next run. No other program may poll the bot meanwhile. Without `CHANNELS_ONLY` the leg runs after all other scenarios; a selection without 17 is refused while the switch is on.
+
+The harness unlinks every synthetic account, so that none of their IDs reaches Telegram, and drops the updates Telegram has queued for the bot since its last poll: a join from before the run would otherwise get that person removed. If that fails, the live notifier is not started. Updates that arrive after the drop are handled as usual. The notifier then checks the channel, sends one alert and removes the account. Linking an account and joining through the bot are not proved live, and the leg creates no invite link.
+
+A removal is a ban followed by an unban. After a failed or interrupted run, look at the channel's list of removed users and unban the test account there if it is listed; until then it cannot join again.
+
+The token is in the leak scan; the channel and account IDs stay in the database log of the evidence, so do not share that. Without the switch the run reports `external_telegram: unverified`.
 
 ## Rollback
 

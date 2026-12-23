@@ -58,11 +58,27 @@ func (e env) selected(number string) bool {
 	return len(e.only) == 0 || slices.Contains(e.only, number)
 }
 
-func loadEnv() (e env, err error) {
-	if only := os.Getenv("CHANNELS_ONLY"); only != "" {
-		e.only = strings.Split(only, ",")
+// parseOnly reads CHANNELS_ONLY, scenario numbers separated by commas; empty
+// means all. A live run that was asked for must be among them.
+func parseOnly(raw string, live bool) ([]string, error) {
+	if raw == "" {
+		return nil, nil
 	}
+	only := strings.Split(raw, ",")
+	for i := range only {
+		only[i] = strings.TrimSpace(only[i])
+	}
+	if live && !slices.Contains(only, liveNumber) {
+		return nil, fmt.Errorf("QA_TELEGRAM_LIVE=1 needs scenario %s in CHANNELS_ONLY", liveNumber)
+	}
+	return only, nil
+}
+
+func loadEnv() (e env, err error) {
 	if e.live, err = loadLive(); err != nil {
+		return e, err
+	}
+	if e.only, err = parseOnly(os.Getenv("CHANNELS_ONLY"), e.live != nil); err != nil {
 		return e, err
 	}
 	for name, v := range map[string]*string{
@@ -258,7 +274,7 @@ func (h *harness) writeReport(ctx context.Context) error {
 		return fmt.Errorf("report: %w", err)
 	}
 	log.Printf("telegram latency_ms (age of the content when sent, not the wait): %s", describe(age))
-	log.Printf("deliveries: unknown=%d expired=%d revoked=%d", counts["unknown"], counts["expired"], counts["revoked"])
+	log.Printf("deliveries by state: %v", counts)
 	return os.WriteFile(filepath.Join(h.env.evidence, "channels-verify.json"), append(data, '\n'), 0o644)
 }
 

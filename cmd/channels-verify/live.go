@@ -11,15 +11,20 @@ import (
 	"strings"
 	"time"
 
+	tgbot "github.com/go-telegram/bot"
+
 	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/notify/telegram"
 )
 
+// liveNumber is the scenario of the run against Telegram.
+const liveNumber = "17"
+
 // liveEnv is a test bot in a private test channel of the real Telegram.
 type liveEnv struct {
-	tokenFile string
-	channel   int64
-	account   int64 // a joined test account to remove; 0 for none
+	tokenFile, token string
+	channel          int64
+	account          int64 // a joined test account to remove; 0 for none
 }
 
 // loadLive reads the live run's settings: nil unless QA_TELEGRAM_LIVE=1, an
@@ -34,6 +39,9 @@ func loadLive() (*liveEnv, error) {
 		return nil, errors.New("QA_TELEGRAM_LIVE=1 needs TELEGRAM_TEST_BOT_TOKEN_FILE")
 	}
 	var err error
+	if l.token, err = telegram.ReadToken(l.tokenFile); err != nil {
+		return nil, err
+	}
 	if l.channel, err = strconv.ParseInt(os.Getenv("TELEGRAM_TEST_CHANNEL_ID"), 10, 64); err != nil || l.channel >= 0 {
 		return nil, errors.New("QA_TELEGRAM_LIVE=1 needs TELEGRAM_TEST_CHANNEL_ID, a channel's negative chat ID")
 	}
@@ -53,21 +61,20 @@ func (h *harness) live(ctx context.Context) (string, error) {
 	if live == nil {
 		return "external_telegram: unverified (needs QA_TELEGRAM_LIVE=1 and a test bot)", errSkipped
 	}
-	token, err := telegram.ReadToken(live.tokenFile)
-	if err != nil {
+	_, secret, _ := strings.Cut(live.token, ":")
+	if err := errors.Join(h.secret("live-bot-token", live.token), h.secret("live-bot-token-secret", secret)); err != nil {
 		return "", err
 	}
-	_, secret, _ := strings.Cut(token, ":")
-	if err := errors.Join(h.secret("live-bot-token", token), h.secret("live-bot-token-secret", secret)); err != nil {
-		return "", err
-	}
-	bot, err := telegram.NewClient(telegram.Config{Token: token, APIURL: telegram.DefaultAPIURL,
+	bot, err := telegram.NewClient(telegram.Config{Token: live.token, APIURL: telegram.DefaultAPIURL,
 		ErrorsHandler: telegram.NewErrorsHandler(slog.Default())})
 	if err != nil {
 		return "", err
 	}
 	h.notifier.Stop()
 	if err := h.forgetSynthetic(ctx); err != nil {
+		return "", err
+	}
+	if err := dropQueued(ctx, live.token, telegram.DefaultAPIURL); err != nil {
 		return "", err
 	}
 	h.notifier, err = h.spawn(ctx, "notifier", "POSTGRES_DSN="+h.env.notifierDSN,
@@ -91,7 +98,29 @@ func (h *harness) live(ctx context.Context) (string, error) {
 	if live.account == 0 {
 		return observed + "; removal unverified (no TELEGRAM_TEST_ACCOUNT_ID)", nil
 	}
-	return observed + "; the test account was removed", h.removeLive(ctx, bot, live)
+	if err := h.removeLive(ctx, bot, live); err != nil {
+		return observed, err
+	}
+	return observed + "; the test account was removed", nil
+}
+
+// dropQueued discards the updates Telegram has kept for the bot since its
+// last poll. The live notifier would act on them: whoever joined the channel
+// before the run has no membership here and would be removed. Updates that
+// arrive after this call are still handled. The error is a fixed text,
+// because the library's may carry the token.
+func dropQueued(ctx context.Context, token, apiURL string) error {
+	failed := errors.New("the updates queued for the test bot could not be dropped; the live notifier was not started")
+	b, err := tgbot.New(token, tgbot.WithSkipGetMe(), tgbot.WithServerURL(apiURL),
+		tgbot.WithHTTPClient(telegram.SendTimeout, &http.Client{Timeout: telegram.SendTimeout}),
+		tgbot.WithErrorsHandler(telegram.NewErrorsHandler(slog.Default())))
+	if err != nil {
+		return failed
+	}
+	if ok, err := b.DeleteWebhook(ctx, &tgbot.DeleteWebhookParams{DropPendingUpdates: true}); err != nil || !ok {
+		return failed
+	}
+	return nil
 }
 
 // forgetSynthetic leaves nothing by which the live notifier could address
@@ -100,11 +129,17 @@ func (h *harness) forgetSynthetic(ctx context.Context) error {
 	if _, err := h.db.Exec(ctx, `UPDATE arb.telegram_bindings SET state = 'revoked', updated_at = now() WHERE state <> 'revoked'`); err != nil {
 		return err
 	}
-	// Refused while the channel has members, so none of them is left either.
+	// Clearing a set channel is refused while it has members, and without a
+	// channel nobody can become one, so no membership is left either way.
 	if err := h.api(ctx, h.admin, "PUT", "/v1/admin/telegram/channel", map[string]any{"channel_chat_id": nil}, nil, http.StatusOK); err != nil {
 		return err
 	}
-	// The shared rules of scenario 10 would alert in the test channel.
+	// A rule left by a failed scenario would alert in the test channel.
+	return h.deleteSharedRules(ctx)
+}
+
+// deleteSharedRules deletes every rule that alerts in the channel.
+func (h *harness) deleteSharedRules(ctx context.Context) error {
 	var page struct {
 		Rules []struct {
 			ID string `json:"rule_id"`

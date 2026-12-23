@@ -5,6 +5,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+# CHANNELS_ONLY=10,13 runs only those scenarios of the verifier, for local
+# work: the browser part is left out, and the run is no acceptance.
+partial=
+if [[ -n ${CHANNELS_ONLY:-} ]]; then
+    [[ -z ${CI:-} ]] || { echo "CHANNELS_ONLY is refused in CI: a partial run is no acceptance" >&2; exit 2; }
+    partial="PARTIAL RUN, no acceptance: scenarios $CHANNELS_ONLY only"
+fi
+
 root=${CHANNELS_EVIDENCE:-.omo/evidence/qa-channels}
 bin=build/qa-channels
 mkdir -p "$root" "$bin"
@@ -87,6 +95,7 @@ cleanup() {
     rm -rf -- "$runtime"
     printf '%s\n' "$rc" > "$report/exit-code.txt"
     echo "evidence: $report"
+    [[ -z $partial ]] || echo "$partial"
     exit "$rc"
 }
 trap cleanup EXIT
@@ -167,11 +176,9 @@ wait_http traefik "" "$web/v1/clock"
 wait_http frontend "" "$web/"
 echo "PASS services"
 
-# CHANNELS_ONLY=10,13 runs only those scenarios of the verifier, for local
-# work: the browser part is left out, and the run is no acceptance.
 status=0
-if [[ -n ${CHANNELS_ONLY:-} ]]; then
-    echo "PARTIAL RUN, no acceptance: scenarios $CHANNELS_ONLY only"
+if [[ -n $partial ]]; then
+    echo "$partial"
 else
     echo "== browser scenarios =="
     browser_ran=1

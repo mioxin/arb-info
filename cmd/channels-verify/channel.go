@@ -185,7 +185,8 @@ func (h *harness) botRights(ctx context.Context) (_ string, err error) {
 		return errors.Join(h.control(ctx, "rights", allRights), h.control(ctx, "clear", nil),
 			h.control(ctx, "chat", map[string]any{"chat_id": channelID, "username": ""}))
 	}
-	defer func() { err = errors.Join(err, restore()) }()
+	// The rules made here would alert in the channel during later scenarios.
+	defer func() { err = errors.Join(err, restore(), h.deleteSharedRules(ctx)) }()
 
 	noPost := allRights
 	noPost.CanPostMessages = false

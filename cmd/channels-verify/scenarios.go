@@ -28,6 +28,21 @@ type scenario struct {
 	check func(context.Context) (string, error)
 }
 
+func (s scenario) number() string {
+	number, _, _ := strings.Cut(s.Scenario, ":")
+	return number
+}
+
+// allKnown refuses a selection that names a number no scenario has.
+func allKnown(only []string, checks []scenario) error {
+	for _, number := range only {
+		if !slices.ContainsFunc(checks, func(s scenario) bool { return s.number() == number }) {
+			return fmt.Errorf("CHANNELS_ONLY: there is no scenario %q", number)
+		}
+	}
+	return nil
+}
+
 // scenarios runs every check, also after a failure, so that the evidence
 // is complete. The numbers are those of the stage 10 plan. The lost
 // response is injected first and judged after its 60 s. Only scenarios that
@@ -36,9 +51,6 @@ type scenario struct {
 func (h *harness) scenarios(ctx context.Context) bool {
 	var lost lostSend
 	var lostErr error
-	if h.env.selected("8") {
-		lost, lostErr = h.loseResponse(ctx)
-	}
 	checks := []scenario{
 		{result{Scenario: "7: 429",
 			Inputs:   "sendMessage answers 429 with retry_after 3 twice; max_age_ms 5000; the feed runs",
@@ -84,21 +96,23 @@ func (h *harness) scenarios(ctx context.Context) bool {
 			Inputs:   "QA_TELEGRAM_LIVE=1 with a test bot, a private test channel and an optional joined test account",
 			Expected: "the bot's rights and the channel's privacy are confirmed, one alert is sent, the account is removed"}, h.live},
 	}
-	passed, ran := true, 0
+	if err := allKnown(h.env.only, checks); err != nil {
+		log.Printf("FAIL: %v", err)
+		return false
+	}
+	if h.env.selected("8") {
+		lost, lostErr = h.loseResponse(ctx)
+	}
+	passed := true
 	for _, s := range checks {
-		number, _, _ := strings.Cut(s.Scenario, ":")
-		if !h.env.selected(number) {
+		if !h.env.selected(s.number()) {
 			continue
 		}
-		ran++
 		var err error
 		s.Observed, err = s.check(ctx)
 		passed = h.record(s.result, err) && passed
 	}
-	if ran == 0 {
-		log.Print("FAIL: CHANNELS_ONLY names no scenario")
-	}
-	return passed && ran > 0
+	return passed
 }
 
 // --- 7

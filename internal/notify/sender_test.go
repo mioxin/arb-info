@@ -221,6 +221,17 @@ func TestSenderTermEndBeforeWrite(t *testing.T) {
 	}
 }
 
+// In a stale term, whose liveness is unproven, nothing is claimed or sent.
+func TestSenderStaleTerm(t *testing.T) {
+	h, _ := oneDelivery(t, 0)
+	var stale atomic.Int64
+	h.send.lease = newLease(time.Now().Add(-time.Hour), staleAfter, &stale, h.send.logger)
+	h.dispatch(t)
+	if got := h.onlyState(t); got != "pending" || h.sends() != 0 {
+		t.Fatalf("state %s after %d sends, want pending after none", got, h.sends())
+	}
+}
+
 // endTerm ends the term while a sendMessage is being dialed.
 type endTerm struct{ cancel context.CancelFunc }
 

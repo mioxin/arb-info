@@ -314,6 +314,11 @@ func (f *Fake) apply(method string, chat, user int64, r *http.Request) any {
 		return true
 	case "getUpdates":
 		return f.pendingUpdates(r)
+	case "deleteWebhook":
+		if r.FormValue("drop_pending_updates") == "true" {
+			f.updates = nil
+		}
+		return true
 	}
 	return nil
 }
