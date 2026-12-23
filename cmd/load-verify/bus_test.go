@@ -33,10 +33,10 @@ func TestBusCountsWhatWasPublished(t *testing.T) {
 	if got := views[view]; got != (published{Upserts: 2, Skipped: 3}) {
 		t.Errorf("published %+v, want 2 upserts and 3 missing revisions", got)
 	}
-	if s, ok := b.start("a", 5); !ok || !s.timed || !s.source.Equal(start) {
+	if s, ok := b.start(revision{"a", 5}); !ok || !s.timed || !s.source.Equal(start) {
 		t.Errorf("start of revision 5: %+v, %v", s, ok)
 	}
-	if _, ok := b.start("a", 4); ok {
+	if _, ok := b.start(revision{"a", 4}); ok {
 		t.Error("a revision that was never published has a start")
 	}
 	b.onMutation([]byte("{"), start)

@@ -53,8 +53,8 @@ type revision struct {
 }
 
 type start struct {
-	source, seen, expires time.Time
-	timed                 bool // false for a refresh
+	source, calculated, seen, expires time.Time
+	timed                             bool // false for a refresh
 }
 
 func newBus(browserView topology.View) *bus {
@@ -200,7 +200,7 @@ func (b *bus) onMutation(data []byte, at time.Time) {
 	b.count(viewOf(s), 1, skipped)
 	if viewOf(s) == b.browserView {
 		source, timed := s.source(prev)
-		b.starts[revision{s.EpisodeID, s.Revision}] = start{source, at, time.UnixMilli(s.ExpiresAtMS), timed}
+		b.starts[revision{s.EpisodeID, s.Revision}] = start{source, time.UnixMilli(s.CalculatedAtMS), at, time.UnixMilli(s.ExpiresAtMS), timed}
 	}
 	if at.Sub(b.pruned) > remember {
 		b.prune(at)
@@ -239,9 +239,20 @@ func (b *bus) prune(at time.Time) {
 }
 
 // start finds an upsert of the browser's view.
-func (b *bus) start(episode string, number int64) (start, bool) {
+func (b *bus) start(r revision) (start, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	s, ok := b.starts[revision{episode, number}]
+	s, ok := b.starts[r]
 	return s, ok
+}
+
+// newest is the last known revision of an episode, and 0 when there is none
+// or it was withdrawn.
+func (b *bus) newest(episode string) (number int64, expires time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s := b.episodes[episode]; s != nil {
+		return s.Revision, time.UnixMilli(s.ExpiresAtMS).UTC()
+	}
+	return 0, time.Time{}
 }

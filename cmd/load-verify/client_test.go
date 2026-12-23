@@ -307,7 +307,7 @@ cat > /dev/null
 	c := newClient(api.URL, p, accounts, []topology.View{{PresetVersion: "p", RequestedQuote: "100"}}, 2*time.Second)
 	page := &browser{
 		client: c, account: &account{name: "page"},
-		renders: newRenders(func(string, int64) (start, bool) { return start{}, false }, 400, 800),
+		renders: newRenders(newBus(topology.View{}), 400, 800),
 	}
 	ctx, stop := context.WithTimeout(t.Context(), 3900*time.Millisecond) // two logins of each account
 	defer stop()

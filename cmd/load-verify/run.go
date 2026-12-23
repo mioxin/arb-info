@@ -190,7 +190,7 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (res stepResult, err e
 	if p.Clients.Browser > 0 {
 		page = &browser{
 			client: c, account: r.accounts[members], path: s.chromium,
-			renders: newRenders(watched.start, p.Rules.ReportShareMS, p.Rules.P95MS),
+			renders: newRenders(watched, p.Rules.ReportShareMS, p.Rules.P95MS),
 		}
 	}
 	if err := watched.subscribe(s.nc); err != nil {
