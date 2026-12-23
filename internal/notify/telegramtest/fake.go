@@ -61,6 +61,8 @@ type Call struct {
 	ChatID int64  `json:"chat_id,omitempty"`
 	UserID int64  `json:"user_id,omitempty"`
 	Text   string `json:"text,omitempty"`
+	// InviteLink is the link a revokeChatInviteLink names.
+	InviteLink string `json:"invite_link,omitempty"`
 	// MessageID is the message a sendMessage created, also when its answer
 	// was lost; 0 when the call was refused.
 	MessageID int64     `json:"message_id,omitempty"`
@@ -202,7 +204,8 @@ func (f *Fake) method(w http.ResponseWriter, r *http.Request) {
 	chat, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
 	user, _ := strconv.ParseInt(r.FormValue("user_id"), 10, 64)
 	f.mu.Lock()
-	f.calls = append(f.calls, Call{Method: name, ChatID: chat, UserID: user, Text: r.FormValue("text"), At: time.Now()})
+	f.calls = append(f.calls, Call{Method: name, ChatID: chat, UserID: user, Text: r.FormValue("text"),
+		InviteLink: r.FormValue("invite_link"), At: time.Now()})
 	f.inFlight[chat]++
 	f.maxInFlight = max(f.maxInFlight, f.inFlight[chat])
 	fault := f.takeFault(name, chat)

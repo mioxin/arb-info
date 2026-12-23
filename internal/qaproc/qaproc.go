@@ -34,7 +34,8 @@ type Process struct {
 // Start runs a service binary with only PATH, HTTP_ADDR and env, and waits
 // until it is ready. The service binds a port of the kernel's choice, so no
 // one else can take the port first. Its output goes to out, one Write per
-// line; out is closed when the process ends.
+// line; out is closed when the process ends. The service must not leave
+// children that hold its output open.
 //
 // A process that started is returned even when it does not become ready, so
 // that the caller can inspect or stop it.
@@ -138,6 +139,10 @@ func (p *Process) Exited(timeout time.Duration) (error, bool) {
 	}
 	return p.err, true
 }
+
+// Signal sends a signal. A process stopped with SIGSTOP needs SIGCONT before
+// Stop, which would otherwise wait and kill it.
+func (p *Process) Signal(sig os.Signal) error { return p.cmd.Process.Signal(sig) }
 
 // Stop ends the process and waits for it; nil and ended ones are fine.
 func (p *Process) Stop() {

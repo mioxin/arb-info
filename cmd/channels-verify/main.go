@@ -1,6 +1,7 @@
 // Command channels-verify checks the delivery faults of stage 10 (make
 // qa-channels) on the stand qa/channels/run.sh has built: refused, lost,
-// late and revoked alerts, a rejected bot token, fee parity and a replay.
+// late and revoked alerts, a rejected bot token, the private channel, a
+// notifier failover, fee parity, a replay and the integration examples.
 // It runs its own arbitrage-engine and notifier, because the scenarios stop
 // and restart them; the stand's must have ended. Scenarios act as users do,
 // through the API and the Telegram double, and read the notifier's tables
@@ -9,6 +10,9 @@
 // Every secret it creates is appended to the stand's secrets file before
 // its first use, for the leak scan. The command exits non-zero when any
 // scenario fails.
+//
+// CHANNELS_ONLY=10,13 runs only those scenarios, for local work; such a run
+// is no acceptance. QA_TELEGRAM_LIVE=1 adds a run against Telegram (live.go).
 package main
 
 import (
@@ -21,6 +25,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -33,8 +38,8 @@ import (
 	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
-// runTimeout bounds the whole run, which takes about three minutes.
-const runTimeout = 8 * time.Minute
+// runTimeout bounds the whole run, which takes about four minutes.
+const runTimeout = 10 * time.Minute
 
 type env struct {
 	appDSN, notifierDSN, natsURL, redisURL string
@@ -44,10 +49,22 @@ type env struct {
 	// same with 60 s, so that replayed events are still valid.
 	topology, replayTopology string
 	evidence                 string
+	only                     []string // scenario numbers; empty for all
+	live                     *liveEnv // nil without QA_TELEGRAM_LIVE=1
 }
 
-func loadEnv() (env, error) {
-	var e env
+// selected reports whether the scenario of that number runs.
+func (e env) selected(number string) bool {
+	return len(e.only) == 0 || slices.Contains(e.only, number)
+}
+
+func loadEnv() (e env, err error) {
+	if only := os.Getenv("CHANNELS_ONLY"); only != "" {
+		e.only = strings.Split(only, ",")
+	}
+	if e.live, err = loadLive(); err != nil {
+		return e, err
+	}
 	for name, v := range map[string]*string{
 		"POSTGRES_DSN": &e.appDSN, "NOTIFIER_DSN": &e.notifierDSN, "NATS_URL": &e.natsURL, "REDIS_URL": &e.redisURL,
 		"CHANNELS_API_URL": &e.apiURL, "CHANNELS_TELEGRAM_URL": &e.telegramURL, "CHANNELS_WEB_URL": &e.webURL,
@@ -68,12 +85,19 @@ type result struct {
 	Expected string `json:"expected"`
 	Observed string `json:"observed"`
 	Passed   bool   `json:"passed"`
+	// Skipped marks the live run without credentials: neither passed nor
+	// failed.
+	Skipped bool `json:"skipped,omitempty"`
 }
+
+// errSkipped is the outcome of a scenario that could not run and says so.
+var errSkipped = errors.New("skipped")
 
 type harness struct {
 	env    env
 	js     jetstream.JetStream
 	db     *pgxpool.Pool // arb_notifier: deliveries and the consumer offset
+	app    *pgxpool.Pool // arb_app: the audit, which arb_notifier cannot read
 	access *access.Service
 
 	engine, notifier *qaproc.Process
@@ -125,7 +149,7 @@ func run() (err error) {
 	}
 	defer db.Close()
 
-	h := &harness{env: e, js: js, db: db, access: access.NewService(app, access.Config{}),
+	h := &harness{env: e, js: js, db: db, app: app, access: access.NewService(app, access.Config{}),
 		starts: map[string]int{}, lastAccount: 9_000_000, lastUpdate: time.Now().UnixMilli()}
 	defer func() {
 		h.engine.Stop()
@@ -149,15 +173,22 @@ func (h *harness) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if h.notifier, err = h.startNotifier(ctx); err != nil {
+	if h.notifier, err = h.startNotifier(ctx, h.env.telegramURL); err != nil {
 		return err
 	}
 	h.admin, err = h.member(ctx, "admin", access.RoleAdmin)
 	return err
 }
 
-// record logs a scenario's outcome and keeps it as evidence.
+// record logs a scenario's outcome, keeps it as evidence and returns false
+// for a failure.
 func (h *harness) record(r result, err error) bool {
+	if errors.Is(err, errSkipped) {
+		r.Skipped = true
+		log.Printf("SKIP %s: %s", r.Scenario, r.Observed)
+		h.report = append(h.report, r)
+		return true
+	}
 	if r.Passed = err == nil; err != nil {
 		r.Observed = strings.TrimSpace(r.Observed + " FAILED: " + err.Error())
 		log.Printf("FAIL %s: %s", r.Scenario, r.Observed)
@@ -218,6 +249,7 @@ func (h *harness) writeReport(ctx context.Context) error {
 		"revision":  strings.TrimSpace(string(revision)),
 		"run_at":    time.Now().UTC().Format(time.RFC3339),
 		"scenarios": h.report,
+		"partial":   len(h.env.only) > 0,
 		// latency_ms; see the type.
 		"content_age_at_send": age,
 		"deliveries":          counts,

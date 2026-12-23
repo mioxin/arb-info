@@ -167,25 +167,31 @@ wait_http traefik "" "$web/v1/clock"
 wait_http frontend "" "$web/"
 echo "PASS services"
 
-echo "== browser scenarios =="
-browser_ran=1
+# CHANNELS_ONLY=10,13 runs only those scenarios of the verifier, for local
+# work: the browser part is left out, and the run is no acceptance.
 status=0
-(
-    cd qa/channels/browser
-    CHANNELS_WEB_URL=$web \
-    CHANNELS_API_URL=http://127.0.0.1:$QA_API_PORT \
-    CHANNELS_TELEGRAM_URL=http://127.0.0.1:$telegram_port \
-    CHANNELS_BIN=$OLDPWD/$bin \
-    CHANNELS_REPORT=$report \
-    CHANNELS_SECRETS=$secrets \
-    CHANNELS_OKX_PID=${feed[okx]} \
-    CHANNELS_COMPOSE="docker compose -p $project -f $OLDPWD/qa/channels/compose.yaml" \
-    CHANNELS_CHROMIUM_PATH=$browser_path \
-    POSTGRES_DSN=$app_dsn \
-        npm test
-) > "$report/browser.log" 2>&1 || status=$?
-((status == 0)) || { echo "FAIL browser scenarios"; exit "$status"; }
-echo "PASS browser scenarios"
+if [[ -n ${CHANNELS_ONLY:-} ]]; then
+    echo "PARTIAL RUN, no acceptance: scenarios $CHANNELS_ONLY only"
+else
+    echo "== browser scenarios =="
+    browser_ran=1
+    (
+        cd qa/channels/browser
+        CHANNELS_WEB_URL=$web \
+        CHANNELS_API_URL=http://127.0.0.1:$QA_API_PORT \
+        CHANNELS_TELEGRAM_URL=http://127.0.0.1:$telegram_port \
+        CHANNELS_BIN=$OLDPWD/$bin \
+        CHANNELS_REPORT=$report \
+        CHANNELS_SECRETS=$secrets \
+        CHANNELS_OKX_PID=${feed[okx]} \
+        CHANNELS_COMPOSE="docker compose -p $project -f $OLDPWD/qa/channels/compose.yaml" \
+        CHANNELS_CHROMIUM_PATH=$browser_path \
+        POSTGRES_DSN=$app_dsn \
+            npm test
+    ) > "$report/browser.log" 2>&1 || status=$?
+    ((status == 0)) || { echo "FAIL browser scenarios"; exit "$status"; }
+    echo "PASS browser scenarios"
+fi
 
 echo "== delivery fault scenarios =="
 # The verifier stops and restarts its own engine and notifier. The feeds and

@@ -31,11 +31,12 @@ func (h *harness) startEngine(ctx context.Context, topology string) (err error) 
 	return err
 }
 
-// startNotifier starts one more notifier; the caller stops it.
-func (h *harness) startNotifier(ctx context.Context) (*qaproc.Process, error) {
+// startNotifier starts one more notifier that reaches the Telegram double at
+// telegramURL; the caller stops it.
+func (h *harness) startNotifier(ctx context.Context, telegramURL string) (*qaproc.Process, error) {
 	return h.spawn(ctx, "notifier",
 		"POSTGRES_DSN="+h.env.notifierDSN, "TELEGRAM_BOT_TOKEN_FILE="+h.env.tokenFile,
-		"TELEGRAM_API_URL="+h.env.telegramURL, "TELEGRAM_ALLOW_INSECURE_API_URL=1", "WEB_BASE_URL="+h.env.webURL)
+		"TELEGRAM_API_URL="+telegramURL, "TELEGRAM_ALLOW_INSECURE_API_URL=1", "WEB_BASE_URL="+h.env.webURL)
 }
 
 // restartEngine replaces the engine. The new one owns the partitions under
