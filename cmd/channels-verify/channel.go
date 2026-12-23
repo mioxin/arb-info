@@ -186,7 +186,7 @@ func (h *harness) botRights(ctx context.Context) (_ string, err error) {
 			h.control(ctx, "chat", map[string]any{"chat_id": channelID, "username": ""}))
 	}
 	// The rules made here would alert in the channel during later scenarios.
-	defer func() { err = errors.Join(err, restore(), h.deleteSharedRules(ctx)) }()
+	defer func() { err = errors.Join(err, restore(), h.deleteRules(ctx, h.admin)) }()
 
 	noPost := allRights
 	noPost.CanPostMessages = false
@@ -387,9 +387,7 @@ func (h *harness) untrackedJoin(ctx context.Context, member user) error {
 		return err
 	}
 	err = waitUntil(ctx, alertWithin, "the untracked removal is audited", func() error {
-		var n int
-		err := h.app.QueryRow(ctx, `SELECT count(*) FROM arb.access_audit WHERE action = 'channel.member.untracked_removed' AND target = $1`,
-			strconv.FormatInt(stranger, 10)).Scan(&n)
+		n, err := h.untrackedRemovals(ctx, stranger)
 		if err == nil && n != 1 {
 			err = fmt.Errorf("%d audit rows", n)
 		}
@@ -407,6 +405,15 @@ func (h *harness) untrackedJoin(ctx context.Context, member user) error {
 		return fmt.Errorf("the untracked account was banned %d times, the member %d times", removed, kept)
 	}
 	return nil
+}
+
+// untrackedRemovals counts the audited removals of the account as an untracked
+// one.
+func (h *harness) untrackedRemovals(ctx context.Context, account int64) (int, error) {
+	var n int
+	err := h.app.QueryRow(ctx, `SELECT count(*) FROM arb.access_audit WHERE action = 'channel.member.untracked_removed' AND target = $1`,
+		strconv.FormatInt(account, 10)).Scan(&n)
+	return n, err
 }
 
 // replaceAccount binds a second account to a member. The first removal is
@@ -462,14 +469,8 @@ func (h *harness) blockBot(ctx context.Context, u user) error {
 	if _, err := h.onlyDelivery(ctx, u, id, "failed", alertWithin); err != nil {
 		return err
 	}
-	var binding struct {
-		State string `json:"state"`
-	}
-	if err := h.api(ctx, u, "GET", "/v1/telegram/binding", nil, &binding, http.StatusOK); err != nil {
+	if err := h.bindingIs(ctx, u, "blocked"); err != nil {
 		return err
-	}
-	if binding.State != "blocked" {
-		return fmt.Errorf("the binding is %s after the block", binding.State)
 	}
 	if err := sleepUntil(ctx, time.Now().Add(3*time.Second)); err != nil {
 		return err

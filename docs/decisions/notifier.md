@@ -226,11 +226,43 @@ CHANNELS_ONLY=17 make qa-channels
 
 Success is the line `PASS 17: live Telegram: external_telegram: rights and privacy confirmed, D<n> sent; the test account was removed` and exit code 0. The last line, `PARTIAL RUN, no acceptance`, is normal here: it refers to the other scenarios. The account ID is optional; the account must join again before the next run. No other program may poll the bot meanwhile. Without `CHANNELS_ONLY` the leg runs after all other scenarios; a selection without 17 is refused while the switch is on.
 
-The harness unlinks every synthetic account, so that none of their IDs reaches Telegram, and drops the updates Telegram has queued for the bot since its last poll: a join from before the run would otherwise get that person removed. If that fails, the live notifier is not started. Updates that arrive after the drop are handled as usual. The notifier then checks the channel, sends one alert and removes the account. Linking an account and joining through the bot are not proved live, and the leg creates no invite link.
+The harness unlinks every synthetic account, so that none of their IDs reaches Telegram, and drops the updates Telegram has queued for the bot since its last poll: a join from before the run would otherwise get that person removed. If that fails, the live notifier is not started. Updates that arrive after the drop are handled as usual. The notifier then checks the channel, sends one alert and removes the account. This leg proves neither linking an account nor joining through the bot, and it creates no invite link; the guided run below does.
 
 A removal is a ban followed by an unban. After a failed or interrupted run, look at the channel's list of removed users and unban the test account there if it is listed; until then it cannot join again.
 
 The token is in the leak scan; the channel and account IDs stay in the database log of the evidence, so do not share that. Without the switch the run reports `external_telegram: unverified`.
+
+**Guided live run.** `QA_TELEGRAM_LIVE=guided` with the same settings continues scenario 17 with a person who has the channel's owner account and the test account ("the second account") on a phone. The account ID is required. The second account may start in or out of the channel; anyone beyond the owner, the bot and that account stops the run before it changes anything. Telegram does not document whether its count includes the bot, so look at the subscriber list first, and revoke old invite links: the run prints the count, but one stranger could stay unseen, and the bot removes whoever joins. `QA_TELEGRAM_PUBLIC=1` adds the last two steps.
+
+```
+QA_TELEGRAM_LIVE=guided TELEGRAM_TEST_BOT_TOKEN_FILE=/absolute/path/token \
+TELEGRAM_TEST_CHANNEL_ID=-100... TELEGRAM_TEST_ACCOUNT_ID=... \
+CHANNELS_ONLY=17 make qa-channels
+```
+
+For each step the run prints `WAIT <n>: <what>` and writes the full instruction, with its link, to a private file whose path it prints once. The file is replaced at every step and deleted at the end. The run sees by itself when a step is done (`DONE <n>`). It waits 30 minutes for a step; a step with a binding link gets a new link every 10 minutes, three in all. The first failure ends the run. What has to be put back in Telegram then follows `RESTORE IN TELEGRAM`, as the last lines of the output and in `restore.txt` of the evidence.
+
+| Step of the person | What it proves |
+| --- | --- |
+| the second account presses Start in the binding link | the binding belongs to that account, and an alert reaches it |
+| (none) | the leader is frozen with alerts due and resumed: the bounds of scenario 13b, no alert twice, no send by the resumed process |
+| the second account blocks the bot | the next alert is `failed`, the binding `blocked` |
+| the second account unblocks the bot and presses Start in a new link | the new leader handles updates: the binding is active again, an alert is sent |
+| the second account joins by an ordinary link | an untracked member is removed and audited |
+| the second account asks to join through the bot's link | the bot itself approves the request; `getChatMember` confirms the member |
+| the owner switches the post right off | the admin sees the reason, a channel alert is `revoked` without a call |
+| the owner switches the post right on | the rights are confirmed, a channel alert is sent |
+| the owner switches the ban right off | without the grant the removal is `revoke_failed` with the reason |
+| the owner switches the ban right on | the bot removes the account: `removed`, confirmed, not banned, the link revoked |
+| optional: the owner makes the channel public, then private | "public channel", the alert `revoked` without a call; then confirmed rights |
+
+- **The evidence is private.** The links stay out of the output. The database log in `stack.log` holds the join link, the channel ID and title, and the ID and username of the second account. Do not share it.
+- **Two pollers.** Telegram answers the older of two `getUpdates` calls with 409. The notifier logs `class=conflict` and polls again after 0.1 s, doubling to 5 s; the term goes on, and an unconfirmed update is delivered again. The run reports the number of such lines.
+- **The ban right.** Older apps show no switch for it in a channel. The instruction then has the owner remove the bot from the administrators, which makes the removal fail as well.
+- **The notifiers call Telegram through a proxy of the run on the loopback address**, which tells whose send it was. It closes idle connections after 10 s, as the notifier does. A connection error reaches the notifier as a 502, so a send is recorded as `unknown` even when nothing was sent. The short leg before it connects directly.
+- **Not possible live:** 429, a lost response, a rejected token and a join link used by a wrong account, which needs a third account. The double proves them (7, 8, 14 and 11).
+
+`QA_TELEGRAM_LIVE=rehearsal CHANNELS_ONLY=17 make qa-channels` runs the same steps on the double and proves nothing about Telegram. It takes the stand's synthetic token and refuses the settings of a real bot. `qa/channels/person.py` plays the person. `QA_TELEGRAM_PERSON` selects how: `willing` (the default) and `no-ban-switch` pass; `wrong-account`, `manual-approval` and `stop` must fail. No default or CI run uses it.
 
 ## Rollback
 

@@ -135,18 +135,8 @@ func (h *harness) update(ctx context.Context, kind string, content map[string]an
 // and waits for its confirmation message.
 func (h *harness) link(ctx context.Context, u user) (user, error) {
 	u.chat = h.newAccount()
-	var issued struct {
-		Link string `json:"link"`
-	}
-	if err := h.api(ctx, u, "POST", "/v1/telegram/binding", nil, &issued, http.StatusCreated); err != nil {
-		return u, err
-	}
-	link, err := url.Parse(issued.Link)
-	if err != nil || link.Query().Get("start") == "" {
-		return u, errors.New("the binding link has no token")
-	}
-	token := link.Query().Get("start")
-	if err := h.secret("binding-token", token); err != nil {
+	token, err := h.bindingToken(ctx, u)
+	if err != nil {
 		return u, err
 	}
 	err = h.update(ctx, "message", map[string]any{
@@ -163,6 +153,41 @@ func (h *harness) link(ctx context.Context, u user) (user, error) {
 		}
 		return err
 	})
+}
+
+// bindingToken issues a binding link and returns its one-time token.
+func (h *harness) bindingToken(ctx context.Context, u user) (string, error) {
+	var issued struct {
+		Link string `json:"link"`
+	}
+	if err := h.api(ctx, u, "POST", "/v1/telegram/binding", nil, &issued, http.StatusCreated); err != nil {
+		return "", err
+	}
+	link, err := url.Parse(issued.Link)
+	if err != nil || link.Query().Get("start") == "" {
+		return "", errors.New("the binding link has no token")
+	}
+	token := link.Query().Get("start")
+	return token, h.secret("binding-token", token)
+}
+
+// binding is the user's Telegram binding, as the web shows it.
+type binding struct {
+	State   string `json:"state"` // none, active or blocked
+	Account int64  `json:"telegram_user_id"`
+}
+
+func (h *harness) binding(ctx context.Context, u user) (b binding, err error) {
+	err = h.api(ctx, u, "GET", "/v1/telegram/binding", nil, &b, http.StatusOK)
+	return b, err
+}
+
+func (h *harness) bindingIs(ctx context.Context, u user, state string) error {
+	b, err := h.binding(ctx, u)
+	if err == nil && b.State != state {
+		err = fmt.Errorf("the binding is %s, want %s", b.State, state)
+	}
+	return err
 }
 
 func telegramUser(id int64) map[string]any {

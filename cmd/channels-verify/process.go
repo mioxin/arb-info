@@ -34,8 +34,13 @@ func (h *harness) startEngine(ctx context.Context, topology string) (err error) 
 // startNotifier starts one more notifier that reaches the Telegram double at
 // telegramURL; the caller stops it.
 func (h *harness) startNotifier(ctx context.Context, telegramURL string) (*qaproc.Process, error) {
+	return h.startNotifierOf(ctx, h.env.tokenFile, telegramURL)
+}
+
+// startNotifierOf starts a notifier for the bot of a token file.
+func (h *harness) startNotifierOf(ctx context.Context, tokenFile, telegramURL string) (*qaproc.Process, error) {
 	return h.spawn(ctx, "notifier",
-		"POSTGRES_DSN="+h.env.notifierDSN, "TELEGRAM_BOT_TOKEN_FILE="+h.env.tokenFile,
+		"POSTGRES_DSN="+h.env.notifierDSN, "TELEGRAM_BOT_TOKEN_FILE="+tokenFile,
 		"TELEGRAM_API_URL="+telegramURL, "TELEGRAM_ALLOW_INSECURE_API_URL=1", "WEB_BASE_URL="+h.env.webURL)
 }
 
