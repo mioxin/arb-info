@@ -49,6 +49,11 @@ type Config struct {
 	QuantityScale int64        `json:"quantity_scale,omitempty"`
 	Opportunity   *Opportunity `json:"opportunity,omitempty"`
 	Burst         *Burst       `json:"burst,omitempty"`
+	// Phase, from 0 up to 1, ties the steps to the wall clock: each comes
+	// this share of a period after a whole one. Feeds of separate processes
+	// with different phases therefore never tick together by chance.
+	// Without it the steps count from the start of the process.
+	Phase *float64 `json:"phase,omitempty"`
 }
 
 // Dur is a time.Duration written as a Go duration string in JSON.
@@ -169,7 +174,7 @@ func (f *Feed) Run(ctx context.Context, out chan<- []byte) error {
 		return err
 	}
 	rate := f.rate(start)
-	t := time.NewTicker(time.Second / time.Duration(rate))
+	t := time.NewTicker(f.untilStep(f.now(), rate))
 	defer t.Stop()
 	for {
 		select {
@@ -177,9 +182,11 @@ func (f *Feed) Run(ctx context.Context, out chan<- []byte) error {
 			return f.flush()
 		case <-t.C:
 		}
-		if due := f.rate(f.now()); due != rate {
+		// With a phase every step is timed anew, so it stays on the clock.
+		now := f.now()
+		if due := f.rate(now); due != rate || f.cfg.Phase != nil {
 			rate = due
-			t.Reset(time.Second / time.Duration(rate))
+			t.Reset(f.untilStep(now, rate))
 		}
 		for _, line := range f.Step() {
 			if err := f.send(ctx, out, line); err != nil {

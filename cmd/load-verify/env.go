@@ -44,10 +44,12 @@ type environment struct {
 	OtherContainers *int `json:"other_containers"`
 }
 
-// disk describes the file system of the record itself, which must be the
-// one that holds the database volumes.
+// disk describes the file system that holds the database.
 type disk struct {
-	FileSystem  string  `json:"file_system"`
+	FileSystem string `json:"file_system"`
+	// ImageOn is the file system that holds the image file, when FileSystem
+	// is in one. Type is then the disk of the image file.
+	ImageOn     string  `json:"image_on,omitempty"`
 	Type        string  `json:"type"` // solid-state, rotational or unknown
 	FreeMB      int64   `json:"free_mb"`
 	SyncWriteMS float64 `json:"sync_write_ms"` // median of a synced 4 KiB write
@@ -63,6 +65,7 @@ var fileSystems = map[uint32]string{
 	0x9123683E: "btrfs",
 	0x2FC12FC1: "zfs",
 	0x794C7630: "overlay",
+	0x65735546: "fuse",
 	0x01021994: "tmpfs",
 	0x858458F6: "ramfs",
 }
@@ -175,19 +178,35 @@ func output(ctx context.Context, name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func measureDisk(dir string) (disk, error) {
-	var fs syscall.Statfs_t
+// fileSystem names the file system of dir.
+func fileSystem(dir string) (name string, fs syscall.Statfs_t, err error) {
 	if err := syscall.Statfs(dir, &fs); err != nil {
-		return disk{}, fmt.Errorf("read the free disk space: %w", err)
+		return "", fs, fmt.Errorf("read the free disk space: %w", err)
 	}
 	name, ok := fileSystems[uint32(fs.Type)]
 	if !ok {
 		name = unknown
 	}
-	if name == "tmpfs" || name == "ramfs" {
-		return disk{}, fmt.Errorf("the output directory is in memory (%s): put it on the disk that holds the database volumes, because its synced writes are measured", name)
+	return name, fs, nil
+}
+
+func measureDisk(dir string) (disk, error) {
+	name, fs, err := fileSystem(dir)
+	if err != nil {
+		return disk{}, err
 	}
-	d := disk{FileSystem: name, Type: diskType(dir), FreeMB: int64(fs.Bavail) * int64(fs.Bsize) / (1 << 20)}
+	if name == "tmpfs" || name == "ramfs" {
+		return disk{}, fmt.Errorf("the measured directory is in memory (%s): it must be on the disk that holds the database, because synced writes are measured", name)
+	}
+	device := blockDevice(dir)
+	d := disk{FileSystem: name, Type: diskType(device), FreeMB: int64(fs.Bavail) * int64(fs.Bsize) / (1 << 20)}
+	if image, err := os.ReadFile(filepath.Join(device, "loop", "backing_file")); err == nil {
+		host := filepath.Dir(strings.TrimSpace(string(image)))
+		if d.ImageOn, _, err = fileSystem(host); err != nil {
+			return disk{}, err
+		}
+		d.Type = diskType(blockDevice(host))
+	}
 	f, err := os.CreateTemp(dir, ".sync-write-*")
 	if err != nil {
 		return disk{}, err
@@ -211,17 +230,26 @@ func measureDisk(dir string) (disk, error) {
 	return d, nil
 }
 
-// diskType asks the kernel about the block device below dir. A partition
-// has no queue of its own; its parent directory is the whole disk.
-func diskType(dir string) string {
+// blockDevice is the directory in /sys of the block device below dir, empty
+// when there is none.
+func blockDevice(dir string) string {
 	var st syscall.Stat_t
 	if err := syscall.Stat(dir, &st); err != nil {
-		return unknown
+		return ""
 	}
 	dev := uint64(st.Dev)
 	major, minor := (dev>>8)&0xfff, dev&0xff|(dev>>12)&0xfff00
 	device, err := filepath.EvalSymlinks(fmt.Sprintf("/sys/dev/block/%d:%d", major, minor))
 	if err != nil {
+		return ""
+	}
+	return device
+}
+
+// diskType asks the kernel about a block device. A partition has no queue
+// of its own; its parent directory is the whole disk.
+func diskType(device string) string {
+	if device == "" {
 		return unknown
 	}
 	for _, d := range []string{device, filepath.Dir(device)} {
@@ -231,6 +259,10 @@ func diskType(dir string) string {
 		}
 		if strings.TrimSpace(string(raw)) == "0" {
 			return "solid-state"
+		}
+		// A USB bridge often hides that the disk behind it is solid-state.
+		if strings.Contains(device, "/usb") {
+			return unknown
 		}
 		return "rotational"
 	}

@@ -44,6 +44,9 @@ func (c Config) validateLoad() error {
 	if c.BandTicks > 0 && c.MidCents <= (c.BandTicks+int64(c.Levels))*c.TickCents {
 		return errors.New("synthetic: the band and the depth below it must stay above a price of zero")
 	}
+	if c.Phase != nil && !(*c.Phase >= 0 && *c.Phase < 1) {
+		return errors.New("synthetic: phase must be from 0 up to 1")
+	}
 	o, b := c.Opportunity, c.Burst
 	if o != nil {
 		switch {
@@ -74,6 +77,21 @@ func (f *Feed) rate(now time.Time) int {
 		return f.cfg.Burst.Rate
 	}
 	return f.cfg.Rate
+}
+
+// untilStep is the time from now to the next step at rate.
+func (f *Feed) untilStep(now time.Time, rate int) time.Duration {
+	period := time.Second / time.Duration(rate)
+	if f.cfg.Phase == nil {
+		return period
+	}
+	offset := time.Duration(*f.cfg.Phase * float64(period))
+	wait := period - time.Duration(now.UnixNano()-int64(offset))%period
+	// A timer that fired a little early must not step twice.
+	if wait < period/100 {
+		wait += period
+	}
+	return wait
 }
 
 // shifted reports whether it is this market's asset's turn at now.

@@ -8,7 +8,8 @@ A number counts only together with its revision, load, machine and clock. Result
 
 | Run | Purpose | Length | Fields |
 | --- | --- | --- | --- |
-| Ramp | Find the highest rate that passes: every market sends 2, 4, 6, 8, then 10 updates/s | 10 min a step; the last passing step is repeated 3 times | `ramp.updates_per_s`, `step`, `repeat_last` |
+| Functional | Show on every pull request that the tool and the system work at the floor. It judges lost, invalid and expired events, logins and restarts, not latency | 3 min | `functional` |
+| Ramp | Find the highest rate that passes: every market sends 2, 3, 4, 5, 6, 8, then 10 updates/s. The ceiling is the highest step that passes and then also holds all its repeats | 10 min a step; 3 repeats | `ramp.updates_per_s`, `step`, `repeat_last` |
 | Overload | See how the system degrades at twice the measured ceiling. The latency rules do not apply. Signals may be updated less often, but none may be shown after it expired, and every drop is counted. Withdrawing all signals instead of updating them less often is a collapse, not a pass | 5 min | `overload` |
 | Burst | Raise every venue to its documented rate with all assets in opportunity, and judge freshness and recovery | 60 s in every 30 min, for 2 h | `burst` |
 | Soak | Show that a day at one rate stays within the rules | 30 min of warm-up, a 24 h window, 26 h in all | `soak` |
@@ -39,26 +40,35 @@ Latency covers only the events that arrive. A report therefore shows the eligibl
 
 ## Pass rules
 
+The table leaves out two kinds of run. Both are judged by `unexplained_drops`, `heartbeat_hole_max`, `restarts`, expired signals, invalid events and revisions that never were on the bus. In addition:
+
+- **Functional:** `samples_min`, dropped books, streams without samples, bus messages that the client missed, and the rules for a functional run below the table.
+- **Overload:** `current_share_min`.
+
 | Field in `rules` | Ramp step | Soak | Burst |
 | --- | --- | --- | --- |
 | `input_rate_min`: achieved share of the nominal input rate | yes | yes | reported |
 | `p95_ms` for API and render | yes | yes | reported |
 | `unexplained_drops`: every drop is counted and explained | yes | yes | only where declared, each visible as a gap |
-| `merged_max`: share of book states merged with a newer one | yes | yes | counted |
-| `backlog_age`: age of the oldest waiting message of history, projection and notifier. Above `max` for at most `tolerated` | yes | yes | back to normal within `burst_recovery` |
+| `merged_max`: share of book states merged with a newer one. Not measured, and not judged until the engines have a counter for it | later | later | counted later |
+| `backlog_age`: age of the oldest waiting message of history, projection and notifier. Above `max` for at most `tolerated` | yes | yes | the time of a burst and `burst_recovery` after it do not count; `tolerated` starts after them, so a recovery may take 70 s |
 | `backlog_age.window_share_max`: share of the time the stream keeps messages | yes | yes | yes |
 | No expired signal shown as current (always zero, not configurable) | yes | yes | yes |
-| `samples_min`: share of the expected samples per hour for API, REST and render | no | yes | no |
+| `samples_min`: share of the expected signals that the engines published, and of the expected samples for API, REST and render, over the window and in each hour | yes | yes | no |
+| `current_share_min`: share of the expected current signals that the REST answers held | reported | reported | yes, outside the bursts and `burst_recovery` |
 | `coverage_loss_extra`: allowed above the expected loss, which is `sync_for` / `reconnect_every` + `gap_recovery_max` / `gap_every` | no | yes | no |
 | `heartbeat_hole_max` and `restarts`, out-of-memory kills included | yes | yes | yes |
 | `memory_growth_max`: the last 4 h against hours 2 to 6 | no | yes | no |
 | `pruning_seen`: the archive deleted segments older than 24 h | no | yes | no |
+
+`cmd/load-verify/rules.go` applies these rules, together with some that keep a measurement honest: every stream delivered events that had not expired, no event was invalid, the page showed no revision that never was on the bus, and the client itself was not late. In a functional run also the page timed a revision, no REST request failed and every account logged in again. [load-runs.md](load-runs.md) explains how to run them and how the expected samples are calculated. Memory growth and pruning belong to the soak, which has no mode of its own yet.
 
 ## Synthetic load
 
 `load-verify render` turns the profile into one feeds file per venue, a topology and a partitions file.
 
 - **Rate.** Every market sends the same number of updates per second. In a burst run each venue rises to its documented rate for `burst.duration` at every multiple of `burst.every` on the wall clock, so separate processes burst together. The clocks must therefore be synchronized.
+- **Phase.** The updates of the 40 markets are spread evenly over one update interval of the wall clock, which puts two venues of an asset a quarter of it apart. Without this, two venues that tick almost together exceed `max_leg_difference_ms` at 2 updates/s by timer jitter alone, for a whole run.
 - **Prices.** Each mid walks at most `band_ticks` from its centre and is pulled back to it. Each side always holds exactly `depth_levels` levels.
 - **Opportunities.** Exactly `opportunity.share` of the assets is open at any time; the assets take turns every `rotate_every`. The centres of an open asset lie `gap_ticks` apart from venue to venue, which makes every venue pair profitable at every size. A venue changes over at its next update, so the change takes up to one update interval.
 - **Faults.** Reconnects and gaps are spread within 10 % around their period, so the markets do not fail together. A gap lasts about 1 s. A duplicate replaces one update; its period is counted in records at the base rate, so duplicates come more often in a burst.
@@ -86,4 +96,4 @@ Source-to-receipt time and the share of usable clocks are constant on synthetic 
 
 ## Environment record
 
-`load-verify env` writes `environment.json` next to the results. It measures the disk that holds this file, so write it to the disk that holds the database volumes; a file system in memory is refused. The record holds CPU, threads, memory, file system, disk type, free space and time of a synced write, kernel, tool versions, clock state, revision, tree state, digests of the load definition, and the number of containers that were already running. It contains no host, user or container names and no addresses.
+`load-verify env` writes `environment.json` next to the results. It measures the disk of `-disk DIR`, by default the one that holds this file; it must be the disk that holds the database, and a file system in memory is refused. For an image file it also names the file system that holds the image. The disk type is `unknown` where the kernel cannot tell it, as behind a USB bridge. The record holds CPU, threads, memory, file system, disk type, free space and time of a synced write, kernel, tool versions, clock state, revision, tree state, digests of the load definition, and the number of containers that were already running. It contains no host, user or container names and no addresses.

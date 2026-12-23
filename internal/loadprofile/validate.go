@@ -146,6 +146,10 @@ func (p Profile) validateClients(bad *problems) {
 }
 
 func (p Profile) validateRuns(bad *problems) {
+	f := p.Functional
+	bad.atLeast("functional.relogin_every", f.ReloginEvery, time.Second)
+	bad.require(f.Duration > f.ReloginEvery, "functional.duration must exceed relogin_every")
+
 	r := p.Ramp
 	ascending := len(r.UpdatesPerS) > 0 && slices.IsSorted(r.UpdatesPerS) && !repeats(r.UpdatesPerS)
 	bad.require(ascending && validRate(r.UpdatesPerS[0]) && validRate(r.UpdatesPerS[len(r.UpdatesPerS)-1]),
@@ -153,7 +157,7 @@ func (p Profile) validateRuns(bad *problems) {
 	bad.atLeast("ramp.step", r.Step, time.Second)
 	bad.require(r.RepeatLast > 0, "ramp.repeat_last must be positive")
 	bad.require(slices.Contains(r.UpdatesPerS, r.Floor), "ramp.floor %d is not a step", r.Floor)
-	bad.require(r.Goal >= r.Floor && r.Goal <= maxRate, "ramp.goal must not be below the floor")
+	bad.require(slices.Contains(r.UpdatesPerS, r.Goal) && r.Goal >= r.Floor, "ramp.goal %d is not a step from the floor on", r.Goal)
 	bad.require(r.CPUFree >= 0 && r.CPUFree < 1, "ramp.cpu_free must be a fraction below 1")
 
 	bad.require(p.Overload.Factor > 1, "overload.factor must exceed 1")
@@ -184,6 +188,7 @@ func (p Profile) validateRules(bad *problems) {
 	bad.require(r.ReportShareMS > 0 && r.ReportShareMS <= r.P95MS, "rules.report_share_ms must be positive and within p95_ms")
 	bad.share("rules.input_rate_min", r.InputRateMin)
 	bad.share("rules.samples_min", r.SamplesMin)
+	bad.share("rules.current_share_min", r.CurrentShareMin)
 	bad.share("rules.backlog_age.window_share_max", r.BacklogAge.WindowShareMax)
 	for _, limit := range []struct {
 		name  string

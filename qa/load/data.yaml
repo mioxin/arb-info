@@ -1,0 +1,9 @@
+# Added to compose.yaml when LOAD_DATA is set: the volumes lie in directories
+# of the host, which run.sh creates and removes.
+volumes:
+  postgres:
+    driver_opts: {type: none, o: bind, device: "${LOAD_DATA_DIR:?}/postgres"}
+  nats:
+    driver_opts: {type: none, o: bind, device: "${LOAD_DATA_DIR:?}/nats"}
+  s3:
+    driver_opts: {type: none, o: bind, device: "${LOAD_DATA_DIR:?}/s3"}

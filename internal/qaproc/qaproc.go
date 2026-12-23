@@ -140,6 +140,9 @@ func (p *Process) Exited(timeout time.Duration) (error, bool) {
 	return p.err, true
 }
 
+// PID is the process ID, for reading the usage of the process.
+func (p *Process) PID() int { return p.cmd.Process.Pid }
+
 // Signal sends a signal. A process stopped with SIGSTOP needs SIGCONT before
 // Stop, which would otherwise wait and kill it.
 func (p *Process) Signal(sig os.Signal) error { return p.cmd.Process.Signal(sig) }
