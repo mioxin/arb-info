@@ -1,4 +1,4 @@
-"""Parse the catalog, contracts and reference fixtures; fail on the first syntax error.
+"""Parse the catalog, contracts, reference fixtures and load profile; fail on the first syntax error.
 
 Run by Stage 1 and by `make ci-local` with ruamel.yaml at the version pinned in
 .github/workflows/stage-1.yml.
@@ -19,7 +19,7 @@ os.chdir(Path(__file__).resolve().parent.parent)
 yaml = YAML(typ="safe", pure=True)
 
 paths = [Path("catalog.yaml")]
-for root in ("docs/contracts", "testdata/reference"):
+for root in ("docs/contracts", "testdata/reference", "qa/load"):
     paths.extend(sorted(Path(root).rglob("*")))
 for path in paths:
     if path.is_file() and path.suffix in {".json", ".yaml", ".yml"}:

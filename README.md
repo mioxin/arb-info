@@ -8,6 +8,8 @@ Planned access channels are a web interface, REST API, WebSocket API, and Telegr
 
 Every topology file (`deploy/topology/*.json`) names each preset's `fee_source` and `reviewed_on` date, and all its markets share one quote asset. Topology files are decoded strictly, so a file and the binaries that read it are rolled out, and rolled back, together.
 
+Load, latency and recovery targets, and what a test on one machine can prove about them, are in [docs/operations/targets.md](docs/operations/targets.md).
+
 The project is in the design phase. The platform provides analytics only. It does not execute trades, manage funds, or store exchange trading credentials. Estimates do not guarantee execution or returns.
 
 ## Local CI
