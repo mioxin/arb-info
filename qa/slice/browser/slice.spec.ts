@@ -26,6 +26,32 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
       target.evaluate(() => (window as unknown as SliceWindow).__cutStream());
     await page.addInitScript(trackSocket);
     await mobile.addInitScript(trackSocket);
+    // The first episode shows each of its two revisions for only 0.6 s, less
+    // than a slow machine needs for a few steps. Every page therefore records
+    // each row and each empty table it renders, and the test reads the record.
+    type Row = { id: string; revision: string; text: string };
+    type RecordingWindow = { __rows: Row[] };
+    const recordRows = () => {
+      const rows: Row[] = [];
+      (window as unknown as RecordingWindow).__rows = rows;
+      new MutationObserver(() => {
+        for (const row of document.querySelectorAll<HTMLElement>('[data-testid^="signal-"], [data-testid="empty-state"]')) {
+          rows.push({
+            id: row.dataset.testid ?? "",
+            revision: row.dataset.revision ?? "",
+            text: row.textContent ?? ""
+          });
+        }
+      }).observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
+    };
+    await page.addInitScript(recordRows);
+    await mobile.addInitScript(recordRows);
+    const rendered = (target: typeof page, id: string, revision: string, ...texts: string[]) =>
+      expect.poll(() => target.evaluate(
+        ([wantId, wantRevision, ...wantTexts]) => (window as unknown as RecordingWindow).__rows.some((row) =>
+          row.id === wantId && row.revision === wantRevision && wantTexts.every((text) => row.text.includes(text))),
+        [id, revision, ...texts]
+      ), { message: `${id} revision ${revision} shows ${texts.join(", ")}`, timeout: 90000 }).toBe(true);
     let releaseClock!: () => void;
     const hangingClock = new Promise<void>((resolve) => { releaseClock = resolve; });
     await page.route("**/v1/clock", async (route) => {
@@ -42,45 +68,29 @@ test("renders and withdraws the signal on desktop and mobile", async ({ browser,
       if (!response.ok) throw new Error(`start status ${response.status}`);
     });
 
-    const desktopCard = page.locator('[data-testid^="signal-"]');
-    const mobileCard = mobile.locator('[data-testid^="signal-"]');
-    const firstEpisodeCard = page.locator('[data-testid="signal-binance-buy-bybit-sell-1020-1"]');
-    const firstMobileEpisodeCard = mobile.locator('[data-testid="signal-binance-buy-bybit-sell-1020-1"]');
-    await Promise.all([
-      expect(desktopCard).toBeVisible({ timeout: 90000 }),
-      expect(mobileCard).toBeVisible({ timeout: 90000 })
-    ]);
-    await expect(firstEpisodeCard).toBeVisible();
-    await expect(firstMobileEpisodeCard).toBeVisible();
-    // Fees and the revision are in the expandable card.
-    await firstEpisodeCard.getByRole("button", { name: "Details" }).click();
+    const firstEpisode = "signal-binance-buy-bybit-sell-1020-1";
+    for (const target of [page, mobile]) {
+      await rendered(target, firstEpisode, "1", "synthetic:BTC", "binance", "bybit", "1.798 USDT", "1.7962038%");
+      await rendered(target, firstEpisode, "2", "1.2972028%");
+      await expect(target.getByTestId(firstEpisode)).toBeHidden({ timeout: 90000 });
+    }
 
-    await expect(desktopCard).toContainText("binance");
-    await expect(desktopCard).toContainText("bybit");
-    await expect(desktopCard).toContainText("1.798 USDT");
-    await expect(desktopCard).toContainText("1.7962038%");
-    await expect(desktopCard).toContainText("synthetic:BTC");
-    await expect(desktopCard).toContainText("synthetic:USDT");
-    await expect(mobileCard).toContainText("1.798 USDT");
-    await expect(firstEpisodeCard).toContainText("1.2972028%", { timeout: 90000 });
-    await expect(firstMobileEpisodeCard).toContainText("1.2972028%", { timeout: 90000 });
-    await expect(firstEpisodeCard).toContainText("revision 2");
-    await page.screenshot({
-      path: testInfo.outputPath("signal-recomputed.png"),
-      fullPage: true
-    });
-    await expect(firstEpisodeCard).toBeHidden({ timeout: 90000 });
-    await expect(firstMobileEpisodeCard).toBeHidden({ timeout: 90000 });
-    await expect(page.getByTestId("empty-state")).toBeVisible();
-    await expect(mobile.getByTestId("empty-state")).toBeVisible();
-    await page.screenshot({
-      path: testInfo.outputPath("signal-withdrawn.png"),
-      fullPage: true
-    });
-    const newEpisodeCard = page.locator('[data-testid="signal-binance-buy-bybit-sell-1100-2"]');
-    const newMobileEpisodeCard = mobile.locator('[data-testid="signal-binance-buy-bybit-sell-1100-2"]');
+    const newEpisode = "signal-binance-buy-bybit-sell-1100-2";
+    const newEpisodeCard = page.getByTestId(newEpisode);
+    const newMobileEpisodeCard = mobile.getByTestId(newEpisode);
     await expect(newEpisodeCard).toBeVisible({ timeout: 90000 });
     await expect(newMobileEpisodeCard).toBeVisible({ timeout: 90000 });
+    // Fees and the revision are in the expandable card. This episode stays
+    // unchanged for 36 s.
+    await newEpisodeCard.getByRole("button", { name: "Details" }).click();
+    await expect(newEpisodeCard).toContainText("synthetic:USDT");
+    await expect(newEpisodeCard).toContainText("revision 1");
+    // The first episode was withdrawn before the second one appeared.
+    for (const target of [page, mobile]) {
+      const ids = await target.evaluate(() => (window as unknown as RecordingWindow).__rows.map((row) => row.id));
+      const between = ids.slice(ids.lastIndexOf(firstEpisode) + 1, ids.indexOf(newEpisode));
+      expect(new Set(between)).toEqual(new Set(["empty-state"]));
+    }
     releaseClock();
     await page.unroute("**/v1/clock");
     await page.route("**/v1/clock", (route) => route.fulfill({
