@@ -153,7 +153,7 @@ type staleEvidence struct {
 func (h *harness) stopVenues(venues ...string) time.Time {
 	at := time.Now()
 	for _, v := range venues {
-		h.markets[v].stop()
+		h.markets[v].Stop()
 	}
 	return at
 }
@@ -271,7 +271,7 @@ func (h *harness) threeVenuesDown(ctx context.Context) (string, error) {
 				return false, err
 			}
 			if n = len(s.Signals); n > 0 {
-				return false, fmt.Errorf("%s serves %d signals", api.name, n)
+				return false, fmt.Errorf("%s serves %d signals", api.Name, n)
 			}
 		}
 		st, err := h.store.Snapshot(ctx)

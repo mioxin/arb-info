@@ -210,7 +210,7 @@ func (h *harness) expiry(ctx context.Context) (string, error) {
 	if _, err := h.onlyDelivery(ctx, u, id, "retry_wait", alertWithin); err != nil {
 		return "", err
 	}
-	h.engine.stop()
+	h.engine.Stop()
 	d, expiredErr := h.onlyDelivery(ctx, u, id, "expired", 2*alertWithin)
 	// The other scenarios need the engine, whatever came of this one.
 	if err := errors.Join(expiredErr, h.startEngine(ctx, h.env.topology)); err != nil {
@@ -344,7 +344,7 @@ func (h *harness) rejectedToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	started, err := h.status(ctx)
+	started, err := status(ctx, h.notifier)
 	if err != nil {
 		return "", err
 	}
@@ -449,7 +449,7 @@ func (h *harness) rejectedToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	now, err := h.status(ctx)
+	now, err := status(ctx, h.notifier)
 	if err != nil {
 		return "", err
 	}
@@ -644,7 +644,7 @@ func alertText(web string, s engine.Signal, id int64) string {
 // from, moves the stored offset with it, and starts the notifier again. It
 // returns once the consumer has passed the stream's position at the stop.
 func (h *harness) replay(ctx context.Context, from uint64) (string, error) {
-	h.notifier.stop()
+	h.notifier.Stop()
 	stream, err := h.js.Stream(ctx, signals.StreamName)
 	if err != nil {
 		return "", err
@@ -669,12 +669,12 @@ func (h *harness) replay(ctx context.Context, from uint64) (string, error) {
 	if tag.RowsAffected() != 1 {
 		return "", errors.New("the notifier has no stored offset")
 	}
-	if err := h.startNotifier(ctx); err != nil {
+	if h.notifier, err = h.startNotifier(ctx); err != nil {
 		return "", err
 	}
 	var s notifierStatus
 	err = waitUntil(ctx, 2*alertWithin, "the replay is consumed", func() (err error) {
-		if s, err = h.status(ctx); err == nil && (s.ConsumerSeq == nil || uint64(*s.ConsumerSeq) <= info.State.LastSeq) {
+		if s, err = status(ctx, h.notifier); err == nil && (s.ConsumerSeq == nil || uint64(*s.ConsumerSeq) <= info.State.LastSeq) {
 			err = errors.New("the consumer is behind")
 		}
 		return err
@@ -684,7 +684,7 @@ func (h *harness) replay(ctx context.Context, from uint64) (string, error) {
 	}
 	// /status reads its counters before the position, so only a second
 	// answer surely counts every replayed event.
-	if s, err = h.status(ctx); err != nil {
+	if s, err = status(ctx, h.notifier); err != nil {
 		return "", err
 	}
 	observed := fmt.Sprintf("replay of %d events: replay_guarded %d, deliveries_inserted %d, expired_skipped %d, refresh_requests %d",

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mioxin/arb-info/internal/access"
+	"github.com/mioxin/arb-info/internal/qaproc"
 	"github.com/mioxin/arb-info/internal/signals"
 )
 
@@ -55,7 +56,7 @@ func (h *harness) start(ctx context.Context) error {
 
 // startEngine runs one engine process of an instance; logName names its
 // log (a same-name start gets its own).
-func (h *harness) startEngine(ctx context.Context, logName, instance string, extra ...string) (*process, error) {
+func (h *harness) startEngine(ctx context.Context, logName, instance string, extra ...string) (*qaproc.Process, error) {
 	dsn := h.env.appDSN
 	if instance == engineB {
 		dsn = h.env.engineBDSN

@@ -1,4 +1,4 @@
-package main
+package qaproc
 
 import (
 	"os/exec"
@@ -6,7 +6,7 @@ import (
 )
 
 // dieWithParent has the kernel kill a child when the harness dies, so a
-// crashed run leaves no market-data, engine or API process behind.
+// crashed run leaves no service behind.
 func dieWithParent(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 }

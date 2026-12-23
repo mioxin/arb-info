@@ -31,12 +31,12 @@ func hasEpoch(epochs map[string]int64) func(published) bool {
 func (h *harness) waitFenced(ctx context.Context, cut time.Time) (time.Time, error) {
 	b := h.engines[engineB]
 	if err := waitUntil(ctx, max(time.Until(cut.Add(grace+5*time.Second)), 5*time.Second), func() (bool, error) {
-		st, err := b.partitions()
+		st, err := partitions(b)
 		return err == nil && st.Fenced && !st.Ready && len(st.Rows) == 0, fmt.Errorf("engine-b not fenced: %+v %v", st, err)
 	}); err != nil {
 		return time.Time{}, err
 	}
-	lines, err := b.logLines(cut, "row released", "ownership grace expired")
+	lines, err := h.logLines(b, cut, "row released", "ownership grace expired")
 	if err != nil || len(lines) == 0 {
 		return time.Time{}, fmt.Errorf("engine-b logged no grace release (%v)", err)
 	}
@@ -69,7 +69,7 @@ func (h *harness) reclaimed(ctx context.Context, before map[string]int64, except
 	b := h.engines[engineB]
 	var now map[string]int64
 	err := waitUntil(ctx, 30*time.Second, func() (bool, error) {
-		st, err := b.partitions()
+		st, err := partitions(b)
 		if err != nil || !st.Ready {
 			return false, fmt.Errorf("engine-b not ready: %v", err)
 		}
@@ -86,7 +86,7 @@ func (h *harness) reclaimed(ctx context.Context, before map[string]int64, except
 
 // storeLost is scenario 9.
 func (h *harness) storeLost(ctx context.Context) (string, error) {
-	st, err := h.engines[engineB].partitions()
+	st, err := partitions(h.engines[engineB])
 	if err != nil {
 		return "", err
 	}
@@ -136,7 +136,7 @@ func (h *harness) storeLost(ctx context.Context) (string, error) {
 // resumed waits until every engine-b partition has a Redis upsert under
 // its current epoch after the given time.
 func (h *harness) resumed(ctx context.Context, after time.Time) (string, error) {
-	st, err := h.engines[engineB].partitions()
+	st, err := partitions(h.engines[engineB])
 	if err != nil {
 		return "", err
 	}
@@ -163,7 +163,7 @@ func (h *harness) resumed(ctx context.Context, after time.Time) (string, error) 
 // zombieRedisRestart is scenario 5b.
 func (h *harness) zombieRedisRestart(ctx context.Context) (string, error) {
 	a, b := h.engines[engineA], h.engines[engineB]
-	st, err := b.partitions()
+	st, err := partitions(b)
 	if err != nil {
 		return "", err
 	}
@@ -221,7 +221,7 @@ func (h *harness) zombieRedisRestart(ctx context.Context) (string, error) {
 			checks++
 			for _, id := range s.episodes() {
 				if zombie(id) {
-					return join(obs), fmt.Errorf("%s serves zombie episode %s", api.name, id)
+					return join(obs), fmt.Errorf("%s serves zombie episode %s", api.Name, id)
 				}
 				if returned.IsZero() && partitionOf(id) == zombied && signals.EpisodeEpoch(id) == eza {
 					returned = time.Now()
@@ -271,7 +271,7 @@ func (h *harness) zombieRedisRestart(ctx context.Context) (string, error) {
 		return join(obs), err
 	}
 	h.owners[zombied] = engineA
-	if st, err = b.partitions(); err == nil {
+	if st, err = partitions(b); err == nil {
 		if _, held := rowOf(st, zombied); held {
 			return join(obs), fmt.Errorf("engine-b took %s back", zombied)
 		}

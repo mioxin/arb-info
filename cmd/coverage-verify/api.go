@@ -11,6 +11,8 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
+
+	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
 // snapshot is the REST snapshot of the default view, or a stream frame.
@@ -37,8 +39,8 @@ func (s snapshot) episodes() []string {
 }
 
 // rest reads one replica's REST snapshot of the default view.
-func (h *harness) rest(ctx context.Context, api *process) (snapshot, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api.base+"/v1/signals", nil)
+func (h *harness) rest(ctx context.Context, api *qaproc.Process) (snapshot, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api.Base+"/v1/signals", nil)
 	if err != nil {
 		return snapshot{}, err
 	}
@@ -53,11 +55,11 @@ func (h *harness) rest(ctx context.Context, api *process) (snapshot, error) {
 		return snapshot{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return snapshot{}, fmt.Errorf("%s /v1/signals %d", api.name, resp.StatusCode)
+		return snapshot{}, fmt.Errorf("%s /v1/signals %d", api.Name, resp.StatusCode)
 	}
 	var s snapshot
 	if err := json.Unmarshal(body, &s); err != nil {
-		return snapshot{}, fmt.Errorf("decode %s snapshot: %w", api.name, err)
+		return snapshot{}, fmt.Errorf("decode %s snapshot: %w", api.Name, err)
 	}
 	return s, nil
 }
@@ -82,8 +84,8 @@ type stream struct {
 	err    error
 }
 
-func (h *harness) dial(ctx context.Context, api *process) (*stream, error) {
-	url := "ws" + strings.TrimPrefix(api.base, "http") + "/v1/stream"
+func (h *harness) dial(ctx context.Context, api *qaproc.Process) (*stream, error) {
+	url := "ws" + strings.TrimPrefix(api.Base, "http") + "/v1/stream"
 	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + h.key}},
 	})

@@ -27,6 +27,7 @@ import (
 
 	"github.com/mioxin/arb-info/internal/partition"
 	"github.com/mioxin/arb-info/internal/projection"
+	"github.com/mioxin/arb-info/internal/qaproc"
 	"github.com/mioxin/arb-info/internal/signals"
 	"github.com/mioxin/arb-info/internal/topology"
 )
@@ -130,9 +131,9 @@ type harness struct {
 	log     *logTail
 	backlog *backlogSampler
 
-	markets map[string]*process // venue -> market-data
-	engines map[string]*process // instance -> engine process
-	apis    []*process
+	markets map[string]*qaproc.Process // venue -> market-data
+	engines map[string]*qaproc.Process // instance -> engine process
+	apis    []*qaproc.Process
 
 	// healthy are the observation windows of scenario 7, recorded by the
 	// handover scenarios; stale is scenario 2's evidence for scenario 4.
@@ -187,7 +188,7 @@ func newHarness(ctx context.Context, e env) (*harness, error) {
 	}
 	h := &harness{
 		env: e, topo: topo, owners: owners,
-		markets: map[string]*process{}, engines: map[string]*process{}, extra: map[string]any{},
+		markets: map[string]*qaproc.Process{}, engines: map[string]*qaproc.Process{}, extra: map[string]any{},
 	}
 	if h.nc, err = nats.Connect(e.natsURL, nats.Name("coverage-verify"), nats.MaxReconnects(-1), nats.ErrorHandler(h.natsErrs.record)); err != nil {
 		return nil, err
@@ -220,13 +221,13 @@ func newHarness(ctx context.Context, e env) (*harness, error) {
 
 func (h *harness) close() {
 	for _, p := range h.apis {
-		p.stop()
+		p.Stop()
 	}
 	for _, p := range h.engines {
-		p.stop()
+		p.Stop()
 	}
 	for _, p := range h.markets {
-		p.stop()
+		p.Stop()
 	}
 	h.bus.stop()
 	h.log.stop()

@@ -85,11 +85,11 @@ func (h *harness) apiReplicas(ctx context.Context) (string, error) {
 				state, ok = other.stateAt(snap.Epoch, snap.Cursor)
 				return ok, fmt.Errorf("the other replica's stream did not cover %s/%d", snap.Epoch, snap.Cursor)
 			}); err != nil {
-				return "", fmt.Errorf("round %d, %s: %w", round, api.name, err)
+				return "", fmt.Errorf("round %d, %s: %w", round, api.Name, err)
 			}
 			if !slices.Equal(state, snap.episodes()) {
 				return "", fmt.Errorf("%s snapshot at %s/%d %v differs from the other replica's stream %v",
-					api.name, snap.Epoch, snap.Cursor, snap.episodes(), state)
+					api.Name, snap.Epoch, snap.Cursor, snap.episodes(), state)
 			}
 			compared++
 		}

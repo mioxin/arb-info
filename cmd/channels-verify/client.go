@@ -19,6 +19,7 @@ import (
 	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/engine"
 	"github.com/mioxin/arb-info/internal/notify/telegramtest"
+	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
 const (
@@ -292,6 +293,7 @@ func messages(calls []telegramtest.Call) int {
 // --- the notifier
 
 type notifierStatus struct {
+	Role           string `json:"role"` // leader or standby
 	Terms          int64  `json:"leader_terms"`
 	ConsumerSeq    *int64 `json:"consumer_seq"`
 	ReplayGuarded  int64  `json:"replay_guarded"`
@@ -300,8 +302,8 @@ type notifierStatus struct {
 	Refreshes      int64  `json:"refresh_requests"`
 }
 
-func (h *harness) status(ctx context.Context) (notifierStatus, error) {
+func status(ctx context.Context, notifier *qaproc.Process) (notifierStatus, error) {
 	var s notifierStatus
-	err := request(ctx, "GET", h.notifier.base, "/status", "", nil, &s, http.StatusOK)
+	err := request(ctx, "GET", notifier.Base, "/status", "", nil, &s, http.StatusOK)
 	return s, err
 }

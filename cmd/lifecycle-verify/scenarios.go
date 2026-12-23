@@ -288,14 +288,14 @@ func (h *harness) streamGaps(ctx context.Context) (int64, error) {
 func (h *harness) crashBeforeAck(ctx context.Context) (string, error) {
 	var obs []string
 	for _, name := range []string{"history", "projection"} {
-		h.engine.stop()
+		h.engine.Stop()
 		crashed, err := h.startEngine(ctx, []string{"QA_ABANDON_ONCE=" + name})
 		if crashed == nil {
 			return strings.Join(obs, "; "), err
 		}
-		exitErr, ok := crashed.exited(30 * time.Second)
+		exitErr, ok := crashed.Exited(30 * time.Second)
 		if !ok || exitErr == nil {
-			crashed.stop()
+			crashed.Stop()
 			return strings.Join(obs, "; "), fmt.Errorf("engine with %s abandon hook did not crash (exit %v)", name, exitErr)
 		}
 		if h.engine, err = h.startEngine(ctx, nil); err != nil {

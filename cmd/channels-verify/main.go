@@ -30,6 +30,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mioxin/arb-info/internal/access"
+	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
 // runTimeout bounds the whole run, which takes about three minutes.
@@ -75,7 +76,7 @@ type harness struct {
 	db     *pgxpool.Pool // arb_notifier: deliveries and the consumer offset
 	access *access.Service
 
-	engine, notifier *process
+	engine, notifier *qaproc.Process
 	admin            user
 	// firstDelivery is the last delivery of the browser part; the evidence
 	// covers the ones after it.
@@ -127,8 +128,8 @@ func run() (err error) {
 	h := &harness{env: e, js: js, db: db, access: access.NewService(app, access.Config{}),
 		starts: map[string]int{}, lastAccount: 9_000_000, lastUpdate: time.Now().UnixMilli()}
 	defer func() {
-		h.engine.stop()
-		h.notifier.stop()
+		h.engine.Stop()
+		h.notifier.Stop()
 		err = errors.Join(err, h.writeReport(context.WithoutCancel(ctx)))
 	}()
 	if err := h.start(ctx); err != nil {
@@ -144,13 +145,13 @@ func (h *harness) start(ctx context.Context) error {
 	if err := h.db.QueryRow(ctx, `SELECT coalesce(max(delivery_id), 0) FROM arb.notify_deliveries`).Scan(&h.firstDelivery); err != nil {
 		return err
 	}
-	if err := h.startEngine(ctx, h.env.topology); err != nil {
+	err := h.startEngine(ctx, h.env.topology)
+	if err != nil {
 		return err
 	}
-	if err := h.startNotifier(ctx); err != nil {
+	if h.notifier, err = h.startNotifier(ctx); err != nil {
 		return err
 	}
-	var err error
 	h.admin, err = h.member(ctx, "admin", access.RoleAdmin)
 	return err
 }
