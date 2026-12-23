@@ -24,33 +24,78 @@ const liveNumber = "17"
 type liveEnv struct {
 	tokenFile, token string
 	channel          int64
-	account          int64 // a joined test account to remove; 0 for none
+	account          int64 // the test account; 0 for none
+	apiURL           string
+
+	guided bool // a person takes part (guided.go)
+	public bool // the guided part also makes the channel public
+	// instructions is the private file with the person's present step.
+	instructions string
 }
 
-// loadLive reads the live run's settings: nil unless QA_TELEGRAM_LIVE=1, an
+// The chat and the account of a rehearsal; both exist only in the double.
+const (
+	rehearsalChannel = -1009000000017
+	rehearsalAccount = 9_900_017
+)
+
+// loadLive reads the live run's settings: nil without QA_TELEGRAM_LIVE, an
 // error when it is asked for without the bot or the channel. Errors do not
 // repeat the values.
+//
+// QA_TELEGRAM_LIVE=rehearsal is the guided run on the stand's double. It uses
+// the stand's own synthetic token and refuses to start next to the settings
+// of a real bot, so no real token can reach another address than Telegram's.
 func loadLive() (*liveEnv, error) {
-	if os.Getenv("QA_TELEGRAM_LIVE") != "1" {
+	l := &liveEnv{apiURL: telegram.DefaultAPIURL, tokenFile: os.Getenv("TELEGRAM_TEST_BOT_TOKEN_FILE"),
+		public: os.Getenv("QA_TELEGRAM_PUBLIC") == "1"}
+	channel, account := os.Getenv("TELEGRAM_TEST_CHANNEL_ID"), os.Getenv("TELEGRAM_TEST_ACCOUNT_ID")
+	switch mode := os.Getenv("QA_TELEGRAM_LIVE"); mode {
+	case "", "0":
 		return nil, nil
+	case "1":
+	case "guided":
+		l.guided = true
+	case "rehearsal":
+		if l.tokenFile != "" || channel != "" || account != "" {
+			return nil, errors.New("QA_TELEGRAM_LIVE=rehearsal refuses TELEGRAM_TEST_ settings: it runs on the double")
+		}
+		l.guided = true
+		l.tokenFile, l.apiURL = os.Getenv("TELEGRAM_BOT_TOKEN_FILE"), os.Getenv("CHANNELS_TELEGRAM_URL")
+		channel, account = strconv.Itoa(rehearsalChannel), strconv.Itoa(rehearsalAccount)
+	default:
+		return nil, errors.New("QA_TELEGRAM_LIVE must be 1, guided or rehearsal")
 	}
-	l := &liveEnv{tokenFile: os.Getenv("TELEGRAM_TEST_BOT_TOKEN_FILE")}
 	if l.tokenFile == "" {
-		return nil, errors.New("QA_TELEGRAM_LIVE=1 needs TELEGRAM_TEST_BOT_TOKEN_FILE")
+		return nil, errors.New("QA_TELEGRAM_LIVE needs TELEGRAM_TEST_BOT_TOKEN_FILE")
 	}
 	var err error
 	if l.token, err = telegram.ReadToken(l.tokenFile); err != nil {
 		return nil, err
 	}
-	if l.channel, err = strconv.ParseInt(os.Getenv("TELEGRAM_TEST_CHANNEL_ID"), 10, 64); err != nil || l.channel >= 0 {
-		return nil, errors.New("QA_TELEGRAM_LIVE=1 needs TELEGRAM_TEST_CHANNEL_ID, a channel's negative chat ID")
+	if l.channel, err = strconv.ParseInt(channel, 10, 64); err != nil || l.channel >= 0 {
+		return nil, errors.New("QA_TELEGRAM_LIVE needs TELEGRAM_TEST_CHANNEL_ID, a channel's negative chat ID")
 	}
-	if raw := os.Getenv("TELEGRAM_TEST_ACCOUNT_ID"); raw != "" {
-		if l.account, err = strconv.ParseInt(raw, 10, 64); err != nil || l.account <= 0 {
+	if account != "" {
+		if l.account, err = strconv.ParseInt(account, 10, 64); err != nil || l.account <= 0 {
 			return nil, errors.New("TELEGRAM_TEST_ACCOUNT_ID is not a user ID")
 		}
 	}
+	if l.guided {
+		if l.instructions = os.Getenv("CHANNELS_INSTRUCTIONS"); l.instructions == "" || l.account == 0 {
+			return nil, errors.New("the guided run needs TELEGRAM_TEST_ACCOUNT_ID and CHANNELS_INSTRUCTIONS")
+		}
+	}
 	return l, nil
+}
+
+// name starts the observations: those of a rehearsal prove nothing about
+// Telegram.
+func (l *liveEnv) name() string {
+	if l.apiURL != telegram.DefaultAPIURL {
+		return "rehearsal on the double, external_telegram unverified"
+	}
+	return "external_telegram"
 }
 
 // live repeats the channel's main path against Telegram itself, with a
@@ -65,20 +110,25 @@ func (h *harness) live(ctx context.Context) (string, error) {
 	if err := errors.Join(h.secret("live-bot-token", live.token), h.secret("live-bot-token-secret", secret)); err != nil {
 		return "", err
 	}
-	bot, err := telegram.NewClient(telegram.Config{Token: live.token, APIURL: telegram.DefaultAPIURL,
+	bot, err := telegram.NewClient(telegram.Config{Token: live.token, APIURL: live.apiURL,
 		ErrorsHandler: telegram.NewErrorsHandler(slog.Default())})
 	if err != nil {
 		return "", err
+	}
+	if live.guided {
+		if err := expectedMembers(ctx, bot, live); err != nil {
+			return "", err
+		}
 	}
 	h.notifier.Stop()
 	if err := h.forgetSynthetic(ctx); err != nil {
 		return "", err
 	}
-	if err := dropQueued(ctx, live.token, telegram.DefaultAPIURL); err != nil {
+	if err := dropQueued(ctx, live.token, live.apiURL); err != nil {
 		return "", err
 	}
-	h.notifier, err = h.spawn(ctx, "notifier", "POSTGRES_DSN="+h.env.notifierDSN,
-		"TELEGRAM_BOT_TOKEN_FILE="+live.tokenFile, "WEB_BASE_URL="+h.env.webURL)
+	// The notifier takes Telegram's own address like no override at all.
+	h.notifier, err = h.startNotifierOf(ctx, live.tokenFile, live.apiURL)
 	if err != nil {
 		return "", err
 	}
@@ -94,7 +144,11 @@ func (h *harness) live(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	observed := fmt.Sprintf("external_telegram: rights and privacy confirmed, D%d sent", d.ID)
+	observed := fmt.Sprintf("%s: rights and privacy confirmed, D%d sent", live.name(), d.ID)
+	if live.guided {
+		steps, err := h.guided(ctx, bot, live)
+		return observed + "; " + steps, err
+	}
 	if live.account == 0 {
 		return observed + "; removal unverified (no TELEGRAM_TEST_ACCOUNT_ID)", nil
 	}
@@ -110,17 +164,22 @@ func (h *harness) live(ctx context.Context) (string, error) {
 // arrive after this call are still handled. The error is a fixed text,
 // because the library's may carry the token.
 func dropQueued(ctx context.Context, token, apiURL string) error {
-	failed := errors.New("the updates queued for the test bot could not be dropped; the live notifier was not started")
-	b, err := tgbot.New(token, tgbot.WithSkipGetMe(), tgbot.WithServerURL(apiURL),
+	b, err := libraryBot(token, apiURL)
+	if err == nil {
+		var ok bool
+		if ok, err = b.DeleteWebhook(ctx, &tgbot.DeleteWebhookParams{DropPendingUpdates: true}); err == nil && ok {
+			return nil
+		}
+	}
+	return errors.New("the updates queued for the test bot could not be dropped; the live notifier was not started")
+}
+
+// libraryBot is the library's client, for the calls the notifier's own has
+// not. Its errors may carry the token: never show them.
+func libraryBot(token, apiURL string) (*tgbot.Bot, error) {
+	return tgbot.New(token, tgbot.WithSkipGetMe(), tgbot.WithServerURL(apiURL),
 		tgbot.WithHTTPClient(telegram.SendTimeout, &http.Client{Timeout: telegram.SendTimeout}),
 		tgbot.WithErrorsHandler(telegram.NewErrorsHandler(slog.Default())))
-	if err != nil {
-		return failed
-	}
-	if ok, err := b.DeleteWebhook(ctx, &tgbot.DeleteWebhookParams{DropPendingUpdates: true}); err != nil || !ok {
-		return failed
-	}
-	return nil
 }
 
 // forgetSynthetic leaves nothing by which the live notifier could address
@@ -135,21 +194,22 @@ func (h *harness) forgetSynthetic(ctx context.Context) error {
 		return err
 	}
 	// A rule left by a failed scenario would alert in the test channel.
-	return h.deleteSharedRules(ctx)
+	return h.deleteRules(ctx, h.admin)
 }
 
-// deleteSharedRules deletes every rule that alerts in the channel.
-func (h *harness) deleteSharedRules(ctx context.Context) error {
+// deleteRules deletes the user's rules; the admin's are the shared ones,
+// which alert in the channel.
+func (h *harness) deleteRules(ctx context.Context, u user) error {
 	var page struct {
 		Rules []struct {
 			ID string `json:"rule_id"`
 		} `json:"rules"`
 	}
-	if err := h.api(ctx, h.admin, "GET", "/v1/admin/rules?limit=100", nil, &page, http.StatusOK); err != nil {
+	if err := h.api(ctx, u, "GET", h.scope(u)+"/rules?limit=100", nil, &page, http.StatusOK); err != nil {
 		return err
 	}
 	for _, r := range page.Rules {
-		if err := h.api(ctx, h.admin, "DELETE", "/v1/admin/rules/"+r.ID, nil, nil, http.StatusNoContent); err != nil {
+		if err := h.api(ctx, u, "DELETE", h.scope(u)+"/rules/"+r.ID, nil, nil, http.StatusNoContent); err != nil {
 			return err
 		}
 	}

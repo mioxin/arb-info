@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path"
-	"strings"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -323,14 +324,24 @@ func takesOver(ctx context.Context, standby *qaproc.Process, before notifierStat
 		led, advanced, *before.ConsumerSeq, *now.ConsumerSeq), nil
 }
 
-// tap is a proxy to the Telegram double for one notifier. The double sees
-// the same bot from every process; the tap tells whose send it was.
+// tap is a proxy to the Bot API for one notifier. Telegram and the double
+// see the same bot from every process; the tap tells whose call it was.
 type tap struct {
 	url    string
 	server *http.Server
 	mu     sync.Mutex
-	sent   []time.Time
+	calls  []*tapCall
 }
+
+// tapCall is one call that passed a tap.
+type tapCall struct {
+	method string
+	at     time.Time
+	ref    string // the alert a sendMessage carries, "D12"; empty for none
+	status int    // of the answer; 0 before it
+}
+
+var alertRef = regexp.MustCompile(`\nref (D[0-9]+)`)
 
 func newTap(target string) (*tap, error) {
 	to, err := url.Parse(target)
@@ -341,18 +352,30 @@ func newTap(target string) (*tap, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Like the notifier's own transport: direct, and no send on a connection
+	// Telegram may have closed. The proxy turns a connection error into a 502.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy, transport.IdleConnTimeout = nil, 10*time.Second
 	proxy := &httputil.ReverseProxy{
-		Rewrite:  func(r *httputil.ProxyRequest) { r.SetURL(to) },
-		ErrorLog: log.New(io.Discard, "", 0), // a frozen client drops its polls
+		Transport: transport,
+		Rewrite:   func(r *httputil.ProxyRequest) { r.SetURL(to) },
+		ErrorLog:  log.New(io.Discard, "", 0), // a frozen client drops its polls
 	}
 	t := &tap{url: "http://" + l.Addr().String()}
 	t.server = &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.EqualFold(path.Base(r.URL.Path), "sendMessage") {
-			t.mu.Lock()
-			t.sent = append(t.sent, time.Now())
-			t.mu.Unlock()
+		c := &tapCall{method: path.Base(r.URL.Path), at: time.Now()}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return // the notifier gave up its call
 		}
-		proxy.ServeHTTP(w, r)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if m := alertRef.FindSubmatch(body); m != nil {
+			c.ref = string(m[1])
+		}
+		t.mu.Lock()
+		t.calls = append(t.calls, c)
+		t.mu.Unlock()
+		proxy.ServeHTTP(&tapWriter{ResponseWriter: w, tap: t, call: c}, r)
 	})}
 	go func() { _ = t.server.Serve(l) }()
 	return t, nil
@@ -360,15 +383,34 @@ func newTap(target string) (*tap, error) {
 
 func (t *tap) Close() { _ = t.server.Close() }
 
-// sends counts the notifier's sendMessage calls after a time.
-func (t *tap) sends(after time.Time) int {
+// tapWriter records the status of the answer to a call.
+type tapWriter struct {
+	http.ResponseWriter
+	tap  *tap
+	call *tapCall
+}
+
+func (w *tapWriter) WriteHeader(status int) {
+	w.tap.mu.Lock()
+	w.call.status = status
+	w.tap.mu.Unlock()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// count is the number of calls that match.
+func (t *tap) count(match func(tapCall) bool) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	n := 0
-	for _, at := range t.sent {
-		if at.After(after) {
+	for _, c := range t.calls {
+		if match(*c) {
 			n++
 		}
 	}
 	return n
+}
+
+// sends counts the notifier's sendMessage calls after a time.
+func (t *tap) sends(after time.Time) int {
+	return t.count(func(c tapCall) bool { return c.method == "sendMessage" && c.at.After(after) })
 }

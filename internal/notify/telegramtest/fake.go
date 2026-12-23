@@ -294,9 +294,17 @@ func (f *Fake) apply(method string, chat, user int64, r *http.Request) any {
 				"can_restrict_members": f.rights.CanRestrictMembers}
 		}
 		return map[string]any{"status": f.memberLocked(chat, user), "user": map[string]any{"id": user}}
+	case "getChatMemberCount":
+		n := 2 // the owner and the bot
+		for k, status := range f.members {
+			if k.chat == chat && status != "left" && status != "kicked" {
+				n++
+			}
+		}
+		return n
 	case "createChatInviteLink":
 		return map[string]any{"invite_link": "https://t.me/+fake" + strconv.Itoa(len(f.calls)),
-			"creates_join_request": true, "name": r.FormValue("name")}
+			"creates_join_request": r.FormValue("creates_join_request") == "true", "name": r.FormValue("name")}
 	case "revokeChatInviteLink":
 		return map[string]any{"invite_link": r.FormValue("invite_link"), "is_revoked": true}
 	case "approveChatJoinRequest":

@@ -12,7 +12,8 @@
 // scenario fails.
 //
 // CHANNELS_ONLY=10,13 runs only those scenarios, for local work; such a run
-// is no acceptance. QA_TELEGRAM_LIVE=1 adds a run against Telegram (live.go).
+// is no acceptance. QA_TELEGRAM_LIVE=1 adds a run against Telegram (live.go),
+// QA_TELEGRAM_LIVE=guided a longer one with a person (guided.go).
 package main
 
 import (
@@ -38,8 +39,12 @@ import (
 	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
-// runTimeout bounds the whole run, which takes about four minutes.
-const runTimeout = 10 * time.Minute
+// runTimeout bounds the whole run, which takes about four minutes;
+// guidedTimeout bounds one that waits for a person (guided.go).
+const (
+	runTimeout    = 10 * time.Minute
+	guidedTimeout = 6 * time.Hour
+)
 
 type env struct {
 	appDSN, notifierDSN, natsURL, redisURL string
@@ -50,7 +55,7 @@ type env struct {
 	topology, replayTopology string
 	evidence                 string
 	only                     []string // scenario numbers; empty for all
-	live                     *liveEnv // nil without QA_TELEGRAM_LIVE=1
+	live                     *liveEnv // nil without QA_TELEGRAM_LIVE
 }
 
 // selected reports whether the scenario of that number runs.
@@ -69,7 +74,7 @@ func parseOnly(raw string, live bool) ([]string, error) {
 		only[i] = strings.TrimSpace(only[i])
 	}
 	if live && !slices.Contains(only, liveNumber) {
-		return nil, fmt.Errorf("QA_TELEGRAM_LIVE=1 needs scenario %s in CHANNELS_ONLY", liveNumber)
+		return nil, fmt.Errorf("QA_TELEGRAM_LIVE needs scenario %s in CHANNELS_ONLY", liveNumber)
 	}
 	return only, nil
 }
@@ -142,7 +147,11 @@ func run() (err error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, runTimeout)
+	timeout := runTimeout
+	if e.live != nil && e.live.guided {
+		timeout = guidedTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	nc, err := nats.Connect(e.natsURL, nats.Name("channels-verify"))
@@ -287,6 +296,11 @@ func describe(l latency) string {
 
 // waitUntil polls cond every 100 ms. Cond's error says what is missing.
 func waitUntil(ctx context.Context, timeout time.Duration, what string, cond func() error) error {
+	return pollUntil(ctx, timeout, 100*time.Millisecond, what, cond)
+}
+
+// pollUntil is waitUntil with another period.
+func pollUntil(ctx context.Context, timeout, every time.Duration, what string, cond func() error) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
@@ -296,8 +310,11 @@ func waitUntil(ctx context.Context, timeout time.Duration, what string, cond fun
 		}
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return fmt.Errorf("%s: interrupted: %w", what, err)
+			}
 			return fmt.Errorf("%s: not within %s: %w", what, timeout, err)
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(every):
 		}
 	}
 }
