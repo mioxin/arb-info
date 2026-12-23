@@ -1,6 +1,6 @@
 # Notifier (stage 10, epic #39)
 
-Status: task #40 implemented. Part 1 (PR A): schema, the `arb_notifier` role, the fenced lifecycle consumer, rule evaluation and the delivery outbox. Part 2 (PR B): the Telegram sender, bindings, the update poller and the private channel. Part 3 (PR C2, task #41): the notify endpoints of the API. The delivery faults, the channel and a failover are measured below (task #43); nothing has run against Telegram itself yet. The contract is in `docs/contracts/v1/README.md`, "Notifier".
+Status: task #40 implemented. Part 1 (PR A): schema, the `arb_notifier` role, the fenced lifecycle consumer, rule evaluation and the delivery outbox. Part 2 (PR B): the Telegram sender, bindings, the update poller and the private channel. Part 3 (PR C2, task #41): the notify endpoints of the API. The delivery faults, the channel and a failover are measured below (task #43); one live run confirmed the channel path against Telegram itself. The contract is in `docs/contracts/v1/README.md`, "Notifier".
 
 ## Part 1 decisions
 
@@ -181,7 +181,7 @@ Procedure for the admin:
 | 13b leader frozen (`SIGSTOP`) during a send | the standby leads within 8 s, its consumer advances within 20 s; resumed, the old leader sends nothing | 6.4 s, 12.0 s; 0 sends by the resumed process while 7 alerts were due; the interrupted alert is `unknown` with one message |
 | 14 token rejected | halted and shown to the admin, no `unknown`; resumes within 60 s without a restart | 3 alerts stayed `pending` and were sent; resumed after 30.1 s in the same term |
 | 15 examples | `rest.sh` prints every section; `wsclient` prints a snapshot, consecutive changes, a new snapshot after a view change, and 4401 within 5 s of the key's revocation | as expected; closed after 0.2 s |
-| 17 live Telegram | rights, one alert and a removal in a test channel | `external_telegram: unverified`: never run |
+| 17 live Telegram | rights, one alert and a removal in a test channel | live run of 2026-12-23, scenario 17 alone: rights and privacy confirmed, one alert sent (187 ms), the test account removed and not left banned. Without the switch: `external_telegram: unverified` |
 
 In 13 the 18 alerts of both parts produced 18 messages, none twice for a delivery or a dedup key.
 
