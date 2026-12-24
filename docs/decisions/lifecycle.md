@@ -1,6 +1,6 @@
 # Signal lifecycle, projection and history (stage 6)
 
-Status: accepted for epic #22 (tasks #23, #24, #25) after an architect and critic design review. The review findings and their resolutions are recorded on issue #22.
+Status: accepted for epic #22 (tasks #23, #24, #25) after a design review. The review findings and their resolutions are recorded on issue #22.
 
 ## Scope
 
@@ -95,7 +95,7 @@ Evidence goes to `.omo/evidence/qa-lifecycle/`: the revision, inputs, and the ex
 
 ## Review outcome and known limits
 
-The pre-push review (critic and architect subagents) found and this change fixed:
+The review found and this change fixed:
 
 - **Stream reset.** A recreated `SIGNALS` stream restarts at sequence 1. Only the current position counts as a redelivery; a lower sequence resets the stored position, applies the event (fences and the forward-only summary keep it idempotent), and makes the projection request a refresh.
 - **Retention.** Pruning repeats its batches until each table is clean and runs every ten minutes.

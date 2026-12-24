@@ -1,0 +1,351 @@
+# Data
+
+Where each piece of data lives, who writes it and who reads it. How long it is kept is in [limits](../reference/limits.md#retention).
+
+| Store | Holds | If it is lost |
+| --- | --- | --- |
+| NATS Core | Books and refresh requests in transit | Nothing to restore: the next book replaces the last |
+| NATS JetStream | The signal events of the last hour | Consumers record a gap and ask for a refresh |
+| Redis | Current signals | Rebuilt from the engines within seconds |
+| PostgreSQL | Accounts, rules, deliveries, history, ownership | **Must be restored from a backup.** Backups are planned (#47) |
+| VictoriaMetrics | Market series | Lost, no service depends on it |
+| S3 | Raw order book updates | Lost, replay is not possible for that time |
+
+## NATS subjects
+
+`<partition>` is the asset ID in which every character other than letters, digits, `_` and `-` is replaced by `_`: `synthetic:BTC` becomes `synthetic_BTC`.
+
+| Subject | Transport | Written by | Read by | Content |
+| --- | --- | --- | --- | --- |
+| `book.state.v1.<partition>` | Core | `market-data` | `arbitrage-engine` | Complete book |
+| `signal.upsert.v1.<partition>` | JetStream | `arbitrage-engine` | Consumers | New or changed signal |
+| `signal.withdraw.v1.<partition>` | JetStream | `arbitrage-engine` | Consumers | End of a signal |
+| `signal.epoch.v1.<partition>` | JetStream | `arbitrage-engine` | Consumers | Epoch marker |
+| `engine.refresh.v1` | Core | Consumers | `arbitrage-engine` | Request to publish everything again. At most one per 2 seconds and process |
+
+The JetStream subjects belong to one stream, `SIGNALS`, stored on disk with one replica.
+
+| Durable consumer | Runs in | Writes to |
+| --- | --- | --- |
+| `history` | `arbitrage-engine` with the consumer role | PostgreSQL |
+| `projection` | `arbitrage-engine` with the consumer role | Redis |
+| `notifier` | Leading `notifier` | PostgreSQL |
+
+All three confirm each message explicitly and have at most one message in work, which keeps the order exact. The payloads are defined in the [contract](../contracts/v1/README.md#wire-formats).
+
+NATS has no logins or permissions per service yet (planned, #90).
+
+## Redis keys
+
+The projection writer in the engine writes, the API reads. All keys carry the tag `{sig}`, so they would stay together in a cluster.
+
+| Key | Type | Content |
+| --- | --- | --- |
+| `{sig}:epoch` | string | Random name of this projection. A new one means that everything before is void |
+| `{sig}:gseq` | string | Number of the last change over all views |
+| `{sig}:seq` | string | Position in `SIGNALS` |
+| `{sig}:active` | hash | Episode to signal |
+| `{sig}:view` | hash | Episode to view |
+| `{sig}:expiry` | sorted set | Episode by expiry time |
+| `{sig}:cursors` | hash | View to number of its last change |
+| `{sig}:log` | stream | About the last 10,000 changes, for the API mirrors |
+| `{sig}:pepoch` | hash | Partition to ownership epoch |
+| `{sig}:rev:<episode>` | string | Highest revision seen, kept for 2 hours |
+
+Redis runs without persistence and with `noeviction`. A restored or partly evicted projection could show old signals as current. An empty one cannot.
+
+## PostgreSQL
+
+All tables are in the schema `arb` and are created by the files in `migrations/`. `market-data` does not use PostgreSQL.
+
+Who may write is enforced by database roles where the table says so:
+
+| Role | Used by | May do |
+| --- | --- | --- |
+| `arb_migrate` | goose | Owns the schema |
+| `arb_app` | `arbitrage-engine`, `api`, `accessctl`, `partitionctl` | Read and write the application tables, except those of the notifier |
+| `arb_notifier` | `notifier` | Its own tables, and single columns of others |
+
+The engine and the API share `arb_app`, so the database does not keep them apart. **Planned (#65, #72):** one role per service, one owner per table, and still direct connections without a service in between ([ADR 0063](../adr/0063-direct-postgresql-with-roles.md)).
+
+The diagrams leave out some columns. The migrations are the complete source.
+
+### Signal history
+
+Written by the engine's history consumer, read by the API.
+
+```mermaid
+erDiagram
+    signal_episodes ||..o{ signal_events : "groups by episode_id"
+    signal_partition_epochs ||..o{ signal_episodes : "fences by partition"
+    signal_episodes {
+        text episode_id PK
+        text partition
+        text preset_version
+        text requested_quote
+        bigint first_seen_ms
+        bigint last_seen_ms
+        bigint last_revision
+        bigint expires_at_ms
+        bigint withdrawn_at_ms
+        text withdraw_reason
+        bigint owner_epoch
+    }
+    signal_events {
+        text episode_id PK
+        bigint revision PK
+        text event_type
+        text partition
+        bigint stream_seq
+        jsonb payload
+        timestamptz recorded_at
+    }
+    signal_partition_epochs {
+        text partition PK
+        bigint epoch
+        bigint fenced_count
+    }
+    signal_history_gaps {
+        bigserial id PK
+        text kind
+        bigint lost_count
+        timestamptz detected_at
+    }
+    signal_consumer_offsets {
+        text consumer PK
+        bigint stream_seq
+    }
+```
+
+Dotted lines are links by value without a foreign key. The last two tables stand alone: known losses, and the position in the stream.
+
+### Partition ownership
+
+Written by the engines and `partitionctl`.
+
+```mermaid
+erDiagram
+    engine_sessions ||..o{ partition_assignments : "holds by session"
+    partition_assignments ||..o{ partition_handovers : "is logged by partition"
+    partition_assignments {
+        text partition PK
+        text owner
+        text session
+        text previous_session
+        bigint epoch
+    }
+    engine_sessions {
+        text session PK
+        text instance
+        timestamptz last_poll_at
+        boolean pulling
+    }
+    partition_handovers {
+        bigserial id PK
+        text partition
+        text action
+        text from_owner
+        text to_owner
+        bigint epoch
+        boolean forced
+        text recorded_by
+    }
+```
+
+`arb_app` can add rows to `partition_handovers` but not change or delete them.
+
+### Accounts and access
+
+Written by the API and `accessctl`. The notifier may read three columns of `users` and all of `grants`, and may add rows to `access_audit`.
+
+```mermaid
+erDiagram
+    users |o--o{ invitations : "creates or uses"
+    users ||--o{ grants : "holds"
+    users ||--o{ sessions : "logs in with"
+    users ||--o{ api_keys : "owns"
+    users ||--o| user_settings : "saves"
+    users {
+        uuid user_id PK
+        text username UK
+        text password_hash
+        text role
+        timestamptz disabled_at
+    }
+    invitations {
+        uuid invitation_id PK
+        bytea token_hash UK
+        text role
+        text_array grants
+        uuid created_by FK
+        uuid consumed_by FK
+        timestamptz expires_at
+    }
+    grants {
+        uuid user_id PK, FK
+        text scope PK
+        uuid granted_by FK
+    }
+    sessions {
+        uuid session_id PK
+        bytea token_hash UK
+        uuid user_id FK
+        timestamptz expires_at
+        timestamptz revoked_at
+    }
+    api_keys {
+        uuid key_id PK
+        uuid user_id FK
+        bytea secret_hash UK
+        text_array scopes
+        timestamptz revoked_at
+        timestamptz last_used_at
+    }
+    user_settings {
+        uuid user_id PK, FK
+        text preset_version
+        text requested_quote
+    }
+    access_audit {
+        bigint audit_id PK
+        uuid actor_user_id
+        text action
+        text target
+        jsonb detail
+    }
+```
+
+`access_audit` is a log and stands alone, without foreign keys. Neither the API nor the notifier can change or delete its rows.
+
+### Telegram identity and channel
+
+```mermaid
+erDiagram
+    users ||--o{ telegram_binding_tokens : "requests link"
+    users ||--o| telegram_bindings : "links account"
+    users ||--o{ channel_memberships : "joins channel"
+    users |o--o{ telegram_settings : "last changed channel"
+    telegram_binding_tokens {
+        bytea token_hash PK
+        uuid user_id FK
+        timestamptz expires_at
+        timestamptz consumed_at
+    }
+    telegram_bindings {
+        uuid user_id PK, FK
+        bigint telegram_user_id
+        bigint chat_id
+        text state
+    }
+    channel_memberships {
+        bigint membership_id PK
+        uuid user_id FK
+        bigint telegram_user_id
+        text state
+        text invite_link
+        timestamptz link_expires_at
+    }
+    telegram_settings {
+        smallint id PK
+        bigint channel_chat_id
+        uuid updated_by FK
+        boolean rights_ok
+        timestamptz rights_checked_at
+        text sender_state
+    }
+```
+
+| Table | `api` writes | `notifier` writes |
+| --- | --- | --- |
+| `telegram_binding_tokens` | Creates and deletes | Marks as used |
+| `telegram_bindings` | State, to unlink | Everything |
+| `channel_memberships` | Creates a request | Everything |
+| `telegram_settings` (one row) | Which channel | Title, bot rights, sender state |
+
+### Alert rules and deliveries
+
+```mermaid
+erDiagram
+    users |o--o{ notify_rules : "owns personal rule"
+    notify_rules ||--o{ notify_deliveries : "produces"
+    users |o--o{ notify_deliveries : "receives"
+    notify_rules ||..o{ notify_rule_state : "tracks per episode"
+    notify_rules {
+        uuid rule_id PK
+        integer rule_version
+        uuid owner_user_id FK
+        text target
+        text metric
+        numeric threshold
+        numeric rearm_below
+        integer min_interval_s
+        boolean enabled
+        timestamptz deleted_at
+    }
+    notify_rule_state {
+        text episode_id PK
+        uuid rule_id PK
+        bigint last_revision
+        boolean above
+        boolean closed
+    }
+    notify_deliveries {
+        bigint delivery_id PK
+        uuid rule_id FK
+        text episode_id
+        bigint arming_revision
+        uuid user_id FK
+        text state
+        integer attempts
+        bigint expires_at_ms
+        bigint telegram_message_id
+    }
+    notify_consumer_offset {
+        text consumer PK
+        bigint stream_seq
+    }
+    notify_partition_epochs {
+        text partition PK
+        bigint epoch
+    }
+    notify_stream_gaps {
+        bigint id PK
+        bigint lost_count
+    }
+```
+
+The API writes `notify_rules` and reads `notify_deliveries`. The notifier reads the rules and writes all other tables. A shared rule for the channel has no owner, and its deliveries have no user.
+
+## VictoriaMetrics series
+
+Pushed by `market-data` every second. No service reads them.
+
+| Series | Labels | Meaning |
+| --- | --- | --- |
+| `arb_l2_ready` | `exchange`, `instrument` | 1 when the book is usable |
+| `arb_l2_best_bid`, `arb_l2_best_ask` | same | Best prices |
+| `arb_l2_spread_bps` | same | Spread in hundredths of a percent |
+| `arb_l2_depth_bid_quote`, `arb_l2_depth_ask_quote` | same | Value of the best 10 levels |
+| `arb_archive_segments_total` | `exchange`, `instrument`, `result` (`written`, `failed` or `dropped`) | Archive segments |
+| `arb_archive_incomplete_ms_total` | `exchange`, `instrument` | Time missing in the archive |
+| `arb_market_rejected_records_total` | `exchange`, `instrument` | Records the reducers refused |
+| `arb_metric_samples_dropped_total` | none | Samples lost before the push |
+
+These series exist for people and tools that query VictoriaMetrics. Technical metrics of the other services do not exist yet; the engine writes its counters to the log.
+
+## Object storage
+
+Each market has a directory in the archive bucket. Slashes in the instrument become dashes.
+
+```text
+l2/<exchange>/<instrument>/<start ms>-<run>-<index>.ndjson.zst   raw records, compressed
+l2/<exchange>/<instrument>/<start ms>-<run>-<index>.json         manifest
+```
+
+| Part | Meaning |
+| --- | --- |
+| Start | First moment of the segment in Unix milliseconds, 13 digits |
+| Run | Random name of the process run |
+| Index | Number of the segment in this run, 6 digits |
+| First line of the segment | Format and the book at the start |
+| Manifest | SHA-256, sizes, time ranges, known incomplete intervals |
