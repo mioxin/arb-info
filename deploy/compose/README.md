@@ -12,7 +12,7 @@ docker compose run --rm --no-deps migrate
 docker compose ps
 ```
 
-The initializer creates credentials under a new private directory in `/tmp` and prints only its path. It writes separate PostgreSQL, application DSN, notifier DSN, Goose and S3 environment files with mode 0600. Keep the same directory and exported variable when reusing volumes; fresh passwords will not match existing roles. For a longer-lived local stack, move the directory to a private location outside the checkout and export its new absolute path. Use `config --quiet` for validation because expanded configuration can contain credentials.
+The initializer creates credentials under a new private directory in `/tmp` and prints only its path. It writes separate environment files with mode 0600: `postgres.env` for the database server and role provisioning, `migrate.env` for Goose, `s3.env`, and one file with a DSN per login: `database.env` (engine), `api.env`, `notifier.env` and `operator.env`. No service gets `operator.env`; it is for `partitionctl` in the operator's shell. `accessctl` uses `api.env`. Keep the same directory and exported variable when reusing volumes; fresh passwords will not match existing roles. For a longer-lived local stack, move the directory to a private location outside the checkout and export its new absolute path. Use `config --quiet` for validation because expanded configuration can contain credentials.
 
 | Service | Address within the Compose network | Persistent contents or role |
 | --- | --- | --- |
@@ -24,13 +24,41 @@ The initializer creates credentials under a new private directory in `/tmp` and 
 | VictoriaMetrics | `http://victoriametrics:8428`, readiness `/health` | Local numeric time series with 30-day retention |
 | SeaweedFS | `http://s3:8333`, region `us-east-1` | S3 path-style access to bucket `arb-archive`; the probe signs a real bucket request |
 
-PostgreSQL provisions roles on first initialization. Only the `postgres` container receives the bootstrap superuser credentials (`arb`). Goose uses the separate, non-superuser `arb_migrate` account to create and own the `arb` schema and `public.goose_db_version`. PostgreSQL-dependent apps receive only the `arb_app` login, which can connect and use application tables (SELECT, INSERT, UPDATE, DELETE) and sequences but cannot create objects, alter the schema, or write the Goose ledger. The runtime-grants migration sets default privileges for objects created in `arb` by `arb_migrate`. The notifier logs in as `arb_notifier`, with only the grants of migration 00007 and session timeouts that end a frozen process's statements and transactions after 5 s; `arb_app` cannot write the notifier's state. Roles added after the initdb bootstrap are created by `provision-roles`, an idempotent superuser step that `migrate` waits for, on fresh and on existing volumes alike; migration 00007 refuses to run without it. PostgreSQL-dependent services wait for `migrate` to complete successfully; use their application probes for ongoing availability.
+PostgreSQL provisions roles on first initialization. Only the `postgres` container receives the bootstrap superuser credentials (`arb`). Goose uses the separate, non-superuser `arb_migrate` account to create and own the `arb` schema and `public.goose_db_version`. Every service logs in with a role of its own: the engine as `arb_app`, the API as `arb_api`, the notifier as `arb_notifier`; `partitionctl` uses `arb_operator`. `db/privileges.md` lists what each role may do. None can create objects, alter the schema, or read or write the Goose ledger, and a new table is closed to all of them until its migration grants rights. The sessions of `arb_notifier` have timeouts that end a frozen process's statements and transactions after 5 s. Roles added after the initdb bootstrap are created by `provision-roles`, an idempotent superuser step that `migrate` waits for, on fresh and on existing volumes alike; migrations 00007 and 00009 refuse to run without it. PostgreSQL-dependent services wait for `migrate` to complete successfully; use their application probes for ongoing availability.
 
 To let the `api` service of `deploy/compose/apps.yaml` issue Telegram binding links, export `TELEGRAM_BOT_USERNAME` (the bot's public username, without `@`) before starting it. It must be the bot whose token the notifier holds: the API cannot check this, and with another name the links would send users' binding tokens to that other bot. Without it `POST /v1/telegram/binding` answers `503`; a malformed value stops the service at start. It is not a secret, and the API never receives the bot token.
 
 Volumes initialized by the older, single-login configuration do not run the role bootstrap again. For disposable data, start with a fresh Compose project or remove the old volumes explicitly. If the data must be retained, back it up and have a PostgreSQL administrator provision the roles and transfer ownership of the `arb` schema and Goose ledger before switching credentials.
 
-Run `deploy/compose/check-migrations.sh` to apply migrations in a fresh project and test the runtime role with SQL. It also upgrades a database at migration 6: without provisioning the migration must fail with its instruction; provisioning twice must change nothing and keep the notifier password out of a statement-logging server's log; after rolling back 00007, `DROP OWNED BY arb_notifier; DROP ROLE arb_notifier` must succeed. The check forces PostgreSQL container replacement on the same named volume, asserts that the container ID changes, and checks the schema, ledger, and application data before rerunning Goose. It then checks that the rerun changes none of that state. Run future migrations with `docker compose run --rm migrate`, which provisions the roles first.
+### Upgrade to one role per service (migration 00009)
+
+Before migration 00009 the API and the operator tools logged in as `arb_app`, like the engine. To upgrade a stack with data, run these steps from the checkout of the new release, with the project name of the stack and `COMPOSE_FILE=compose.yaml:deploy/compose/apps.yaml` exported:
+
+1. Add the two new logins to the credentials directory. Keep every other password:
+
+   ```sh
+   (umask 077; cd "$ARB_LOCAL_ENV_DIR"
+   for role in api operator; do
+       password=$(openssl rand -hex 32)
+       printf 'POSTGRES_%s_PASSWORD=%s\n' "$(echo $role | tr a-z A-Z)" "$password" >> postgres.env
+       printf 'POSTGRES_DSN=postgres://arb_%s:%s@postgres:5432/arb?sslmode=disable\n' "$role" "$password" > "$role.env"
+   done)
+   ```
+
+2. Stop the API and the notifier with `docker compose stop api notifier`. Their previous release loses its rights with the migration. The engine can keep running.
+3. Run `docker compose run --rm migrate`, which creates the roles first. **Compose recreates the `postgres` container here**, because step 1 changed `postgres.env`. The data volume stays. The engine loses the database for some seconds: it is not ready meanwhile, keeps its partitions, and reconnects by itself. An outage longer than `OWNERSHIP_GRACE` (60 s) makes it stop its partitions until the database is back.
+4. Start the new release with `docker compose up -d --build --wait`. The API now reads `api.env`.
+5. Give `arb_app` a new password, because the API host knew the old one:
+   1. Stop the engine with `docker compose stop arbitrage-engine`, so that it releases its partitions while it can still reach the database. An engine that could not do this makes its successor wait longer than `OWNERSHIP_GRACE`, and `up --wait` fails meanwhile.
+   2. Use `\password arb_app` in a `psql` session of the superuser: `docker compose exec postgres psql -U arb -d arb`. It sends only a hash, so the password does not reach the server log.
+   3. Update `POSTGRES_APP_PASSWORD` in `postgres.env` and the DSN in `database.env`.
+   4. Run `docker compose up -d --wait`. It recreates `postgres` once more, so the API and the notifier lose the database for some seconds.
+
+To roll back, run `docker compose stop api notifier arbitrage-engine`, then `docker compose run --rm migrate down-to 8`, both still from the checkout of the new release: the previous one does not contain migration 00009. Then start the previous release from its own checkout with the same credentials directory; its API reads `database.env`. Migration 00009 then restores the rights of migration 8 exactly. The two roles stay without rights on tables; `DROP OWNED BY arb_api, arb_operator; DROP ROLE arb_api, arb_operator` removes them.
+
+### Migration check
+
+Run `deploy/compose/check-migrations.sh` to apply migrations in a fresh project and test the runtime role with SQL. It also upgrades databases at migrations 6 and 8: without provisioning the migration must fail with its instruction, and provisioning twice must change nothing. Rolling back 00009 must restore every earlier right, and after rolling back 00007 no right of the later roles may remain, so that they can be dropped. The server logs every statement and duration from its first start on, and no password may appear in that log. The check forces PostgreSQL container replacement on the same named volume, asserts that the container ID changes, and checks the schema, ledger, and application data before rerunning Goose. It then checks that the rerun changes none of that state. Run future migrations with `docker compose run --rm migrate`, which provisions the roles first.
 
 The check logs its project name and attempts teardown on success, failure, INT, or TERM. If Compose teardown fails, it preserves the credential directory and logs its path. From the repository root, use the values printed by the failed run to retry cleanup; remove the directory only after Compose teardown succeeds:
 

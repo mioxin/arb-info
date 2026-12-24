@@ -21,10 +21,8 @@ All services used the role `arb_app`, which can read and write almost every tabl
 ## Consequences
 
 - Good: a notifier that was taken over cannot read password, session or key hashes.
-- Bad: it can still write any row to the audit table.
-- The engine and the API still share `arb_app`. [0063](0063-direct-postgresql-with-roles.md) covers both points.
+- Bad: it could still write any row to the audit table, and the engine and the API still shared `arb_app`. [0063](0063-direct-postgresql-with-roles.md) later closed both gaps.
 
 ## Evidence
 
-- [migrations](../../migrations) (00007), [provision-roles.sql](../../deploy/compose/provision-roles.sql), issue #39, PR #77.
-- The access decision still says that the notifier shares `arb_app`. Issue #65 corrects this.
+- [migrations](../../migrations) (00007), [provision-roles.sql](../../deploy/compose/provision-roles.sql), issue #39, PR #77. Today's rights: [db/privileges.md](../../db/privileges.md).

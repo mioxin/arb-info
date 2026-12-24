@@ -67,9 +67,9 @@ What happens meanwhile:
 
 ## Migration refuses to run
 
-**Symptom.** `arb_notifier role missing: run deploy/compose/provision-roles.sql as superuser before migrating`.
+**Symptom.** `arb_notifier role missing: run deploy/compose/provision-roles.sql as superuser before migrating`, or the same for `arb_api or arb_operator`.
 
-**Action.** Run the role step, then the migration. The role step can be repeated safely.
+**Action.** Run the role step, then the migration. The role step can be repeated safely. If it stops with `POSTGRES_API_PASSWORD is not set`, the credentials directory is older than migration 00009: follow [the upgrade steps](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009).
 
 ```sh
 docker compose run --rm --no-deps provision-roles
@@ -141,6 +141,8 @@ partitionctl handover synthetic_BTC engine-a engine-b
 ```sh
 partitionctl bump synthetic_BTC
 ```
+
+If it fails with `partition_assignments_epoch_check`, the epoch is at its maximum. No program sets such a value by itself, so look for an intruder, then [repair the row](../../db/privileges.md#tables).
 
 **Recovered when** the epoch in `partitionctl list` is higher and the log shows `partition acquired`.
 
@@ -307,8 +309,9 @@ The channel cannot be changed while it has members, because the bot would lose t
 
 ## Go back to an older version
 
-Written steps exist for two borders. The automatic check covers only the way back over the migrations from 7 on, not a complete procedure. For other versions, read the migrations between the two versions first.
+Written steps exist for three borders. The automatic check covers only the way back over the migrations from 7 on, not a complete procedure. For other versions, read the migrations between the two versions first.
 
+- [Before one role per service](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009): the API and the engine shared a login.
 - [Before stage 8](../decisions/partitions.md#rollback-to-a-release-before-stage-8): ownership of partitions.
 - [Before stage 10](../decisions/notifier.md#rollback): the notifier. Remove the channel members first, otherwise they keep their access.
 
@@ -320,4 +323,3 @@ These procedures do not exist yet. Do not improvise them on a system whose data 
 | --- | --- |
 | Backup and restore of PostgreSQL | #47. The [recovery targets](targets.md#recovery) are set |
 | Installation, update and rollback on Kubernetes with Helm | #88 |
-| Moving to one database role for each service | #65, #72 |

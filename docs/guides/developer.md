@@ -80,7 +80,7 @@ flowchart LR
    ALTER TABLE arb.notify_rules DROP COLUMN note;
    ```
 
-2. Think of the roles. Migrations run as `arb_migrate`. Each new table in the schema `arb` is readable and writable for `arb_app` by default; take away what it must not do, as `00005_partitions.sql` does for the audit table. `arb_notifier` gets nothing by default; grant what it needs, as in `00007_notify.sql`.
+2. Think of the roles. Migrations run as `arb_migrate`. A new table, sequence or function is closed to every service. Grant each role what its queries need, as in `00009_service_roles.sql`, and add a row with the owning service to [db/privileges.md](../../db/privileges.md). Without the row or with other rights `make qa-access` fails.
 3. Think of running services. An index or a table change blocks writers while it runs. Say in a comment how long this can take.
 4. Change the queries if needed, then run `make sqlc`.
 5. Run `deploy/compose/check-migrations.sh`. In a stack of its own it applies all migrations to an empty database, rolls back to version 6 and applies the rest again.

@@ -2,7 +2,7 @@
 
 This page explains how to start, stop, watch and change a running system. When something is wrong, go to the [runbooks](../operations/runbooks.md).
 
-**What exists today:** a Compose stack for one machine, with synthetic market data. Not implemented yet: installation on Kubernetes with Helm (#88), backup and restore (#47), one database role for each service (#65, #72), alerting on metrics. [Deployment](../architecture/deployment.md) describes the parts and how they depend on each other.
+**What exists today:** a Compose stack for one machine, with synthetic market data. Not implemented yet: installation on Kubernetes with Helm (#88), backup and restore (#47), alerting on metrics. [Deployment](../architecture/deployment.md) describes the parts and how they depend on each other.
 
 ## Start a local stack
 
@@ -46,12 +46,21 @@ All services are `healthy` after about 10 seconds.
 
 ```sh
 docker run --rm --network arbanalytics_default \
-  --env-file "$ARB_LOCAL_ENV_DIR/database.env" \
+  --env-file "$ARB_LOCAL_ENV_DIR/api.env" \
   --volume "$PWD/build:/tools:ro" alpine:3.25.0 \
   /tools/accessctl invite -role admin -grants api,bot,channel -ttl 1h
 ```
 
-The last line of the output, `arbi_…`, is the invitation. It is shown once. `arbanalytics_default` is the network of the default project name. Run `partitionctl` the same way.
+The last line of the output, `arbi_…`, is the invitation. It is shown once. `arbanalytics_default` is the network of the default project name.
+
+Run `partitionctl` the same way, but with its own login in `operator.env`. No login of a service can move a partition:
+
+```sh
+docker run --rm --network arbanalytics_default \
+  --env-file "$ARB_LOCAL_ENV_DIR/operator.env" \
+  --volume "$PWD/build:/tools:ro" alpine:3.25.0 \
+  /tools/partitionctl list
+```
 
 **6. Register and log in.** Use Bash, `curl` and `jq`. Docker chooses a free port for the API, so ask for it first. Enter the invitation from step 5 and a new password of at least 12 characters:
 
@@ -122,10 +131,12 @@ flowchart LR
 | --- | --- | --- |
 | `arb` | Role step only | Everything. Never give it to a service |
 | `arb_migrate` | Migrations | Create and change tables |
-| `arb_app` | Engine, API, `accessctl`, `partitionctl` | Read and change data, but not the notifier's own state |
+| `arb_app` | Engine | Write the signal history and serve partitions. No access to accounts |
+| `arb_api` | API, `accessctl` | Manage accounts, access and alert rules, read the signal history |
 | `arb_notifier` | Notifier | Its own tables and what it reads for alerts |
+| `arb_operator` | `partitionctl` | Move partitions. Keep this login away from every service |
 
-The services connect to PostgreSQL directly, without a pooler, and a role for each service is planned (#65, #72), see [ADR 63](../adr/0063-direct-postgresql-with-roles.md).
+[Database owners and rights](../../db/privileges.md) lists every right. The services connect to PostgreSQL directly, without a pooler, see [ADR 63](../adr/0063-direct-postgresql-with-roles.md).
 
 **Network.** Only the web page and `/v1` of the API may be public. The other services answer without a login and must stay internal, see [Ports](../reference/limits.md#ports). The proxy must also:
 
@@ -188,12 +199,12 @@ The bot must not be used by another program at the same time, because Telegram h
 ## Update to a new version
 
 1. Read the pull requests for migrations and changes of the configuration files.
-2. Run `docker compose run --rm migrate`. It also prepares the roles.
+2. Run `docker compose run --rm migrate`. It also prepares the roles. **An update across migration 00009** needs more: two new logins before it, the API and the notifier stopped, and a new password for `arb_app` after it. Follow [the steps](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009) instead of this list.
 3. Replace **all engines together**. History and projection run inside one of the engines and must understand the events of all others.
 4. Replace the API and the notifier, then `market-data`. Files with new fields must arrive together with the programs that know them.
 5. Check the table [above](#is-it-healthy).
 
-Going back needs more care, because data may already have the new form. Steps exist for two borders: [before stage 8](../decisions/partitions.md#rollback-to-a-release-before-stage-8) and [before the notifier](../decisions/notifier.md#rollback).
+Going back needs more care, because data may already have the new form. Steps exist for three borders: [before one role per service](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009), [before stage 8](../decisions/partitions.md#rollback-to-a-release-before-stage-8) and [before the notifier](../decisions/notifier.md#rollback).
 
 ## Data that must be kept
 

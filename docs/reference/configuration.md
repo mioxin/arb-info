@@ -67,7 +67,7 @@ Give every engine the same `OWNERSHIP_GRACE` and `CONSUMER_ACK_WAIT`: an engine 
 | --- | --- | --- | --- | --- |
 | `TOPOLOGY_FILE` | Path to the [topology file](files.md#topology-file) of the engines | Yes | Presets, markets and sizes that clients may use | Start error `topology: …` |
 | `REDIS_URL` | Redis URL | Yes | Current signals | Unset: `lifecycle: invalid Redis URL`. Not reachable: the API runs and is not ready |
-| `POSTGRES_DSN` | DSN, role `arb_app`, **secret** | Yes | Accounts, keys, rules, history | Unset: `lifecycle: invalid PostgreSQL DSN`. Not reachable: the API runs and is not ready |
+| `POSTGRES_DSN` | DSN, role `arb_api`, **secret** | Yes | Accounts, keys, rules, history | Unset: `lifecycle: invalid PostgreSQL DSN`. Not reachable: the API runs and is not ready |
 | `API_TRUSTED_PROXIES` | Comma-separated networks in CIDR form, default empty | Behind a proxy | Proxies whose `X-Forwarded-For` header is believed. It decides which client a login limit counts. Unset: the address of the connection counts, so all users behind one proxy share one limit | `lifecycle: invalid trusted proxy list`. A single address needs its length, for example `/32` |
 | `API_RATE_AUTH_PER_MINUTE` | Positive integer, default `5` | No | Registrations and logins per client and minute, on each API process | `API_RATE_AUTH_PER_MINUTE must be a positive integer` |
 | `TELEGRAM_BOT_USERNAME` | Public name of the bot without `@`, default empty | For Telegram | The bot that account links open. It must be the bot whose token the notifier holds: the API cannot check this. Unset: `POST /v1/telegram/binding` answers 503 | `notifyapi: TELEGRAM_BOT_USERNAME must be the bot's username without @` |
@@ -93,7 +93,7 @@ Give every engine the same `OWNERSHIP_GRACE` and `CONSUMER_ACK_WAIT`: an engine 
 
 | Variable | Read by | Meaning |
 | --- | --- | --- |
-| `POSTGRES_DSN` | `accessctl`, `partitionctl` | DSN, role `arb_app`, **secret**. Required: `POSTGRES_DSN is missing or invalid` |
+| `POSTGRES_DSN` | `accessctl`, `partitionctl` | DSN, **secret**. `accessctl` uses the role `arb_api`, `partitionctl` the role `arb_operator`. Required: `POSTGRES_DSN is missing or invalid` |
 | `ARCHIVE_S3_ENDPOINT`, `ARCHIVE_S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | `l2-replay` | The archive, as for [market-data](#market-data) |
 | `ARB_API_KEY` | API examples `rest.sh` and `wsclient` | API key of a user, **secret**. Required |
 | `ARB_BASE_URL` | `rest.sh` | Address of the API, default `http://127.0.0.1:8080` |
@@ -110,10 +110,12 @@ The files in that directory have mode 0600. Each of them holds a **secret**.
 
 | File | Variables | Given to |
 | --- | --- | --- |
-| `postgres.env` | `POSTGRES_PASSWORD`, `POSTGRES_MIGRATE_PASSWORD`, `POSTGRES_APP_PASSWORD`, `POSTGRES_NOTIFIER_PASSWORD` | PostgreSQL and the role step |
+| `postgres.env` | `POSTGRES_PASSWORD`, `POSTGRES_MIGRATE_PASSWORD`, `POSTGRES_APP_PASSWORD`, `POSTGRES_API_PASSWORD`, `POSTGRES_NOTIFIER_PASSWORD`, `POSTGRES_OPERATOR_PASSWORD` | PostgreSQL and the role step |
 | `migrate.env` | `GOOSE_DBSTRING` | The migration tool, role `arb_migrate` |
-| `database.env` | `POSTGRES_DSN` | The engine and the API, role `arb_app` |
+| `database.env` | `POSTGRES_DSN` | The engine, role `arb_app` |
+| `api.env` | `POSTGRES_DSN` | The API and `accessctl`, role `arb_api` |
 | `notifier.env` | `POSTGRES_DSN` | The notifier, role `arb_notifier` |
+| `operator.env` | `POSTGRES_DSN` | No service. For `partitionctl`, role `arb_operator` |
 | `s3.env` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | The object store and `market-data` |
 
 The Compose files set the rest themselves: `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_INITDB_ARGS`, `POSTGRES_HOST_AUTH_METHOD`, `GOOSE_DRIVER` and `S3_BUCKET` for the containers of others, and the variables above for the services.
@@ -146,9 +148,9 @@ Nobody sets these by hand. They are listed so that a name found in a script can 
 | Variables | Used for |
 | --- | --- |
 | `QA_PG_PORT`, `QA_REDIS_PORT`, `QA_NATS_PORT`, `QA_S3_PORT`, `QA_VM_PORT`, `QA_WEB_PORT`, `QA_API_PORT`, `QA_FRONTEND_PORT` | Host ports, chosen by `qa/ports.sh` |
-| `QA_PG_ADMIN_PASSWORD`, `QA_PG_MIGRATE_PASSWORD`, `QA_PG_APP_PASSWORD`, `QA_PG_NOTIFIER_PASSWORD`, `QA_PG_ENGINE_B_PASSWORD`, `POSTGRES_ENGINE_B_PASSWORD`, `QA_S3_KEY`, `QA_S3_SECRET` | Random credentials of one run |
+| `QA_PG_ADMIN_PASSWORD`, `QA_PG_MIGRATE_PASSWORD`, `QA_PG_APP_PASSWORD`, `QA_PG_API_PASSWORD`, `QA_PG_NOTIFIER_PASSWORD`, `QA_PG_OPERATOR_PASSWORD`, `QA_PG_ENGINE_B_PASSWORD`, `POSTGRES_ENGINE_B_PASSWORD`, `QA_S3_KEY`, `QA_S3_SECRET` | Random credentials of one run |
 | `ENGINE_BIN`, `API_BIN`, `MARKET_DATA_BIN`, `ACCESSCTL_BIN`, `PARTITIONCTL_BIN`, `CHANNELS_BIN`, `LOAD_BIN` | Paths of the built programs |
-| `POSTGRES_ADMIN_DSN`, `ENGINE_B_POSTGRES_DSN`, `NOTIFIER_DSN` | More database logins |
+| `ENGINE_DSN`, `API_DSN`, `NOTIFIER_DSN`, `OPERATOR_DSN`, `ENGINE_B_POSTGRES_DSN`, `POSTGRES_ADMIN_DSN` | One database login for each program, and the superuser |
 | `EVIDENCE_DIR`, `COVERAGE_DIR`, `QA_COMPOSE`, `REPLAY_TOPOLOGY_FILE` | Results, input files, Compose command |
 | `CHANNELS_API_URL`, `CHANNELS_TELEGRAM_URL`, `CHANNELS_WEB_URL`, `CHANNELS_SECRETS`, `CHANNELS_REPORT`, `CHANNELS_INSTRUCTIONS`, `CHANNELS_COMPOSE`, `CHANNELS_OKX_PID`, `CHANNELS_CHROMIUM_PATH` | Parts of `make qa-channels` |
 | `LOAD_API_ADDR`, `LOAD_WEB_URL`, `LOAD_PASSWORD`, `LOAD_DISKS`, `LOAD_PINNED`, `LOAD_CHROMIUM_PATH`, `LOAD_DATA_DIR`, `LOAD_SYSTEM_CPUS` | Parts of `make qa-load` |
@@ -163,9 +165,11 @@ Tests that need a database or a broker are skipped while their variable is unset
 
 | Variable | Points to |
 | --- | --- |
-| `ARB_TEST_POSTGRES_DSN` | Migrated PostgreSQL, role `arb_app` |
+| `ARB_TEST_ENGINE_DSN` | Migrated PostgreSQL, role `arb_app` |
+| `ARB_TEST_API_DSN` | The same database, role `arb_api` |
 | `ARB_TEST_POSTGRES_ADMIN_DSN` | The same database, superuser |
 | `ARB_TEST_NOTIFIER_DSN` | The same database, role `arb_notifier` |
+| `ARB_TEST_OPERATOR_DSN` | The same database, role `arb_operator` |
 | `ARB_TEST_NATS_URL` | NATS with JetStream |
 | `ARB_TEST_REDIS_URL` | Volatile Redis |
 | `ARB_TEST_LOAD_SIMULATION` | A duration such as `26h` (not a dependency): the load feeds are simulated that long |
