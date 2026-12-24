@@ -62,9 +62,11 @@ func (c *checker) all() error {
 
 // nearOutage is the window where non-exact replay is the expected outcome:
 // segments open across the outage may have failed after their retries.
+// Before it, one and a half segments cover the segment that was open when
+// the outage began, its lateness and its upload.
 func (c *checker) nearOutage(at int64) bool {
 	for _, o := range c.outages {
-		if at >= o.FromMS-2*segMS && at < o.ToMS+3*segMS {
+		if at >= o.FromMS-3*segMS/2 && at < o.ToMS+3*segMS {
 			return true
 		}
 	}
