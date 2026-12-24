@@ -379,7 +379,8 @@ func statValue(file, name string) (int64, error) {
 type counters struct {
 	Published     int64 // book states of the feeds
 	Rejected      int64 // records a feed could not use
-	BookDrops     int64 // states an engine had no room for
+	Merged        int64 // of those, replaced by a newer one before an engine calculated with them
+	Late          int64 // of those, older than max_age_ms when an engine got them
 	PublisherLost int64 // lifecycle events an engine could not publish
 	PublishGaps   int64 // of those, the ones history recorded as a gap
 	StreamGaps    int64 // events the stream let go of before history read them
@@ -446,7 +447,7 @@ func (s *stand) readStorage(ctx context.Context, c *counters) error {
 }
 
 // engineLine is the line each engine logs every 30 s.
-var engineLine = regexp.MustCompile(`engine runtime"? publisher="enqueued=\d+ acked=\d+ duplicate=\d+ dropped=(\d+) failed=(\d+)" dropped_books=(\d+)`)
+var engineLine = regexp.MustCompile(`engine runtime"? publisher="enqueued=\d+ acked=\d+ duplicate=\d+ dropped=(\d+) failed=(\d+)" merged_books=(\d+) late_books=(\d+)`)
 
 // readEngines adds the counters each engine logged last and returns how many
 // times each has logged them. An engine that has not yet logged any adds
@@ -462,14 +463,15 @@ func (s *stand) readEngines(c *counters) (logged []int, err error) {
 		if len(lines) == 0 {
 			continue
 		}
-		var n [3]int64
+		var n [4]int64
 		for j, value := range lines[len(lines)-1][1:] {
 			if n[j], err = strconv.ParseInt(string(value), 10, 64); err != nil {
 				return nil, err
 			}
 		}
 		c.PublisherLost += n[0] + n[1]
-		c.BookDrops += n[2]
+		c.Merged += n[2]
+		c.Late += n[3]
 	}
 	return logged, nil
 }

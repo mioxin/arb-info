@@ -15,7 +15,7 @@ A number counts only together with its revision, load, machine and clock. Result
 | Soak | Show that a day at one rate stays within the rules | 30 min of warm-up, a 24 h window, 26 h in all | `soak` |
 
 - **Floor** (`ramp.floor`, 2 updates/s): the lowest acceptable rate. Below it the legs of a signal are often further apart than `max_leg_difference_ms` allows.
-- **Goal** (`ramp.goal`, 5 updates/s): the rate to reach with `cpu_free`, 30 %, of the system's CPU left. If it is missed, at least the floor must pass and the reason is reported.
+- **Goal** (`ramp.goal`, 5 updates/s): the rate to reach with `cpu_free`, 30 %, of the system's CPU left. If it is missed, at least the floor must pass and the reason is reported. So far the goal is missed and the floor is [not held reliably](capacity.md#result).
 
 ## Recovery
 
@@ -42,7 +42,7 @@ Latency covers only the events that arrive. A report therefore shows the eligibl
 
 The table leaves out two kinds of run. Both are judged by `unexplained_drops`, `heartbeat_hole_max`, `restarts`, expired signals, invalid events and revisions that never were on the bus. In addition:
 
-- **Functional:** `samples_min`, dropped books, streams without samples, bus messages that the client missed, and the rules for a functional run below the table.
+- **Functional:** `samples_min`, streams without samples, bus messages that the client missed, and the rules for a functional run below the table.
 - **Overload:** `current_share_min`.
 
 | Field in `rules` | Ramp step | Soak | Burst |
@@ -50,7 +50,7 @@ The table leaves out two kinds of run. Both are judged by `unexplained_drops`, `
 | `input_rate_min`: achieved share of the nominal input rate | yes | yes | reported |
 | `p95_ms` for API and render | yes | yes | reported |
 | `unexplained_drops`: every drop is counted and explained | yes | yes | only where declared, each visible as a gap |
-| `merged_max`: share of book states merged with a newer one. Not measured, and not judged until the engines have a counter for it | later | later | counted later |
+| `merged_max`: share of book states that a newer one replaced before the engines calculated with them | yes | yes | reported |
 | `backlog_age`: age of the oldest waiting message of history, projection and notifier. Above `max` for at most `tolerated` | yes | yes | the time of a burst and `burst_recovery` after it do not count; `tolerated` starts after them, so a recovery may take 70 s |
 | `backlog_age.window_share_max`: share of the time the stream keeps messages | yes | yes | yes |
 | No expired signal shown as current (always zero, not configurable) | yes | yes | yes |

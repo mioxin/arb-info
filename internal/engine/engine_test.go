@@ -1,6 +1,9 @@
 package engine
 
 import (
+	"math/rand/v2"
+	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/mioxin/arb-info/internal/book"
@@ -241,6 +244,63 @@ func TestInvalidBookWithdrawsActiveEpisode(t *testing.T) {
 	wd, ok := muts[0].(Withdrawal)
 	if !ok || wd.Reason != ReasonInvalidBook {
 		t.Fatalf("want invalid_book withdrawal, got %+v", muts[0])
+	}
+}
+
+// TestBookEpochAloneChangesNoResult feeds the same books twice, once with the
+// epoch changing at random. The host relies on this: it merges ready states
+// across a change of epoch.
+func TestBookEpochAloneChangesNoResult(t *testing.T) {
+	run := func(seed uint64, epochs bool) (out []Mutation, upserts, withdrawals int) {
+		now := int64(1000)
+		eng, err := New(testConfig(func() int64 { return now }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rnd := rand.New(rand.NewPCG(seed, 87))
+		epoch := "e0"
+		for version := int64(1); version <= 100; version++ {
+			now += rnd.Int64N(200)
+			price := strconv.Itoa(100 + rnd.IntN(4))
+			st := binanceState(version, now, []book.Level{{Price: price, Quantity: "2"}})
+			if rnd.IntN(2) == 0 {
+				st = bybitState(version, now, []book.Level{{Price: price, Quantity: "2"}})
+			}
+			if rnd.IntN(8) == 0 {
+				st.Quality, st.Reason = book.QualityInvalid, book.ReasonInvalidBook
+			}
+			if change := rnd.IntN(4) == 0; change && epochs {
+				epoch = "e" + strconv.FormatInt(version, 10)
+			}
+			st.Epoch = epoch
+			muts, err := eng.Apply(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range append(muts, eng.Sweep(now)...) {
+				if up, ok := m.(Upsert); ok {
+					up.Signal.Buy.BookEpoch, up.Signal.Sell.BookEpoch = "", ""
+					m = up
+					upserts++
+				} else {
+					withdrawals++
+				}
+				out = append(out, m)
+			}
+		}
+		return out, upserts, withdrawals
+	}
+	var upserts, withdrawals int
+	for seed := range uint64(20) {
+		same, u, w := run(seed, false)
+		changing, _, _ := run(seed, true)
+		if !reflect.DeepEqual(same, changing) {
+			t.Fatalf("seed %d: the epoch changed the result", seed)
+		}
+		upserts, withdrawals = upserts+u, withdrawals+w
+	}
+	if upserts < 100 || withdrawals < 100 {
+		t.Fatalf("only %d upserts and %d withdrawals compared", upserts, withdrawals)
 	}
 }
 

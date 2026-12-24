@@ -27,11 +27,10 @@ type Sink interface {
 // Config wires the host. Instances are acquired at construction; more
 // partitions are acquired and released at runtime.
 type Config struct {
-	Instances  []topology.Instance
-	Sink       Sink
-	Sweep      time.Duration
-	BookBuffer int
-	Logger     *slog.Logger
+	Instances []topology.Instance
+	Sink      Sink
+	Sweep     time.Duration
+	Logger    *slog.Logger
 }
 
 type instance struct {
@@ -44,13 +43,13 @@ type instance struct {
 type Host struct {
 	cfg       Config
 	instances []instance
-	books     chan book.State
+	input     *input
 	refresh   chan struct{}
 	commands  chan command
 	done      chan struct{}
 	logger    *slog.Logger
 
-	droppedBooks atomic.Uint64
+	lateBooks atomic.Uint64
 }
 
 // New builds one engine per topology instance.
@@ -58,8 +57,8 @@ func New(cfg Config) (*Host, error) {
 	switch {
 	case cfg.Sink == nil:
 		return nil, errors.New("enginehost: sink is required")
-	case cfg.Sweep <= 0 || cfg.BookBuffer <= 0:
-		return nil, errors.New("enginehost: sweep interval and book buffer must be positive")
+	case cfg.Sweep <= 0:
+		return nil, errors.New("enginehost: sweep interval must be positive")
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -67,7 +66,7 @@ func New(cfg Config) (*Host, error) {
 	}
 	h := &Host{
 		cfg:      cfg,
-		books:    make(chan book.State, cfg.BookBuffer),
+		input:    newInput(),
 		refresh:  make(chan struct{}, 1),
 		commands: make(chan command),
 		done:     make(chan struct{}),
@@ -156,21 +155,18 @@ func (h *Host) do(ctx context.Context, c command) error {
 	}
 }
 
-// Book enqueues one normalized book state without blocking. A full buffer
-// drops the state: books are re-announced, and a missing update can only
-// age the affected signals until they are withdrawn.
-func (h *Host) Book(st book.State) bool {
-	select {
-	case h.books <- st:
-		return true
-	default:
-		h.droppedBooks.Add(1)
-		return false
-	}
-}
+// Book hands one normalized book state to the engines without blocking. It
+// replaces an older state of its market that still waits, but never hides
+// an invalid book (see slot.put).
+func (h *Host) Book(st book.State) { h.input.put(st) }
 
-// DroppedBooks counts book states refused because the buffer was full.
-func (h *Host) DroppedBooks() uint64 { return h.droppedBooks.Load() }
+// MergedBooks counts book states that a newer one of their market replaced
+// before the engines saw them.
+func (h *Host) MergedBooks() uint64 { return h.input.mergedStates() }
+
+// LateBooks counts ready book states that were already older than
+// max_age_ms when an engine got them, so they gave no signal.
+func (h *Host) LateBooks() uint64 { return h.lateBooks.Load() }
 
 // RequestRefresh asks every engine to republish its active signals.
 // Requests coalesce while one is pending.
@@ -191,8 +187,10 @@ func (h *Host) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case st := <-h.books:
-			h.apply(st)
+		case <-h.input.ready:
+			if st, ok := h.input.take(); ok {
+				h.apply(st)
+			}
 		case <-ticker.C:
 			h.sweep()
 		case <-h.refresh:
@@ -224,11 +222,16 @@ func (h *Host) run(c command) {
 }
 
 func (h *Host) apply(st book.State) {
+	late := false
 	for i := range h.instances {
 		in := &h.instances[i]
 		if st.BaseAssetID != in.AssetID || !in.venues[st.Venue] {
 			continue
 		}
+		if in.engine.Holds(st) {
+			continue // re-announced: nothing new, and old by nature
+		}
+		late = late || expired(st, in.Config)
 		muts, err := in.engine.Apply(st)
 		if err != nil {
 			h.logger.Error("engine rejected book state", "venue", st.Venue, "asset", st.BaseAssetID, "error", err)
@@ -236,6 +239,14 @@ func (h *Host) apply(st book.State) {
 		}
 		h.emit(in, muts)
 	}
+	if late {
+		h.lateBooks.Add(1)
+	}
+}
+
+// expired reports whether a ready state is too old to give a signal.
+func expired(st book.State, cfg engine.Config) bool {
+	return st.Quality == book.QualityReady && st.SourceTimeMS != nil && cfg.Clock()-*st.SourceTimeMS > cfg.MaxAgeMS
 }
 
 func (h *Host) sweep() {

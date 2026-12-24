@@ -64,9 +64,7 @@ func newResults(dir string, p loadprofile.Profile, mode string, pinned bool) *re
 	size := offered{Assets: in.Assets, Markets: in.Assets * len(in.Venues), OpportunityShare: in.Opportunity.Share}
 	r := &results{Mode: mode, Label: p.Label, Pinned: pinned, SystemThreads: runtime.NumCPU(), Offered: size, dir: dir, NotMeasured: []string{
 		"time from the exchange to our receipt: constant on synthetic input",
-		"merged book states: the engines merge none, they drop the newest when their queue is full",
-		"queue depth inside an engine: no metric; a full queue shows as dropped books",
-		"book states an engine reached only after max_age_ms: no counter; they show as published signals below the expected number",
+		"queue depth inside an engine: no metric; an engine that falls behind shows as merged book states",
 	}}
 	if pinned {
 		r.SystemThreads = p.Environment.SystemThreads
@@ -107,6 +105,8 @@ type inputResult struct {
 	Nominal  float64 `json:"nominal_per_s"`
 	Achieved float64 `json:"achieved_per_s"`
 	Rejected int64   `json:"rejected_records"`
+	Merged   int64   `json:"merged_states"` // replaced by a newer one before the calculation
+	Late     int64   `json:"late_states"`   // older than max_age_ms at the calculation
 	// CoverageLoss is the share of time a market had no usable book.
 	CoverageLoss float64 `json:"coverage_loss"`
 	ExpectedLoss float64 `json:"expected_coverage_loss"`
@@ -121,7 +121,6 @@ type signalResult struct {
 	// in time.
 	PublishedShare *float64 `json:"published_share"`
 	Seen           events   `json:"seen"`
-	Merged         *int64   `json:"merged"` // null: no counter exists
 	// Slow is the slow client, which is in no other number of the streams.
 	Slow            events `json:"slow_client"`
 	SlowDisconnects int    `json:"slow_client_disconnects"`
@@ -165,7 +164,6 @@ type holeResult struct {
 }
 
 type dropResult struct {
-	BookStates     int64 `json:"book_states"`      // no room in an engine's queue
 	Publisher      int64 `json:"publisher"`        // lifecycle events that an engine lost
 	RecordedGaps   int64 `json:"recorded_gaps"`    // of those, recorded by history
 	StreamGaps     int64 `json:"stream_gaps"`      // lost before history read them; recorded
@@ -241,6 +239,7 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 		Name: plan.name, Kind: plan.kind, UpdatesPerS: plan.rate, From: w.from.UTC(), To: w.to.UTC(),
 		Input: inputResult{
 			Nominal: nominal / seconds, Achieved: float64(published) / seconds, Rejected: w.after.Rejected - w.before.Rejected,
+			Merged: w.after.Merged - w.before.Merged, Late: w.after.Late - w.before.Late,
 			CoverageLoss: w.coverageLoss, ExpectedLoss: expected.CoverageLoss,
 		},
 		REST: w.client.rest, Holes: map[string]holeResult{}, Backlog: map[string]stageResult{}, Usage: map[string]usageResult{},
@@ -314,7 +313,6 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 
 	// Losses.
 	d := &res.Drops
-	d.BookStates = w.after.BookDrops - w.before.BookDrops
 	d.Publisher = w.after.PublisherLost - w.before.PublisherLost
 	d.RecordedGaps = w.after.PublishGaps - w.before.PublishGaps
 	d.StreamGaps = w.after.StreamGaps - w.before.StreamGaps
@@ -323,7 +321,10 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 	}
 	d.MissingOnBus = max(0, d.MissingOnBus-d.Publisher)
 	d.Unexplained = max(0, d.Publisher-d.RecordedGaps) + d.MissingOnBus + d.MissingAtUsers
-	m.BookDrops, m.Unexplained = d.BookStates, d.Unexplained
+	m.Unexplained = d.Unexplained
+	if published > 0 {
+		m.Merged = ptr(float64(res.Input.Merged) / float64(published))
+	}
 
 	// The stages.
 	keeps := streamWindow(w.before.Stream, w.after.Stream, elapsed)
@@ -521,7 +522,8 @@ func (s stepResult) print(w io.Writer) {
 	}
 	row("events", fmt.Sprintf("%d eligible, %d seen, %d of them expired on arrival, %d refreshes, %d skipped, %d invalid",
 		s.Signals.Eligible, seen.Upserts, seen.LateExpired, seen.Refreshes, seen.Skipped, seen.Invalid))
-	row("drops", fmt.Sprintf("%d book states, %d events of the publisher, %d unexplained", s.Drops.BookStates, s.Drops.Publisher, s.Drops.Unexplained))
+	row("book states", fmt.Sprintf("%d merged with a newer one, %d too old at the calculation", s.Input.Merged, s.Input.Late))
+	row("drops", fmt.Sprintf("%d events of the publisher, %d unexplained", s.Drops.Publisher, s.Drops.Unexplained))
 	for _, name := range slices.Sorted(maps.Keys(s.Backlog)) {
 		b := s.Backlog[name]
 		row(name, fmt.Sprintf("%.1f events/s, oldest %.1f s, at most %d waiting", b.HandledPerS, b.MaxAgeS, b.MaxWaiting))

@@ -4,11 +4,11 @@ Measured on 2026-12-23 at revision `d22600e`, with synthetic input. [targets.md]
 
 ## Result
 
-- **The ceiling is 2 updates/s in every market.** It held all three repeats, with 36 % of the system's CPU free. This is the floor, so the floor passes. **The goal of 5 is missed.**
+- **The ceiling was 2 updates/s in every market on 2026-12-23, but this machine does not hold it reliably.** That day it held all three repeats, with 36 % of the system's CPU free. On 2026-12-24 [all five steps at this rate failed](#again-at-2-updatess-before-and-after-the-change), two of them with the services unchanged since then: history fell behind, by up to 35 s, while signals still reached users well within the limit. This rate is the floor, so the floor is not safely met. **The goal of 5 is missed.**
 - At 3 updates/s users notice nothing (p95 at most 100 ms), but history and the notifier fall behind.
-- At 4 updates/s users see no current signal at all.
+- At 4 updates/s users saw no current signal at all. Since [the change of 2026-12-24](#overload-with-slots) they see all of them, updated less often.
 - After a one-minute burst the current signals return after 4 to 7 minutes. Allowed is 1 minute.
-- Two things stand in the way of the goal: the CPU, mostly for pricing, and one durable commit for every event in history and in the notifier. **On 4 threads the goal may be out of reach.** If #87 shows that, the floor stands and the reason is reported.
+- Two things stand in the way of the goal: the CPU, mostly for pricing, and one durable commit for every event in history and in the notifier. **On 4 threads the goal may be out of reach.** It is not pursued for now, see [the decision](#work-chosen-for-87).
 
 ## Conditions
 
@@ -150,9 +150,11 @@ A further run of 1 h at 2 updates/s gave the same: 132, 934 and 13 MB, growing e
 
 ## Work chosen for #87
 
+**Decision of 2026-12-24: #87 ends after step 1, without a higher rate.** The first real prices will come from periodic snapshots, minutes apart ([#96](https://github.com/mioxin/arb-info/issues/96)), not from a continuous stream. Cheaper pricing, faster consumers and the recovery after a burst are deferred until such a stream is needed. What follows is the plan for that time.
+
 In this order:
 
-1. **Latest-state slots at the engine input (E1).** The overload collapsed, so this is needed. With at most one round of 20 markets waiting, at 13 ms each, a state waits about 0.3 s instead of up to 2 s.
+1. **Latest-state slots at the engine input (E1). Done**, see [Overload with slots](#overload-with-slots). The overload collapsed, so this was needed. With at most one round of 20 markets waiting, at 13 ms each, a state waits about 0.3 s instead of up to 2 s.
 2. **Cheaper pricing (E2).** The goal allows 2.8 of the 4 cores. For 5 updates/s, pricing grows with the states, history and projection with the events, and the rest in a straight line:
 
    | Cores | 2 updates/s | 3 updates/s | 5 updates/s |
@@ -162,6 +164,8 @@ In this order:
    | Everything else | 1.14 | 1.42 | about 2.0 |
 
    Beside the last two rows 0.25 cores remain for pricing, so **it would have to become about 10 times cheaper**, or 5 times if history and projection also cost half. Neither E2 nor step 3 reaches the goal alone.
+
+   **E2 also has to end the false withdrawals of merging:** the engine takes all waiting states of an asset and evaluates the asset once. Another order of the slots would not be enough. This changes the interface of the engine.
 3. **Cheaper consumers: history and the notifier.** One change at a time, the simplest first:
 
    | Change | Saves | Risk |
@@ -183,7 +187,51 @@ Also for #87:
 - **Limit the events of a burst.** E1 and E2 let the engines price more, not less. To recover within 60 s the projection could take about 700 to 900 events/s during a burst, not 2,200: what it handled in the burst, plus what it had to spare in the minute after. Either a market is priced less often in a burst, or the projection becomes faster.
 - **The projection needs room as well.** The goal gives it 540 events/s, more than it handles without free CPU.
 - **Gaps should not add load.** One refresh every 2 s from each consumer keeps an overload going.
-- **Counters** for late and merged book states are missing.
+
+### Overload with slots
+
+The overload of 4 updates/s for 5 minutes, repeated on 2026-12-24 on the same machine, once before and once after the change:
+
+| | Queue | Slots |
+| --- | --- | --- |
+| Verdict | fail: current signals | pass |
+| Current signals in REST answers | 0 % | 100 % |
+| Exchange to API, p95 | 20.3 s (maximum) | ≤ 300 ms |
+| Exchange to render, p95 | nothing shown | ≤ 300 ms |
+| Exchange to calculated, p95 | 1.9 s | ≤ 275 ms |
+| Published share of the expected signals | 85.5 % | 86.0 % |
+| Book states merged | not counted | 15.8 % |
+| Book states too old at the calculation | not counted | 0 |
+| Oldest waiting: projection | 18.3 s | 0.2 s |
+| Oldest waiting: history and notifier | 243 s and 208 s | 199 s and 155 s |
+| System CPU free | 5 % | 6 % |
+
+Both columns are revision `5dbfb1d`, the second with the change. The engines calculate as much as before, but with the newest books. History and the notifier still fall behind. The burst was not repeated.
+
+### Again at 2 updates/s, before and after the change
+
+On 2026-12-24 a ramp step of 10 minutes after the change failed: history was more than 1 s behind for 218 s, 10 s are allowed. So the two versions were then run in turn, each step 10 minutes long, with the load of other programs on the machine recorded:
+
+| | Run 1, before | Run 2, after | Run 3, before | Run 4, after |
+| --- | --- | --- | --- | --- |
+| Verdict | **fail: backlog** | **fail: backlog** | **fail: backlog** | **fail: backlog** |
+| History above 1 s, longest | 138 s | 306 s | 35 s | 106 s |
+| Oldest waiting: history | 15.7 s | 35.0 s | 3.2 s | 7.9 s |
+| Exchange to API, p95 | ≤ 50 ms | ≤ 300 ms | ≤ 50 ms | ≤ 100 ms |
+| Current signals in REST answers | 99.6 % | 99.8 % | 99.8 % | 99.6 % |
+| Withdrawals per stream | 115 | 187 | 54 | 137 |
+| Book states merged | not counted | 237 | not counted | 143 |
+| CPU of both engines | 1.27 cores | 1.30 cores | 1.25 cores | 1.29 cores |
+| System CPU free | 32 % | 27 % | 34 % | 29 % |
+| CPU of other programs, worst 30 s | 0.39 cores | 0.58 cores | 0.19 cores | 0.41 cores |
+
+- **2 updates/s do not hold reliably, also without the change.** The backlog rule failed in all four runs, every other rule passed. On 2026-12-23 all four steps at this rate had passed with less than 1.1 s of backlog.
+- **Whether the change makes the backlog worse is undecided.** The runs after it were worse in both pairs. The rule for reading the comparison was fixed before run 1: a failed run does not count when other programs used more than 0.5 cores for 30 s. That was so in run 2.
+- The rule had been changed once before run 1, after two trials of 40 s: its limits for disk traffic of other programs and for disk reads were not above what the idle machine reaches by itself. The old limits would have given the same verdict.
+- **Merging can withdraw a signal whose opportunity never stopped**, see [the decision on slots](../decisions/lifecycle.md#engine-host-and-publication-task-23). Usual are 54 withdrawals per stream in 10 minutes. That merging caused the extra ones in runs 2 and 4 is inferred from the counts and from a reproduction of the effect; the runs did not record the reasons. Run 1 had extra ones without merging.
+- **The engines used 2.6 % and 3.2 % more CPU after the change**: the first engine, which also runs history and the projection, 1.5 % and 2.8 %, the second 4.1 % and 3.8 %. The cause is not examined.
+- The latency stayed far below the limit of 800 ms.
+- Why history falls behind is not known. Most backlogs began while other programs used CPU, but not all, so this link is only a hypothesis.
 
 ## Five unknown revisions
 
@@ -213,10 +261,10 @@ All functional runs named here used the full input of 10 assets; later ones use 
 
 - The input is synthetic. Time from an exchange to our receipt and usable clocks were not measured.
 - One machine, and one disk for everything but two storage runs. Clients and browser ran on the same host, without a real network.
-- The ceiling lies between 2 and 3 updates/s; nothing between them was tried. Only 2 updates/s was repeated.
+- Nothing below 2 updates/s was measured as a ramp step, and nothing between 2 and 3. So the rate that holds reliably is not known.
 - The three variants, the overload and the burst run each ran once. Times per event are derived from them, not measured directly.
 - The notifier ran at its cheapest: one rule per view, and nothing was sent.
 - 5 updates/s was never run. Its CPU is extrapolated from 2 and 3, and at 3 history and the notifier did less than their full work, so the real need is higher.
 - Storage at 3 updates/s comes from one 10-minute step, and the 30-day sizes extrapolate hours.
-- Late and merged book states have no counter. The 87 % of the overload is the only sign of them.
+- Late and merged book states had no counter on 2026-12-23. The 87 % of that overload is the only sign of them.
 - Nothing ran on Kubernetes.

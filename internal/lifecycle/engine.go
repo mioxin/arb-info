@@ -257,7 +257,7 @@ func NewEngine(ctx context.Context, opts EngineOptions) (_ *Engine, err error) {
 		}
 	}
 	if e.host, err = enginehost.New(enginehost.Config{
-		Sink: sink, Sweep: opts.Sweep, BookBuffer: 1024, Logger: log,
+		Sink: sink, Sweep: opts.Sweep, Logger: log,
 	}); err != nil {
 		return nil, err
 	}
@@ -646,7 +646,8 @@ func (e *Engine) report(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			e.opts.Logger.Info("engine runtime", "publisher", e.publisher.Stats().String(), "dropped_books", e.host.DroppedBooks())
+			e.opts.Logger.Info("engine runtime", "publisher", e.publisher.Stats().String(),
+				"merged_books", e.host.MergedBooks(), "late_books", e.host.LateBooks())
 		}
 	}
 }
