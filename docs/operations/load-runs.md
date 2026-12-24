@@ -1,6 +1,6 @@
 # Load runs
 
-`make qa-load` starts the real services on the synthetic load of [qa/load/profile.yaml](../../qa/load/profile.yaml), measures them with real clients and removes everything again, also after a failure. [targets.md](targets.md) defines the runs, the latencies and the pass rules.
+`make qa-load` starts the real services on the synthetic load of [qa/load/profile.yaml](../../qa/load/profile.yaml), measures them with real clients and removes everything again, also after a failure. [targets.md](targets.md) defines the runs, the latencies and the pass rules; [capacity.md](capacity.md) holds the measured results.
 
 ## Running
 
@@ -21,6 +21,8 @@ make qa-load LOAD_MODE=burst                 # 2 hours, at the floor between the
 | `LOAD_EVIDENCE` | Directory of the results, default `.omo/evidence/qa-load`. Without `LOAD_DATA` it must be on the disk that holds the Docker volumes |
 
 A measurement also needs a synchronized clock and `system_threads` + `client_threads` CPU threads. The system then runs on the first ones and the clients on the rest. The functional run does without both, because it gives no latency verdict: it runs on every pull request and shows that streams, REST, browser, logins and counters work and that no event is missing, lost, invalid or shown after it expired.
+
+**The functional run has a smaller input:** 5 assets with 2 of them open instead of 10 with 3 (`functional.assets`, `functional.opportunity_share`). A hosted runner has 4 threads for the system, the clients and the browser together, and could not hold the full input reliably. It runs at the floor of the ramp, with the same venues, sizes, engines and clients as the other runs. `summary.txt` names the input in its second line, `result.json` in `offered`. No number of a functional run belongs in a comparison with a ramp.
 
 A ramp climbs until a step fails; streams and markets that are not ready within 2 minutes fail it too. Then it repeats the highest step that passed. When a repeat fails, it goes on with the next lower step that passed. The ceiling is the first one that holds all its repeats. When the lowest step fails, the ramp makes one more, only to show which stage is the limit, and ends without a ceiling.
 
@@ -50,6 +52,8 @@ The exit code is 0 only when every judged rule passed. In a ramp the steps above
 
 Latencies cover only events that arrived. The line "eligible, not seen" next to them counts what did not, also what was still queued when the window closed.
 
+"bus behind the page" counts the revisions that the page reported before the tool itself received them from the bus. This is no fault of the product: the tool waits one second before it compares the two. A rising number shows that the client is too slow. A revision that is still missing then, or was calculated after the page showed it, breaks the rule "shown revisions unknown to the bus"; `browser.unknown_revisions` in `result.json` describes the first 100.
+
 ### Which stage is the limit
 
 | Stage | Signs |
@@ -73,13 +77,13 @@ CPU of containers excludes Docker's port forwarding, which `system_cpu_free` doe
 
 `rules.samples_min` compares with these numbers (`internal/loadprofile/expected.go`), where *r* is the rate, *V* the number of venues, *A* the number of open assets and *f* the expected coverage loss:
 
-| Number | Formula | At 2 updates/s |
-| --- | --- | --- |
-| Signals of one view | A · V · (V − 1) / 2 | 18 |
-| Upserts per stream and hour | 3600 · signals · 2r · (1 − f)² | 257,379 |
-| Rendered revisions per hour | 3600 · signals · min(2r, 60) · (1 − f)² | 257,379 |
-| REST answers per hour | 3600 / `rest_every` | 3600 |
+| Number | Formula | At 2 updates/s | Functional run |
+| --- | --- | --- | --- |
+| Signals of one view | A · V · (V − 1) / 2 | 18 | 12 |
+| Upserts per stream and hour | 3600 · signals · 2r · (1 − f)² | 257,379 | 171,586 |
+| Rendered revisions per hour | 3600 · signals · min(2r, 60) · (1 − f)² | 257,379 | 171,586 |
+| REST answers per hour | 3600 / `rest_every` | 3600 | 3600 |
 
 Each update of an open asset's market gives a new revision of its pair with every other venue, so a signal has 2r revisions a second. A page shows at most one revision per frame, at 60 frames a second. With 5 s in 30 min and 2 s in 45 min, f is 0.35 %. A planned login excuses the samples of at most 15 s; a failure after it is an outage and excuses none.
 
-`rules.current_share_min` counts the current signals of every REST answer against the signals of one view, 18. A request that failed or was not made counts as 0.
+`rules.current_share_min` counts the current signals of every REST answer against the signals of one view. A request that failed or was not made counts as 0.

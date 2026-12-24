@@ -42,6 +42,9 @@ func runLoad(ctx context.Context, p loadprofile.Profile, mode string, rate int, 
 	if rate == 0 {
 		rate = p.Ramp.Floor
 	}
+	if mode == kindFunctional {
+		p = p.ForFunctional()
+	}
 	set, err := loadSettings()
 	if err != nil {
 		return err
@@ -190,7 +193,7 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (res stepResult, err e
 	if p.Clients.Browser > 0 {
 		page = &browser{
 			client: c, account: r.accounts[members], path: s.chromium,
-			renders: newRenders(watched.start, p.Rules.ReportShareMS, p.Rules.P95MS),
+			renders: newRenders(watched, p.Rules.ReportShareMS, p.Rules.P95MS),
 		}
 	}
 	if err := watched.subscribe(s.nc); err != nil {

@@ -2,28 +2,29 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/mioxin/arb-info/internal/topology"
 )
 
 func TestRenders(t *testing.T) {
 	open := time.UnixMilli(1_800_000_000_000)
 	at := func(ms int) time.Time { return open.Add(time.Duration(ms) * time.Millisecond) }
-	starts := map[revision]start{
+	b := newBus(topology.View{})
+	b.starts = map[revision]start{
 		{"a", 1}: {source: at(-500), seen: at(-400), expires: at(5000), timed: true}, // in the first snapshot
 		{"a", 2}: {source: at(1000), seen: at(1100), expires: at(5000), timed: true},
 		{"a", 3}: {source: at(1000), seen: at(1500), expires: at(5000)}, // a refresh
 		{"b", 1}: {source: at(2000), seen: at(2100), expires: at(4000), timed: true},
 		{"c", 1}: {source: at(2000), seen: at(2100), expires: at(4000), timed: true},
 	}
-	r := newRenders(func(episode string, number int64) (start, bool) {
-		s, ok := starts[revision{episode, number}]
-		return s, ok
-	}, 400, 800)
-	r.opened()
+	r := newRenders(b, 400, 800)
+	r.opened(open)
 	r.begin(open)
 	for _, e := range []struct {
 		event, episode string
@@ -40,49 +41,36 @@ func TestRenders(t *testing.T) {
 		{"gone", "b", 0, 4400}, // within a tick of the page's clock
 		{"gone", "c", 0, 4600}, // too late
 	} {
-		r.event(probeEvent{Event: e.event, Episode: e.episode, Revision: e.revision, AtMS: at(e.ms).UnixMilli()})
+		r.event(probeEvent{Event: e.event, Episode: e.episode, Revision: e.revision, AtMS: at(e.ms).UnixMilli()}, at(e.ms))
 	}
+	r.end(at(5400)) // row a expired 400 ms ago, which the page may still show
+	r.event(probeEvent{Event: "gone", Episode: "a", AtMS: at(60_000).UnixMilli()}, at(60_000))
+	r.event(probeEvent{Event: "shown", Episode: "b", Revision: 1, AtMS: at(60_000).UnixMilli()}, at(60_000))
+	r.finish()
 	if r.Shown != 6 || r.Timed != 3 || r.Snapshots != 1 || r.Refreshes != 1 || r.Unknown != 1 || r.Expired != 1 {
-		t.Errorf("%+v, want 3 of 6 timed and one of each exception", r)
+		t.Errorf("%+v, want 3 of 6 timed, one of each exception and nothing from outside the window", r)
 	}
 	if got := r.Latency.within(400); got != 1.0/3 {
 		t.Errorf("within 400 ms: %v, want a third", got)
-	}
-	r.end(at(5400)) // row a expired 400 ms ago, which the page may still show
-	r.event(probeEvent{Event: "gone", Episode: "a", AtMS: at(60_000).UnixMilli()})
-	r.event(probeEvent{Event: "shown", Episode: "b", Revision: 1, AtMS: at(60_000).UnixMilli()})
-	r.finish()
-	if r.Expired != 1 || r.Shown != 6 {
-		t.Errorf("%+v: an event outside the window was counted", r)
 	}
 }
 
 func TestFrozenPage(t *testing.T) {
 	open := time.UnixMilli(1_800_000_000_000)
 	at := func(seconds int) time.Time { return open.Add(time.Duration(seconds) * time.Second) }
-	page := func() *renders {
-		r := newRenders(func(episode string, _ int64) (start, bool) {
-			return start{source: at(1), seen: at(1), expires: at(3), timed: true}, episode == "known"
-		}, 400, 800)
-		r.opened()
-		r.begin(open)
-		r.event(probeEvent{Event: "live", AtMS: open.UnixMilli()})
-		return r
-	}
-	shown := func(episode string, seconds int) probeEvent {
-		return probeEvent{Event: "shown", Episode: episode, Revision: 1, AtMS: at(seconds).UnixMilli()}
-	}
+	b := newBus(topology.View{})
+	b.starts[revision{"a", 1}] = start{source: at(1), seen: at(1), expires: at(3), timed: true}
 
 	// The row expires within the window and leaves long after it, or never.
-	for name, later := range map[string][]probeEvent{
-		"leaves after the window": {{Event: "gone", Episode: "known", AtMS: at(300).UnixMilli()}},
-		"never leaves":            nil,
-	} {
-		r := page()
-		r.event(shown("known", 1))
+	for name, leaves := range map[string]bool{"leaves after the window": true, "never leaves": false} {
+		r := newRenders(b, 400, 800)
+		r.opened(open)
+		r.begin(open)
+		r.event(probeEvent{Event: "live", AtMS: open.UnixMilli()}, open)
+		r.event(probeEvent{Event: "shown", Episode: "a", Revision: 1, AtMS: at(1).UnixMilli()}, at(1))
 		r.end(at(10))
-		for _, e := range later {
-			r.event(e)
+		if leaves {
+			r.event(probeEvent{Event: "gone", Episode: "a", AtMS: at(300).UnixMilli()}, at(300))
 		}
 		r.finish()
 		if r.Expired != 1 {
@@ -90,12 +78,150 @@ func TestFrozenPage(t *testing.T) {
 		}
 	}
 
-	// A page that has just opened may show what the bus has forgotten.
-	r := page()
-	r.event(shown("first", 0))
-	r.event(shown("forgotten", 40))
-	if r.Snapshots != 1 || r.Unknown != 1 {
-		t.Errorf("%d from the snapshot and %d unknown, want one of each", r.Snapshots, r.Unknown)
+	// The bus forgets the row before its line is handled.
+	for name, begin := range map[string]int{"before the window": 15, "in the first second of a page": 0} {
+		b := newBus(topology.View{PresetVersion: "p", RequestedQuote: "100"})
+		publish := func(revision int64, seconds int) {
+			s := testSignal("a", revision, at(seconds))
+			s.ExpiresAtMS = at(seconds + 2).UnixMilli()
+			raw, err := json.Marshal(mutation{Type: "signal.upsert.v1", Signal: &s})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.onMutation(raw, at(seconds))
+		}
+		r := newRenders(b, 400, 800)
+		publish(1, 1)
+		r.event(probeEvent{Event: "live", AtMS: at(1).UnixMilli()}, at(1))
+		r.event(probeEvent{Event: "shown", Episode: "a", Revision: 1, AtMS: at(1).UnixMilli()}, at(1))
+		r.begin(at(begin))
+		publish(2, 40)
+		if _, ok := b.start(revision{"a", 1}); ok {
+			t.Fatal("the bus still knows the revision")
+		}
+		r.end(at(200))
+		r.finish()
+		if r.Expired != 1 || r.Unknown != 0 {
+			t.Errorf("a page frozen %s: %d expired and %d unknown, want 1 and 0", name, r.Expired, r.Unknown)
+		}
+	}
+}
+
+func TestUnknownRevisions(t *testing.T) {
+	open := time.UnixMilli(1_800_000_000_000)
+	at := func(ms int) time.Time { return open.Add(time.Duration(ms) * time.Millisecond) }
+	// A step is a message of the bus or, with event, a line of the probe,
+	// whose frame is 100 ms older.
+	type step struct {
+		ms         int
+		event      string
+		revision   int64
+		calculated int // of a message; 0 is 290 ms before it
+	}
+	type counts struct{ Timed, Snapshots, Unknown, Behind, Expired int64 }
+	for name, tc := range map[string]struct {
+		steps  []step
+		want   counts
+		newest int64 // that the bus knew of an unknown one
+	}{
+		"bus first": {
+			[]step{{4990, "", 1, 0}, {5000, "shown", 1, 0}, {5700, "gone", 0, 0}}, counts{Timed: 1}, 0,
+		},
+		"bus behind": {
+			[]step{{5000, "shown", 1, 0}, {5010, "", 1, 0}, {5700, "gone", 0, 0}, {6700, "gone", 0, 0}}, counts{Timed: 1, Behind: 1}, 0,
+		},
+		"bus behind, and the row leaves too late": {
+			[]step{{5000, "shown", 1, 0}, {5010, "", 1, 0}, {5950, "gone", 0, 0}}, counts{Timed: 1, Behind: 1, Expired: 1}, 0,
+		},
+		"bus behind, and the row never leaves": {
+			[]step{{5000, "shown", 1, 0}, {5010, "", 1, 0}}, counts{Timed: 1, Behind: 1, Expired: 1}, 0,
+		},
+		"bus behind across a login": {
+			[]step{{5000, "shown", 1, 0}, {5010, "", 1, 0}, {5100, "opened", 0, 0}, {7000, "live", 0, 0}}, counts{Timed: 1, Behind: 1}, 0,
+		},
+		"bus behind a page that just opened": {
+			[]step{{5000, "opened", 0, 0}, {7000, "live", 0, 0}, {7000, "shown", 1, 0}, {7010, "", 1, 0}, {7700, "gone", 0, 0}},
+			counts{Timed: 1, Behind: 1}, 0,
+		},
+		"bus too far behind": {
+			[]step{{5000, "shown", 1, 0}, {6000, "gone", 0, 0}, {6010, "", 1, 0}}, counts{Unknown: 1}, 0,
+		},
+		"never published": {
+			[]step{{4000, "", 1, 0}, {5000, "shown", 2, 0}, {6000, "gone", 0, 0}}, counts{Unknown: 1}, 1,
+		},
+		"never published, before a login": {
+			[]step{{5000, "shown", 1, 0}, {5100, "opened", 0, 0}, {7000, "live", 0, 0}}, counts{Unknown: 1}, 0,
+		},
+		"never published, on a page that just opened": {
+			[]step{{5000, "opened", 0, 0}, {7000, "live", 0, 0}, {7000, "shown", 1, 0}, {8000, "gone", 0, 0}}, counts{Snapshots: 1}, 0,
+		},
+		"forgotten": {
+			[]step{{100, "", 1, 0}, {40_000, "", 2, 0}, {40_100, "shown", 1, 0}, {41_100, "gone", 0, 0}}, counts{Unknown: 1}, 2,
+		},
+		"shown before it was calculated": {
+			[]step{{4990, "", 1, 4950}, {5000, "shown", 1, 0}, {5200, "gone", 0, 0}}, counts{Unknown: 1}, 1,
+		},
+		"shown before it was calculated, bus behind": {
+			[]step{{5000, "shown", 1, 0}, {5375, "", 1, 5365}, {5700, "gone", 0, 0}}, counts{Unknown: 1, Behind: 1}, 1,
+		},
+		"shown before it was calculated, on a page that just opened": {
+			[]step{{5000, "opened", 0, 0}, {7000, "live", 0, 0}, {7000, "shown", 1, 0}, {7300, "", 1, 7290}, {7700, "gone", 0, 0}},
+			counts{Unknown: 1, Behind: 1}, 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBus(topology.View{PresetVersion: "p", RequestedQuote: "100"})
+			r := newRenders(b, 400, 800)
+			r.opened(open)
+			r.begin(open)
+			r.event(probeEvent{Event: "live", AtMS: open.UnixMilli()}, open)
+			for _, s := range tc.steps {
+				switch s.event {
+				case "":
+					u := testSignal("a", s.revision, at(s.ms-300))
+					u.ExpiresAtMS = at(s.ms + 300).UnixMilli()
+					if s.calculated > 0 {
+						u.CalculatedAtMS = at(s.calculated).UnixMilli()
+					}
+					raw, err := json.Marshal(mutation{Type: "signal.upsert.v1", Signal: &u})
+					if err != nil {
+						t.Fatal(err)
+					}
+					b.onMutation(raw, at(s.ms))
+				case "opened":
+					r.opened(at(s.ms))
+				default:
+					r.event(probeEvent{Event: s.event, Episode: "a", Revision: s.revision, AtMS: at(s.ms - 100).UnixMilli()}, at(s.ms))
+				}
+			}
+			r.end(at(60_000))
+			r.finish()
+			if got := (counts{r.Timed, r.Snapshots, r.Unknown, r.BusBehind.n, r.Expired}); got != tc.want {
+				t.Errorf("%+v, want %+v", got, tc.want)
+			}
+			if want := 190 * time.Millisecond; tc.want.Behind == 1 && tc.want.Timed == 1 && (r.Latency.max != want || r.BusBehind.max != 10*time.Millisecond) {
+				t.Errorf("latency %v and bus %v behind, want %v and 10 ms", r.Latency.max, r.BusBehind.max, want)
+			}
+			if int64(len(r.Unknowns)) != tc.want.Unknown || len(r.Unknowns) == 1 && r.Unknowns[0].Newest != tc.newest {
+				t.Errorf("recorded %+v, want the newest revision %d", r.Unknowns, tc.newest)
+			}
+		})
+	}
+}
+
+func TestUnknownRevisionsAreBounded(t *testing.T) {
+	open := time.UnixMilli(1_800_000_000_000)
+	r := newRenders(newBus(topology.View{}), 400, 800)
+	r.begin(open)
+	r.event(probeEvent{Event: "live", AtMS: open.UnixMilli()}, open)
+	later := open.Add(5 * time.Second)
+	for i := range int64(maxUnknown + 5) { // all wait at once
+		r.event(probeEvent{Event: "shown", Episode: "a", Revision: i, AtMS: later.UnixMilli()}, later)
+	}
+	r.end(later)
+	r.finish()
+	if r.Unknown != maxUnknown+5 || len(r.Unknowns) != maxUnknown {
+		t.Errorf("%d unknown and %d recorded, want %d and %d", r.Unknown, len(r.Unknowns), maxUnknown+5, maxUnknown)
 	}
 }
 
@@ -121,7 +247,7 @@ cat > /dev/null
 	p.Clients.WebSocket = 0
 	b := &browser{
 		client: newClient(newFakeAPI(t).URL, p, nil, nil, 700*time.Millisecond), account: &account{name: "page"},
-		renders: newRenders(func(string, int64) (start, bool) { return start{}, false }, 400, 800),
+		renders: newRenders(newBus(topology.View{}), 400, 800),
 	}
 	ctx, stop := context.WithTimeout(t.Context(), 4*time.Second)
 	defer stop()

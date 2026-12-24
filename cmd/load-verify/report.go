@@ -33,6 +33,8 @@ type results struct {
 	// Pinned: the system and the clients ran on threads of their own.
 	Pinned        bool `json:"pinned"`
 	SystemThreads int  `json:"system_threads"`
+	// Offered is the size of the input. A functional run has a smaller one.
+	Offered offered `json:"offered"`
 	// Ceiling of a ramp is null until a step has held all its repeats.
 	Ceiling *ceilingResult `json:"ceiling"`
 	Steps   []stepResult   `json:"steps"`
@@ -40,6 +42,12 @@ type results struct {
 	NotMeasured []string `json:"not_measured"`
 
 	dir string
+}
+
+type offered struct {
+	Assets           int     `json:"assets"`
+	Markets          int     `json:"markets"`
+	OpportunityShare float64 `json:"opportunity_share"`
 }
 
 // ceilingResult is the highest step that passed and held all its repeats.
@@ -52,7 +60,9 @@ type ceilingResult struct {
 }
 
 func newResults(dir string, p loadprofile.Profile, mode string, pinned bool) *results {
-	r := &results{Mode: mode, Label: p.Label, Pinned: pinned, SystemThreads: runtime.NumCPU(), dir: dir, NotMeasured: []string{
+	in := p.Input
+	size := offered{Assets: in.Assets, Markets: in.Assets * len(in.Venues), OpportunityShare: in.Opportunity.Share}
+	r := &results{Mode: mode, Label: p.Label, Pinned: pinned, SystemThreads: runtime.NumCPU(), Offered: size, dir: dir, NotMeasured: []string{
 		"time from the exchange to our receipt: constant on synthetic input",
 		"merged book states: the engines merge none, they drop the newest when their queue is full",
 		"queue depth inside an engine: no metric; a full queue shows as dropped books",
@@ -443,6 +453,12 @@ func (r *results) write() error {
 	}
 	var text bytes.Buffer
 	fmt.Fprintf(&text, "%s run, %s input, %d threads for the system, pinned: %v\n", r.Mode, r.Label, r.SystemThreads, r.Pinned)
+	smaller := ""
+	if r.Mode == kindFunctional {
+		smaller = "; the smaller input of a functional run"
+	}
+	fmt.Fprintf(&text, "input: %d assets, %d markets, %.0f %% of the assets with an opportunity%s\n",
+		r.Offered.Assets, r.Offered.Markets, 100*r.Offered.OpportunityShare, smaller)
 	if c := r.Ceiling; c != nil {
 		goal := "met"
 		if !c.GoalMet {
@@ -492,6 +508,8 @@ func (s stepResult) print(w io.Writer) {
 	latency("  calculated to API", s.Latency.Delivery, nil)
 	if s.Browser != nil {
 		latency("exchange to render", s.Browser.Latency, &s.Latency.RenderShare)
+		behind := s.Browser.BusBehind
+		row("  bus behind the page", fmt.Sprintf("%d revisions, at most %.1f ms", behind.n, behind.quantile(1)))
 	}
 	latency("REST age", s.REST.Age, nil)
 	row("REST answers", fmt.Sprintf("%d, %d without a current signal, %d errors", s.REST.Answers, s.REST.Empty, s.REST.Errors))

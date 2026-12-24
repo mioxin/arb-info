@@ -116,9 +116,20 @@ type Clients struct {
 
 // Functional is the short run at the floor of the ramp that shows on every
 // pull request that the tool and the system work, without a latency verdict.
+// Its input has fewer assets, because a hosted runner has to carry the
+// system, the clients and the browser at once.
 type Functional struct {
-	Duration     time.Duration `yaml:"duration"`
-	ReloginEvery time.Duration `yaml:"relogin_every"` // instead of the clients'
+	Duration         time.Duration `yaml:"duration"`
+	ReloginEvery     time.Duration `yaml:"relogin_every"`     // instead of the clients'
+	Assets           int           `yaml:"assets"`            // instead of the input's
+	OpportunityShare float64       `yaml:"opportunity_share"` // instead of the input's
+}
+
+// ForFunctional is the profile of a functional run: p with the smaller
+// input.
+func (p Profile) ForFunctional() Profile {
+	p.Input.Assets, p.Input.Opportunity.Share = p.Functional.Assets, p.Functional.OpportunityShare
+	return p
 }
 
 // Ramp raises the rate of every market step by step. The ceiling is the

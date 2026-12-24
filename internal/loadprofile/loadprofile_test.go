@@ -1,6 +1,7 @@
 package loadprofile
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -62,6 +63,12 @@ func TestRefusedProfiles(t *testing.T) {
 		"duration without unit":  {"step: 10m", "step: 10", "cannot unmarshal !!int"},
 		"burst for a stranger":   {"bitget: 20", "kraken: 20", "burst.updates_per_s.bitget"},
 		"no login when it runs":  {"relogin_every: 90s", "relogin_every: 3m", "functional.duration must exceed"},
+		"no functional assets":   {", assets: 5, opportunity_share: 0.4}", ", opportunity_share: 0.4}", "functional.assets is missing"},
+		"no functional share":    {", opportunity_share: 0.4}", "}", "functional.opportunity_share is missing"},
+		"an engine without work": {"assets: 5", "assets: 1", "functional.assets is 1, want the number of engines, 2, to input.assets, 10"},
+		"larger than the input":  {"assets: 5", "assets: 11", "functional.assets is 11, want"},
+		"no functional signals":  {"opportunity_share: 0.4", "opportunity_share: 0", "functional.opportunity_share is 0"},
+		"half an asset open":     {"opportunity_share: 0.4", "opportunity_share: 0.3", "functional.opportunity_share of 5 assets is not a whole number"},
 		"floor off the ramp":     {"floor: 2", "floor: 7", "ramp.floor 7 is not a step"},
 		"goal off the ramp":      {"goal: 5", "goal: 7", "ramp.goal 7 is not a step"},
 		"no share of answers":    {"current_share_min: 0.95", "current_share_min: 0", "rules.current_share_min is 0"},
@@ -202,6 +209,48 @@ func TestRenderedFiles(t *testing.T) {
 	}
 	if markets != 40 || len(seeds) != 40 || len(phases) != 40 {
 		t.Errorf("%d markets with %d different seeds and %d phases, want 40", markets, len(seeds), len(phases))
+	}
+}
+
+// The functional run has a smaller input and is otherwise the same.
+func TestForFunctional(t *testing.T) {
+	full, err := Load(root, profileFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := full.ForFunctional()
+	if full.Input.Assets != 10 || full.Input.Opportunity.Share != 0.3 {
+		t.Errorf("the input of the other runs changed: %+v", full.Input)
+	}
+	files, err := p.Render(RunSteady, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := files.Write(t.TempDir()); err != nil { // the services' loaders accept them
+		t.Error(err)
+	}
+	owned := map[string]int{}
+	for _, engine := range files.Partitions.Assets {
+		owned[engine]++
+	}
+	if want := map[string]int{"engine-1": 3, "engine-2": 2}; len(files.Topology.Assets) != 5 || !reflect.DeepEqual(owned, want) {
+		t.Errorf("%d assets, the engines own %v, want 5 and %v", len(files.Topology.Assets), owned, want)
+	}
+	if len(files.Feeds) != 4 || !reflect.DeepEqual(files.Topology.Presets[0].Sizes, full.Presets.Sizes) {
+		t.Errorf("%d venues with sizes %v, want all of the profile", len(files.Feeds), files.Topology.Presets[0].Sizes)
+	}
+	for v, venue := range p.Input.Venues {
+		if n := len(files.Feeds[venue].Markets); n != 5 {
+			t.Fatalf("%s has %d markets, want 5", venue, n)
+		}
+		for i, m := range files.Feeds[venue].Markets {
+			// A quarter of an interval between the venues of an asset.
+			quarters := 4 * (*m.Synthetic.Phase - *files.Feeds[p.Input.Venues[0]].Markets[i].Synthetic.Phase)
+			if o := m.Synthetic.Opportunity; o.Assets != 5 || o.Open != 2 || m.Synthetic.Rate != 2 || math.Abs(quarters-float64(v)) > 1e-9 {
+				t.Errorf("%s %s: %d of %d assets open, %d updates/s, %v quarters after the first venue",
+					venue, m.Instrument, o.Open, o.Assets, m.Synthetic.Rate, quarters)
+			}
+		}
 	}
 }
 
