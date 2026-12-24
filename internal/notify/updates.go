@@ -93,13 +93,13 @@ func (m *membership) failed(operation string, err error) {
 	}
 }
 
-// audit records a notifier action on a platform user.
+// audit records a notifier action on a platform user, who is also the actor.
 func audit(ctx context.Context, q *notifydb.Queries, action string, user pgtype.UUID, detail map[string]any) error {
 	raw, err := json.Marshal(detail)
 	if err != nil {
 		return err
 	}
-	return q.InsertAudit(ctx, notifydb.InsertAuditParams{ActorUserID: user, Action: action, Target: user.String(), Detail: raw})
+	return q.RecordAudit(ctx, notifydb.RecordAuditParams{Action: action, Target: user.String(), Detail: raw})
 }
 
 // Start binds the sender's private chat to the platform user whose
@@ -304,7 +304,7 @@ func (m *membership) removeUntracked(ctx context.Context, chat, account int64) e
 	if err != nil {
 		return err
 	}
-	return m.q.InsertAudit(ctx, notifydb.InsertAuditParams{
+	return m.q.RecordAudit(ctx, notifydb.RecordAuditParams{
 		Action: "channel.member.untracked_removed", Target: strconv.FormatInt(account, 10), Detail: detail,
 	})
 }

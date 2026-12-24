@@ -53,7 +53,8 @@ const (
 
 type env struct {
 	natsURL, redisURL             string
-	appDSN, engineBDSN, adminDSN  string
+	engineDSN, engineBDSN, apiDSN string
+	operatorDSN, adminDSN         string
 	engineBin, apiBin, marketBin  string
 	ctlBin, coverageDir, evidence string
 	compose                       []string
@@ -66,7 +67,9 @@ func loadEnv() (env, error) {
 	e := env{
 		natsURL:     os.Getenv("NATS_URL"),
 		redisURL:    os.Getenv("REDIS_URL"),
-		appDSN:      os.Getenv("POSTGRES_DSN"),
+		engineDSN:   os.Getenv("ENGINE_DSN"),
+		apiDSN:      os.Getenv("API_DSN"),
+		operatorDSN: os.Getenv("OPERATOR_DSN"),
 		engineBDSN:  os.Getenv("ENGINE_B_POSTGRES_DSN"),
 		adminDSN:    os.Getenv("POSTGRES_ADMIN_DSN"),
 		engineBin:   os.Getenv("ENGINE_BIN"),
@@ -78,7 +81,8 @@ func loadEnv() (env, error) {
 		compose:     strings.Fields(os.Getenv("QA_COMPOSE")),
 	}
 	for name, v := range map[string]string{
-		"NATS_URL": e.natsURL, "REDIS_URL": e.redisURL, "POSTGRES_DSN": e.appDSN,
+		"NATS_URL": e.natsURL, "REDIS_URL": e.redisURL, "ENGINE_DSN": e.engineDSN,
+		"API_DSN": e.apiDSN, "OPERATOR_DSN": e.operatorDSN,
 		"ENGINE_B_POSTGRES_DSN": e.engineBDSN, "POSTGRES_ADMIN_DSN": e.adminDSN,
 		"ENGINE_BIN": e.engineBin, "API_BIN": e.apiBin, "MARKET_DATA_BIN": e.marketBin,
 		"PARTITIONCTL_BIN": e.ctlBin, "COVERAGE_DIR": e.coverageDir, "EVIDENCE_DIR": e.evidence,
@@ -121,7 +125,7 @@ type harness struct {
 	nc       *nats.Conn
 	natsErrs natsErrors // asynchronous client errors (slow consumer)
 	js       jetstream.JetStream
-	pool     *pgxpool.Pool // arb_app
+	pool     *pgxpool.Pool // arb_app, the role of engine-a
 	admin    *pgxpool.Pool // superuser, for the role revocation
 	rdb      *redis.Client
 	store    *projection.Redis
@@ -196,7 +200,7 @@ func newHarness(ctx context.Context, e env) (*harness, error) {
 	if h.js, err = jetstream.New(h.nc); err != nil {
 		return nil, err
 	}
-	if h.pool, err = pgxpool.New(ctx, e.appDSN); err != nil {
+	if h.pool, err = pgxpool.New(ctx, e.engineDSN); err != nil {
 		return nil, err
 	}
 	if h.admin, err = pgxpool.New(ctx, e.adminDSN); err != nil {
@@ -213,7 +217,7 @@ func newHarness(ctx context.Context, e env) (*harness, error) {
 	}); err != nil {
 		return nil, err
 	}
-	if h.key, err = seedReader(ctx, h.pool); err != nil {
+	if h.key, err = seedReader(ctx, e.apiDSN); err != nil {
 		return nil, fmt.Errorf("seed API reader: %w", err)
 	}
 	return h, nil

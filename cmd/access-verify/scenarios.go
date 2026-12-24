@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -109,7 +110,9 @@ type user struct {
 }
 
 func (h *harness) bootstrap(ctx context.Context) error {
-	out, err := exec.CommandContext(ctx, h.env.accessctlBin, "invite", "-role", "admin", "-grants", "api,bot,channel", "-ttl", "1h").Output()
+	invite := exec.CommandContext(ctx, h.env.accessctlBin, "invite", "-role", "admin", "-grants", "api,bot,channel", "-ttl", "1h")
+	invite.Env = append(os.Environ(), "POSTGRES_DSN="+h.env.apiDSN)
+	out, err := invite.Output()
 	if err != nil {
 		return fmt.Errorf("accessctl invite: %w", err)
 	}

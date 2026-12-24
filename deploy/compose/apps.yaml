@@ -34,6 +34,8 @@ services:
   arbitrage-engine:
     <<: *service
     build: {context: ., args: {SERVICE: arbitrage-engine}}
+    # Each service logs in with its own database role (db/privileges.md);
+    # this one is arb_app.
     env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
     environment:
       <<: *broker
@@ -49,7 +51,7 @@ services:
   api:
     <<: *service
     build: {context: ., args: {SERVICE: api}}
-    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/api.env
     environment:
       <<: *broker
       REDIS_URL: redis://redis:6379/0
@@ -67,7 +69,6 @@ services:
   notifier:
     <<: *service
     build: {context: ., args: {SERVICE: notifier}}
-    # The notifier logs in as its own least-privilege role, arb_notifier.
     env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/notifier.env
     environment:
       <<: *broker

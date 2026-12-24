@@ -1,6 +1,6 @@
 // Command partitionctl inspects and moves calculation-partition ownership
 // (docs/decisions/partitions.md) with the database credentials in
-// POSTGRES_DSN:
+// POSTGRES_DSN, those of arb_operator (db/privileges.md):
 //
 //	partitionctl list
 //	partitionctl handover [-force] <partition> <from> <to>

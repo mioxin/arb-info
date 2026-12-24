@@ -28,13 +28,15 @@ source qa/ports.sh
 secret() { openssl rand -hex 16; }
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT
 take_ports QA_WEB_PORT QA_API_PORT QA_FRONTEND_PORT telegram_port
-export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
+export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_API_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret) QA_PG_OPERATOR_PASSWORD=$(secret)
 (umask 077 && printf '7000000001:%s' "$(secret)" > "$runtime/bot-token")
 cat > "$secrets" <<END
 postgres-admin-password $QA_PG_ADMIN_PASSWORD
 postgres-migrate-password $QA_PG_MIGRATE_PASSWORD
 postgres-app-password $QA_PG_APP_PASSWORD
+postgres-api-password $QA_PG_API_PASSWORD
 postgres-notifier-password $QA_PG_NOTIFIER_PASSWORD
+postgres-operator-password $QA_PG_OPERATOR_PASSWORD
 bot-token $(cat "$runtime/bot-token")
 bot-token-secret $(cut -d: -f2 "$runtime/bot-token")
 END
@@ -150,14 +152,15 @@ dsn() { echo "postgres://$1:$2@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"; }
 nats="NATS_URL=nats://127.0.0.1:$QA_NATS_PORT"
 redis="REDIS_URL=redis://127.0.0.1:$QA_REDIS_PORT/0"
 topology=TOPOLOGY_FILE=qa/channels/topology.json
-app_dsn=$(dsn arb_app "$QA_PG_APP_PASSWORD")
+engine_dsn=$(dsn arb_app "$QA_PG_APP_PASSWORD")
+api_dsn=$(dsn arb_api "$QA_PG_API_PASSWORD")
 
 "$bin/telegram-fake" -listen "127.0.0.1:$telegram_port" > "$report/telegram-fake.log" 2>&1 &
 pids+=("$!")
 wait_http telegram-fake "$!" "http://127.0.0.1:$telegram_port/control/calls"
 
 take_ports port
-start arbitrage-engine "$port" arbitrage-engine "$nats" "$redis" "$topology" "POSTGRES_DSN=$app_dsn"
+start arbitrage-engine "$port" arbitrage-engine "$nats" "$redis" "$topology" "POSTGRES_DSN=$engine_dsn"
 engine=$started
 # One process per venue, so that a single venue can stop. The archive store
 # is not needed: its outage does not stop a feed (docs/decisions/archive.md).
@@ -169,7 +172,7 @@ for venue in binance okx bybit; do
         AWS_ACCESS_KEY_ID=none AWS_SECRET_ACCESS_KEY=none
     feed[$venue]=$started
 done
-start api "$QA_API_PORT" api "$redis" "$topology" "POSTGRES_DSN=$app_dsn" TELEGRAM_BOT_USERNAME=qa_bot \
+start api "$QA_API_PORT" api "$redis" "$topology" "POSTGRES_DSN=$api_dsn" TELEGRAM_BOT_USERNAME=qa_bot \
     API_TRUSTED_PROXIES=127.0.0.1/32 API_RATE_AUTH_PER_MINUTE=60
 notifier_dsn=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD")
 take_ports port
@@ -198,7 +201,7 @@ else
         CHANNELS_OKX_PID=${feed[okx]} \
         CHANNELS_COMPOSE="docker compose -p $project -f $OLDPWD/qa/channels/compose.yaml" \
         CHANNELS_CHROMIUM_PATH=$browser_path \
-        POSTGRES_DSN=$app_dsn \
+        POSTGRES_DSN=$api_dsn \
             npm test
     ) > "$report/browser.log" 2>&1 || status=$?
     ((status == 0)) || { echo "FAIL browser scenarios"; exit "$status"; }
@@ -239,7 +242,8 @@ CHANNELS_SECRETS=$secrets \
 TELEGRAM_BOT_TOKEN_FILE=$runtime/bot-token \
 TOPOLOGY_FILE=qa/channels/topology.json \
 REPLAY_TOPOLOGY_FILE=$report/topology-replay.json \
-POSTGRES_DSN=$app_dsn \
+ENGINE_DSN=$engine_dsn \
+API_DSN=$api_dsn \
 NOTIFIER_DSN=$notifier_dsn \
 NATS_URL=nats://127.0.0.1:$QA_NATS_PORT \
 REDIS_URL=redis://127.0.0.1:$QA_REDIS_PORT/0 \

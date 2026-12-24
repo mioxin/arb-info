@@ -61,7 +61,8 @@ take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT QA_S3_PORT QA_WEB_PORT QA_API_P
 QA_S3_KEY=$(openssl rand -hex 16) # a name, not a secret; the object store logs it
 export QA_S3_KEY
 (umask 077 && : > "$secrets")
-for name in QA_PG_ADMIN_PASSWORD QA_PG_MIGRATE_PASSWORD QA_PG_APP_PASSWORD QA_PG_NOTIFIER_PASSWORD QA_S3_SECRET LOAD_PASSWORD; do
+for name in QA_PG_ADMIN_PASSWORD QA_PG_MIGRATE_PASSWORD QA_PG_APP_PASSWORD QA_PG_API_PASSWORD \
+    QA_PG_NOTIFIER_PASSWORD QA_PG_OPERATOR_PASSWORD QA_S3_SECRET LOAD_PASSWORD; do
     export "$name=$(openssl rand -hex 16)"
     echo "$name ${!name}" >> "$secrets"
 done
@@ -175,7 +176,8 @@ dsn() { echo "postgres://$1:$2@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"; }
 # In the background, so that cleanup can end it when this script is stopped.
 NATS_URL=nats://127.0.0.1:$QA_NATS_PORT \
 REDIS_URL=redis://127.0.0.1:$QA_REDIS_PORT/0 \
-POSTGRES_DSN=$(dsn arb_app "$QA_PG_APP_PASSWORD") \
+ENGINE_DSN=$(dsn arb_app "$QA_PG_APP_PASSWORD") \
+API_DSN=$(dsn arb_api "$QA_PG_API_PASSWORD") \
 NOTIFIER_DSN=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD") \
 ARCHIVE_S3_ENDPOINT=http://127.0.0.1:$QA_S3_PORT \
 ARCHIVE_S3_BUCKET=arb-archive \

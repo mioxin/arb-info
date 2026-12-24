@@ -16,7 +16,7 @@ cp qa/replay/feeds.json "$report/feeds.json"
 source qa/ports.sh
 secret() { openssl rand -hex 16; }
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT QA_S3_PORT QA_VM_PORT
-export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
+export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_API_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret) QA_PG_OPERATOR_PASSWORD=$(secret)
 export QA_S3_KEY=$(secret) QA_S3_SECRET=$(secret)
 project="arb-qa-replay-$$"
 compose=(docker compose -p "$project" -f qa/replay/compose.yaml)

@@ -44,7 +44,7 @@ func (h *harness) start(ctx context.Context) error {
 	}
 	for i := range 2 {
 		p, err := h.spawn(ctx, fmt.Sprintf("api-%d", i+1), h.env.apiBin, []string{
-			"POSTGRES_DSN=" + h.env.appDSN, "REDIS_URL=" + h.env.redisURL, "TOPOLOGY_FILE=" + h.env.topologyFile,
+			"POSTGRES_DSN=" + h.env.apiDSN, "REDIS_URL=" + h.env.redisURL, "TOPOLOGY_FILE=" + h.env.topologyFile,
 		})
 		h.apis = append(h.apis, p)
 		if err != nil {
@@ -57,7 +57,7 @@ func (h *harness) start(ctx context.Context) error {
 // startEngine runs one engine process of an instance; logName names its
 // log (a same-name start gets its own).
 func (h *harness) startEngine(ctx context.Context, logName, instance string, extra ...string) (*qaproc.Process, error) {
-	dsn := h.env.appDSN
+	dsn := h.env.engineDSN
 	if instance == engineB {
 		dsn = h.env.engineBDSN
 	}
@@ -71,7 +71,12 @@ func (h *harness) startEngine(ctx context.Context, logName, instance string, ext
 
 // seedReader creates a member with the api grant and a read key through
 // the access service, as an invitation and a web session would.
-func seedReader(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+func seedReader(ctx context.Context, apiDSN string) (string, error) {
+	pool, err := pgxpool.New(ctx, apiDSN)
+	if err != nil {
+		return "", err
+	}
+	defer pool.Close()
 	svc := access.NewService(pool, access.Config{})
 	inv, err := svc.CreateInvitation(ctx, pgtype.UUID{}, access.RoleMember, []string{access.GrantAPI}, time.Hour)
 	if err != nil {
@@ -95,10 +100,10 @@ func (h *harness) composeCmd(ctx context.Context, args ...string) error {
 	return nil
 }
 
-// partitionctl runs the operator CLI with the application role.
+// partitionctl runs the operator CLI with the operator role.
 func (h *harness) partitionctl(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, h.env.ctlBin, args...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "POSTGRES_DSN=" + h.env.appDSN}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "POSTGRES_DSN=" + h.env.operatorDSN}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("partitionctl %s: %v: %s", strings.Join(args, " "), err, out)

@@ -30,7 +30,9 @@ services:
       postgres: {condition: service_healthy}
     environment:
       PGPASSWORD: ${QA_PG_ADMIN_PASSWORD:?}
+      POSTGRES_API_PASSWORD: ${QA_PG_API_PASSWORD:?}
       POSTGRES_NOTIFIER_PASSWORD: ${QA_PG_NOTIFIER_PASSWORD:?}
+      POSTGRES_OPERATOR_PASSWORD: ${QA_PG_OPERATOR_PASSWORD:?}
     volumes:
       - ../../deploy/compose/provision-roles.sql:/provision-roles.sql:ro
     command: ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", "postgres", "-U", "arb", "-d", "arb", "-f", "/provision-roles.sql"]

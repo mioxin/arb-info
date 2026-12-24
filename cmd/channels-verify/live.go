@@ -218,7 +218,7 @@ func (h *harness) deleteRules(ctx context.Context, u user) error {
 
 // removeLive has the notifier remove the test account. The account joined
 // by hand and cannot be bound here, so its membership is written directly,
-// already due for removal.
+// with the API's login. Without a binding the notifier removes it at once.
 func (h *harness) removeLive(ctx context.Context, bot *telegram.Client, live *liveEnv) error {
 	before, err := bot.GetChatMember(ctx, live.channel, live.account)
 	if err != nil {
@@ -231,7 +231,7 @@ func (h *harness) removeLive(ctx context.Context, bot *telegram.Client, live *li
 	if err != nil {
 		return err
 	}
-	_, err = h.db.Exec(ctx, `INSERT INTO arb.channel_memberships (user_id, telegram_user_id, state) VALUES ($1, $2, 'removing')`, u.id, live.account)
+	_, err = h.app.Exec(ctx, `INSERT INTO arb.channel_memberships (user_id, telegram_user_id) VALUES ($1, $2)`, u.id, live.account)
 	if err != nil {
 		return err
 	}

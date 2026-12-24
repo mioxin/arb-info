@@ -27,7 +27,7 @@ func (h *harness) spawn(ctx context.Context, name string, env ...string) (*qapro
 
 func (h *harness) startEngine(ctx context.Context, topology string) (err error) {
 	h.engine, err = h.spawn(ctx, "arbitrage-engine",
-		"REDIS_URL="+h.env.redisURL, "TOPOLOGY_FILE="+topology, "POSTGRES_DSN="+h.env.appDSN)
+		"REDIS_URL="+h.env.redisURL, "TOPOLOGY_FILE="+topology, "POSTGRES_DSN="+h.env.engineDSN)
 	return err
 }
 

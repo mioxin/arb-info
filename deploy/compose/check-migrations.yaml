@@ -1,0 +1,6 @@
+# check-migrations.sh only: the server logs every statement and its duration
+# from the first start, when migrations/bootstrap/roles.sql runs, so that the
+# check can search the log for passwords.
+services:
+  postgres:
+    command: ["postgres", "-c", "log_statement=all", "-c", "log_min_duration_statement=0"]

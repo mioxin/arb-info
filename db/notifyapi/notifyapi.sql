@@ -1,4 +1,4 @@
--- Queries of the notify endpoints in the API process (role arb_app).
+-- Queries of the notify endpoints in the API process (role arb_api).
 
 -- name: InsertAudit :exec
 INSERT INTO arb.access_audit (actor_user_id, action, target, detail)

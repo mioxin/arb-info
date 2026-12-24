@@ -47,9 +47,10 @@ const (
 )
 
 type env struct {
-	appDSN, notifierDSN, natsURL, redisURL string
-	apiURL, telegramURL, webURL            string
-	bin, tokenFile, secretsFile            string
+	engineDSN, apiDSN, notifierDSN string
+	natsURL, redisURL              string
+	apiURL, telegramURL, webURL    string
+	bin, tokenFile, secretsFile    string
 	// topology has the stand's max_age_ms of 5 s; replayTopology is the
 	// same with 60 s, so that replayed events are still valid.
 	topology, replayTopology string
@@ -87,7 +88,7 @@ func loadEnv() (e env, err error) {
 		return e, err
 	}
 	for name, v := range map[string]*string{
-		"POSTGRES_DSN": &e.appDSN, "NOTIFIER_DSN": &e.notifierDSN, "NATS_URL": &e.natsURL, "REDIS_URL": &e.redisURL,
+		"ENGINE_DSN": &e.engineDSN, "API_DSN": &e.apiDSN, "NOTIFIER_DSN": &e.notifierDSN, "NATS_URL": &e.natsURL, "REDIS_URL": &e.redisURL,
 		"CHANNELS_API_URL": &e.apiURL, "CHANNELS_TELEGRAM_URL": &e.telegramURL, "CHANNELS_WEB_URL": &e.webURL,
 		"CHANNELS_BIN": &e.bin, "TELEGRAM_BOT_TOKEN_FILE": &e.tokenFile, "CHANNELS_SECRETS": &e.secretsFile,
 		"TOPOLOGY_FILE": &e.topology, "REPLAY_TOPOLOGY_FILE": &e.replayTopology, "CHANNELS_REPORT": &e.evidence,
@@ -118,7 +119,7 @@ type harness struct {
 	env    env
 	js     jetstream.JetStream
 	db     *pgxpool.Pool // arb_notifier: deliveries and the consumer offset
-	app    *pgxpool.Pool // arb_app: the audit, which arb_notifier cannot read
+	app    *pgxpool.Pool // arb_api: the audit, which arb_notifier cannot read
 	access *access.Service
 
 	engine, notifier *qaproc.Process
@@ -163,7 +164,7 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	app, err := pgxpool.New(ctx, e.appDSN)
+	app, err := pgxpool.New(ctx, e.apiDSN)
 	if err != nil {
 		return err
 	}

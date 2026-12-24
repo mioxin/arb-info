@@ -61,7 +61,8 @@ func (e *Error) Error() string {
 }
 
 // Reason is the error as stored in last_error columns: class and
-// description, at most 200 characters.
+// description, at most 200 bytes. The database refuses audit details of more
+// than 2 KiB (arb.record_notifier_audit), so the reason must stay short.
 func (e *Error) Reason() string { return truncate(e.Kind.String()+": "+e.Description, 200) }
 
 // RightsMissing reports a 4xx answer that says the bot lacks rights in

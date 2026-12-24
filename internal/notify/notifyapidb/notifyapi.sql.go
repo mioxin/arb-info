@@ -138,7 +138,7 @@ type InsertAuditParams struct {
 	Detail      []byte
 }
 
-// Queries of the notify endpoints in the API process (role arb_app).
+// Queries of the notify endpoints in the API process (role arb_api).
 func (q *Queries) InsertAudit(ctx context.Context, arg InsertAuditParams) error {
 	_, err := q.db.Exec(ctx, insertAudit,
 		arg.ActorUserID,

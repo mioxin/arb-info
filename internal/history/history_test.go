@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cockroachdb/apd/v3"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mioxin/arb-info/internal/engine"
@@ -40,29 +41,30 @@ func TestNetMoved(t *testing.T) {
 // go test runs packages in parallel. internal/projection uses the same key.
 const signalTablesLock = 7240501
 
-// testPool connects to ARB_TEST_POSTGRES_DSN: a disposable, migrated
+// testPool connects to ARB_TEST_ENGINE_DSN: a disposable, migrated
 // database whose signal tables the test clears. The fixtures' partition
 // synthetic_BTC starts fenced to epoch 1, the epoch of the fixtures.
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("ARB_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		t.Skip("ARB_TEST_POSTGRES_DSN not set")
+	dsn, adminDSN := os.Getenv("ARB_TEST_ENGINE_DSN"), os.Getenv("ARB_TEST_POSTGRES_ADMIN_DSN")
+	if dsn == "" || adminDSN == "" {
+		t.Skip("ARB_TEST_ENGINE_DSN and ARB_TEST_POSTGRES_ADMIN_DSN not set")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := pool.Acquire(ctx)
+	// The engine may not delete from every table; the superuser clears them.
+	admin, err := pgx.Connect(ctx, adminDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lock.Exec(ctx, `SELECT pg_advisory_lock($1)`, signalTablesLock); err != nil {
+	if _, err := admin.Exec(ctx, `SELECT pg_advisory_lock($1)`, signalTablesLock); err != nil {
 		t.Fatal(err)
 	}
 	clear := func() error {
-		_, err := pool.Exec(ctx,
+		_, err := admin.Exec(ctx,
 			`DELETE FROM arb.signal_events; DELETE FROM arb.signal_episodes;
 			 DELETE FROM arb.signal_history_gaps; DELETE FROM arb.signal_consumer_offsets;
 			 DELETE FROM arb.signal_partition_epochs`)
@@ -73,10 +75,10 @@ func testPool(t *testing.T) *pgxpool.Pool {
 		if err := clear(); err != nil {
 			t.Error(err)
 		}
-		if _, err := lock.Exec(ctx, `SELECT pg_advisory_unlock($1)`, signalTablesLock); err != nil {
+		if _, err := admin.Exec(ctx, `SELECT pg_advisory_unlock($1)`, signalTablesLock); err != nil {
 			t.Error(err)
 		}
-		lock.Release()
+		_ = admin.Close(ctx)
 		pool.Close()
 	})
 	if err := clear(); err != nil {

@@ -337,9 +337,10 @@ SET sender_state = 'disabled', sender_error = NULL, sender_checked_at = sqlc.arg
     rights_ok = false, rights_error = NULL
 WHERE id = 1;
 
--- name: InsertAudit :exec
-INSERT INTO arb.access_audit (actor_user_id, action, target, detail)
-VALUES (sqlc.narg(actor_user_id), sqlc.arg(action), sqlc.arg(target), sqlc.arg(detail));
+-- name: RecordAudit :exec
+-- The only way for arb_notifier to write the audit. The function (migration
+-- 00009) refuses any action but the notifier's own and derives the actor.
+SELECT arb.record_notifier_audit(sqlc.arg(action), sqlc.arg(target), sqlc.arg(detail));
 
 -- name: ConsumeBindingToken :one
 -- Consumes an unexpired, unused binding token of an enabled user with the

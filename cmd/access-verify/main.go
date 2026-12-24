@@ -32,22 +32,23 @@ import (
 )
 
 type env struct {
-	appDSN, adminDSN, natsURL, redisURL string
-	engineBin, apiBin, accessctlBin     string
-	topology, evidence                  string
-	compose                             []string
+	engineDSN, apiDSN, adminDSN     string
+	natsURL, redisURL               string
+	engineBin, apiBin, accessctlBin string
+	topology, evidence              string
+	compose                         []string
 }
 
 func loadEnv() (env, error) {
 	e := env{
-		appDSN: os.Getenv("POSTGRES_DSN"), adminDSN: os.Getenv("POSTGRES_ADMIN_DSN"),
+		engineDSN: os.Getenv("ENGINE_DSN"), apiDSN: os.Getenv("API_DSN"), adminDSN: os.Getenv("POSTGRES_ADMIN_DSN"),
 		natsURL: os.Getenv("NATS_URL"), redisURL: os.Getenv("REDIS_URL"),
 		engineBin: os.Getenv("ENGINE_BIN"), apiBin: os.Getenv("API_BIN"), accessctlBin: os.Getenv("ACCESSCTL_BIN"),
 		topology: os.Getenv("TOPOLOGY_FILE"), evidence: os.Getenv("EVIDENCE_DIR"),
 		compose: strings.Fields(os.Getenv("QA_COMPOSE")),
 	}
 	for name, v := range map[string]string{
-		"POSTGRES_DSN": e.appDSN, "POSTGRES_ADMIN_DSN": e.adminDSN, "NATS_URL": e.natsURL, "REDIS_URL": e.redisURL,
+		"ENGINE_DSN": e.engineDSN, "API_DSN": e.apiDSN, "POSTGRES_ADMIN_DSN": e.adminDSN, "NATS_URL": e.natsURL, "REDIS_URL": e.redisURL,
 		"ENGINE_BIN": e.engineBin, "API_BIN": e.apiBin, "ACCESSCTL_BIN": e.accessctlBin,
 		"TOPOLOGY_FILE": e.topology, "EVIDENCE_DIR": e.evidence, "QA_COMPOSE": os.Getenv("QA_COMPOSE"),
 	} {
@@ -142,13 +143,13 @@ func (h *harness) run(ctx context.Context) bool {
 func (h *harness) start(ctx context.Context) error {
 	var err error
 	if h.engine, err = h.spawn(ctx, "arbitrage-engine", h.env.engineBin, []string{
-		"NATS_URL=" + h.env.natsURL, "POSTGRES_DSN=" + h.env.appDSN,
+		"NATS_URL=" + h.env.natsURL, "POSTGRES_DSN=" + h.env.engineDSN,
 	}); err != nil {
 		return err
 	}
 	for i := range h.api {
 		if h.api[i], err = h.spawn(ctx, fmt.Sprintf("api-%d", i+1), h.env.apiBin, []string{
-			"POSTGRES_DSN=" + h.env.appDSN,
+			"POSTGRES_DSN=" + h.env.apiDSN,
 			// The harness is the trusted proxy: it names each client in
 			// X-Forwarded-For.
 			"API_TRUSTED_PROXIES=127.0.0.1/32",
