@@ -9,6 +9,15 @@ import (
 	"github.com/mioxin/arb-info/internal/topology"
 )
 
+func TestEngineOptionsRetention(t *testing.T) {
+	for configured, want := range map[time.Duration]time.Duration{0: 7 * 24 * time.Hour, time.Hour: time.Hour} {
+		o := EngineOptions{NATSURL: "nats://x", PostgresDSN: "postgres://x", RedisURL: "redis://x", Retention: configured}
+		if err := o.defaults(); err != nil || o.Retention != want {
+			t.Errorf("retention %s becomes %s (%v), want %s", configured, o.Retention, err, want)
+		}
+	}
+}
+
 func TestEngineOptionsDelayPartition(t *testing.T) {
 	tests := []struct {
 		name    string

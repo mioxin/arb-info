@@ -89,7 +89,7 @@ A soak is refused while `soak.updates_per_s` or `environment.region` is null.
 | 24 h at the admitted coverage | A continuous synthetic day with 40 markets on a throwaway cluster | The production cluster, and any live data, since no venue is admitted |
 | 100 WebSocket clients | 100 real streams through the ingress | 100 separate networks; loopback is kinder than the internet |
 | RPO of at most 1 h | Loss after destroying the cluster | Survival of the production backup store |
-| RTO of at most 4 h | A scripted rebuild with a one-day database | A 30-day database, which is estimated, and the production hardware |
+| RTO of at most 4 h | A scripted rebuild with a one-day database | A database with 7 days of signals, which is estimated, and the production hardware |
 | 99.5 % availability a month | That the probe works | The number |
 
 Source-to-receipt time and the share of usable clocks are constant on synthetic input. Reports mark them as not measured (synthetic).

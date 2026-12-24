@@ -8,7 +8,7 @@ Spec §4.3 keeps three kinds of market history:
 
 - L2 checkpoints plus deltas as compressed segments in S3-compatible object storage, kept for 24 hours, with a mandatory restore check (this stage);
 - per-second numeric series of prices, spreads and summary volumes in VictoriaMetrics, kept for 30 days (this stage);
-- detailed signals in PostgreSQL for 30 days (stage 6 already does this and prunes every 10 minutes).
+- detailed signals in PostgreSQL for 7 days (30 until stage 11; stage 6 already does this and prunes every 10 minutes).
 
 No venue feed is admitted yet: `docs/decisions/collector.md` leaves the live Binance dial pending permissions. Stage 7 therefore builds the archive, the metric aggregation and replay around a **feed interface**, and drives them with a deterministic **synthetic feed** inside `market-data`. That feed is also the first real book input of `arbitrage-engine` through `market-data` (`book.state.v1.<partition>` on NATS Core, as stage 6 expects). It is off unless `MARKET_FEEDS` is set, so the stage 6 harness keeps its own feeder. Live adapters plug into the same interface when a venue use is granted; plan items 8 and 11 rerun `make qa-replay` for each.
 
@@ -77,7 +77,7 @@ A ticker drives timer rotation and samples for silent seconds. Compression, hash
 
 - The pruner in `market-data` lists `l2/` every 5 minutes and deletes segments whose key time satisfies `open_ms + segment duration + 60 s slack < now − 24 h`, manifest first, then the object. Pruning by key needs no manifest reads and also removes objects whose manifest was never written. Data younger than 24 hours is never pruned; the overshoot is at most one segment duration + slack + prune interval (≈ 7 minutes with defaults).
 - VictoriaMetrics keeps 30 days (`-retentionPeriod=30d`, already in Compose).
-- PostgreSQL detailed signals keep 30 days (stage 6).
+- PostgreSQL detailed signals keep 7 days ([lifecycle.md](lifecycle.md)).
 
 ## Replay (#29)
 

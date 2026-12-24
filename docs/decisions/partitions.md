@@ -33,7 +33,7 @@ Collection is static as well. Within one deployment's feeds files, a venue marke
 | `arb.signal_partition_epochs` | the epoch history is fenced to per partition, with fenced counters (used by B2) |
 | `arb.signal_episodes.owner_epoch` | the epoch an episode was opened under, NULL for earlier releases (used by B2) |
 
-The partial index `signal_episodes_open_by_partition (partition, expires_at_ms) WHERE withdrawn_at_ms IS NULL` serves the raise-close in B2. It is built inside the migration transaction and blocks history writes while it builds. Episodes are pruned after 30 days, so the build is short, and the history consumer only stalls meanwhile.
+The partial index `signal_episodes_open_by_partition (partition, expires_at_ms) WHERE withdrawn_at_ms IS NULL` serves the raise-close in B2. It is built inside the migration transaction and blocks history writes while it builds. Episodes are pruned after 7 days, so the build is short, and the history consumer only stalls meanwhile.
 
 **Epochs follow the PostgreSQL clock.** Every claim, adoption, handover and bump sets `epoch = GREATEST(epoch + 1, PG clock in ms)`. Epochs therefore never decrease, and a database restored from a backup still hands out epochs above everything issued since. Only the PostgreSQL host's clock matters. The CHECK bounds epochs to `1..999999999999999`, below 2^53-1, so a JSON reader keeps them exact.
 

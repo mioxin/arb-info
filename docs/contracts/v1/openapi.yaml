@@ -34,7 +34,7 @@ paths:
         `after` to read the following page; a page never repeats a change of an earlier page. History is not a
         tail: changes committed while you page normally appear only on a new first page, and a change committed
         concurrently with a page may appear on a later page of the same pass or be missed by it. Read live
-        changes from the WebSocket stream. Changes are retained for 30 days by default.
+        changes from the WebSocket stream. Changes are retained for 7 days by default.
       parameters:
         - $ref: '#/components/parameters/after'
         - $ref: '#/components/parameters/limit'

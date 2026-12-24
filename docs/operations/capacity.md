@@ -144,7 +144,7 @@ A further run of 1 h at 2 updates/s gave the same: 132, 934 and 13 MB, growing e
 
 - The two sizes include indexes, the row of each signal and the tables of the notifier. Rows are calculated from the events; for the burst and the overload this assumes that the events history read were an average share. In the 1 h run they were also counted: in 58 minutes 37,304 rows of the 5 s rule were stored, against 37,600 calculated, and a row of the event table took 3.1 KB. The 2.4 KB were not checked by counting: at 2 updates/s openings and withdrawals are too few.
 - **Why signals flap at 1 update/s:** the venues of an asset update a quarter of a second apart, so the legs of most pairs are in turn 250 and 750 ms apart, and 500 ms are allowed. This predicts 36 withdrawals per second and 67 % of the expected signals published; measured were 38 and 64 %. An independent check fits too: four of six pairs would be current for 750 ms of each second and two always, which is 83 % current signals in REST answers; measured were 81 %. The recorded reasons were not read. At 2 updates/s the legs are at most 375 ms apart.
-- **30 days at the measured loads take 95 GB** (steady signals, 2 updates/s) **to 490 GB** (flapping, 1 update/s). The burst run lies at 320 GB with a third of its events lost, and at about 480 GB with all of them. These are extrapolations, not bounds: more open assets or more flapping need more. All have 3 of 10 assets open, except during the bursts. Which end real markets are near is not known.
+- **Signals are kept for 7 days. At the measured loads that takes 22 GB** (steady signals, 2 updates/s) **to 113 GB** (flapping, 1 update/s). The burst run lies at 75 GB with a third of its events lost, and at about 112 GB with all of them. The former 30 days would have taken 95 to 490 GB. The notifier still keeps its deliveries for 30 days; they are inside the measured sizes and were not measured apart, so the real need is somewhat higher. These are extrapolations, not bounds: more open assets or more flapping need more. All have 3 of 10 assets open, except during the bursts. Which end real markets are near is not known.
 - Storing an open signal less often than every 5 s helps only near the lower end. Against flapping, only fewer openings and withdrawals help, or fewer bytes for each.
 - **The signal stream keeps minutes, not an hour.** Its limit of 1 GiB holds 41 minutes at 1 update/s, 14 at 2, 9 at 3 and, calculated, 5.5 at 5. An event takes about 6 KB, at 1 update/s 4 KB, because withdrawals are small.
 
@@ -265,6 +265,6 @@ All functional runs named here used the full input of 10 assets; later ones use 
 - The three variants, the overload and the burst run each ran once. Times per event are derived from them, not measured directly.
 - The notifier ran at its cheapest: one rule per view, and nothing was sent.
 - 5 updates/s was never run. Its CPU is extrapolated from 2 and 3, and at 3 history and the notifier did less than their full work, so the real need is higher.
-- Storage at 3 updates/s comes from one 10-minute step, and the 30-day sizes extrapolate hours.
+- Storage at 3 updates/s comes from one 10-minute step, and the 7-day sizes extrapolate hours.
 - Late and merged book states had no counter on 2026-12-23. The 87 % of that overload is the only sign of them.
 - Nothing ran on Kubernetes.
