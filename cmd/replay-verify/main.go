@@ -164,10 +164,12 @@ func (h *harness) run(ctx context.Context) error {
 	time.Sleep(40 * time.Second)
 
 	log.Print("phase 2: object store stopped (25 s)")
+	// The store refuses uploads from the start of the stop, which can take
+	// 10 s, so an outage begins before the command and not after it.
+	outageStart := time.Now().UnixMilli()
 	if err := h.compose("stop", "s3"); err != nil {
 		return err
 	}
-	outageStart := time.Now().UnixMilli()
 	before := states.Load()
 	time.Sleep(25 * time.Second)
 	h.outageWhileWorking(md, engine, states.Load()-before)
@@ -180,10 +182,10 @@ func (h *harness) run(ctx context.Context) error {
 	time.Sleep(45 * time.Second)
 
 	log.Print("phase 4: SIGTERM with the object store down")
+	finalOutage := time.Now().UnixMilli()
 	if err := h.compose("stop", "s3"); err != nil {
 		return err
 	}
-	finalOutage := time.Now().UnixMilli()
 	time.Sleep(3 * time.Second)
 	runEnd := time.Now().UnixMilli()
 	exitErr, took := md.stop()
