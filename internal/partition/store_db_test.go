@@ -9,36 +9,49 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// testStore connects to ARB_TEST_POSTGRES_DSN (a disposable, migrated
-// database) and returns a unique prefix: the tests only touch their own
-// partitions, instances and sessions, and remove them afterwards. The
-// handover audit is append-only for the application role and keeps its
-// rows.
-func testStore(t *testing.T) (*Store, *pgxpool.Pool, string) {
+// testPool connects to a disposable, migrated database with the login in
+// the given variable.
+func testPool(t *testing.T, variable string) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("ARB_TEST_POSTGRES_DSN")
+	dsn := os.Getenv(variable)
 	if dsn == "" {
-		t.Skip("ARB_TEST_POSTGRES_DSN not set")
+		t.Skipf("%s not set", variable)
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// testStore returns the store of an engine and a unique prefix: the tests
+// only touch their own partitions, instances and sessions, and remove them
+// afterwards. The handover audit is append-only and keeps its rows.
+func testStore(t *testing.T) (*Store, *pgxpool.Pool, string) {
+	t.Helper()
+	pool, admin := testPool(t, "ARB_TEST_ENGINE_DSN"), testPool(t, "ARB_TEST_POSTGRES_ADMIN_DSN")
 	prefix := fmt.Sprintf("t%d-", time.Now().UnixNano())
 	t.Cleanup(func() {
 		ctx := context.Background()
-		if _, err := pool.Exec(ctx, `DELETE FROM arb.partition_assignments WHERE partition LIKE $1 || '%'`, prefix); err != nil {
+		if _, err := admin.Exec(ctx, `DELETE FROM arb.partition_assignments WHERE partition LIKE $1 || '%'`, prefix); err != nil {
 			t.Error(err)
 		}
 		if _, err := pool.Exec(ctx, `DELETE FROM arb.engine_sessions WHERE instance LIKE $1 || '%'`, prefix); err != nil {
 			t.Error(err)
 		}
-		pool.Close()
 	})
 	return NewStore(pool), pool, prefix
+}
+
+// operatorStore returns the store as partitionctl uses it.
+func operatorStore(t *testing.T) *Store {
+	t.Helper()
+	return NewStore(testPool(t, "ARB_TEST_OPERATOR_DSN"))
 }
 
 func pgNowMS(t *testing.T, pool *pgxpool.Pool) int64 {
@@ -105,6 +118,7 @@ func containsDiff(diffs []Diff, want Diff) bool {
 
 func TestEpochsFollowThePGClockAndNeverDecrease(t *testing.T) {
 	s, pool, pre := testStore(t)
+	op := operatorStore(t)
 	ctx := context.Background()
 	p, a, b := pre+"p", pre+"a", pre+"b"
 	if _, err := s.Seed(ctx, map[string]string{p: a}); err != nil {
@@ -128,7 +142,7 @@ func TestEpochsFollowThePGClockAndNeverDecrease(t *testing.T) {
 	}
 	step("claim", c.Epoch, at)
 	at = pgNowMS(t, pool)
-	e, err := s.Handover(ctx, p, a, b, false)
+	e, err := op.Handover(ctx, p, a, b, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +158,7 @@ func TestEpochsFollowThePGClockAndNeverDecrease(t *testing.T) {
 		t.Fatal(err)
 	}
 	last = at + 3_600_000
-	e, err = s.Bump(ctx, p)
+	e, err = op.Bump(ctx, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,12 +170,13 @@ func TestEpochsFollowThePGClockAndNeverDecrease(t *testing.T) {
 
 func TestHandoverGuards(t *testing.T) {
 	s, pool, pre := testStore(t)
+	op := operatorStore(t)
 	ctx := context.Background()
 	p, a, b, c := pre+"p", pre+"a", pre+"b", pre+"c"
 	if _, err := s.Seed(ctx, map[string]string{p: a}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Handover(ctx, p, a, b, false); !errors.Is(err, ErrTargetSilent) {
+	if _, err := op.Handover(ctx, p, a, b, false); !errors.Is(err, ErrTargetSilent) {
 		t.Fatalf("target without a heartbeat: %v", err)
 	}
 	if err := s.Heartbeat(ctx, pre+"sb", b, false); err != nil {
@@ -171,41 +186,106 @@ func TestHandoverGuards(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE arb.engine_sessions SET last_poll_at = clock_timestamp() - interval '6 seconds' WHERE session = $1`, pre+"sb"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Handover(ctx, p, a, b, false); !errors.Is(err, ErrTargetSilent) {
+	if _, err := op.Handover(ctx, p, a, b, false); !errors.Is(err, ErrTargetSilent) {
 		t.Fatalf("stale target: %v", err)
 	}
 	if err := s.Heartbeat(ctx, pre+"sb", b, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, to := range []string{"", a} {
-		if _, err := s.Handover(ctx, p, a, to, true); !errors.Is(err, ErrBadHandover) {
+		if _, err := op.Handover(ctx, p, a, to, true); !errors.Is(err, ErrBadHandover) {
 			t.Fatalf("handover to %q: %v", to, err)
 		}
 	}
-	if _, err := s.Handover(ctx, p, c, b, false); !errors.Is(err, ErrWrongOwner) {
+	if _, err := op.Handover(ctx, p, c, b, false); !errors.Is(err, ErrWrongOwner) {
 		t.Fatalf("wrong from: %v", err)
 	}
-	if _, err := s.Handover(ctx, p, a, c, true); err != nil {
+	if _, err := op.Handover(ctx, p, a, c, true); err != nil {
 		t.Fatalf("forced handover to a silent target: %v", err)
 	}
 	if got := row(t, s, p); got.Owner != c || got.Session != "" {
 		t.Fatalf("after handover: %+v", got)
 	}
-	if _, err := s.Bump(ctx, pre+"missing"); !errors.Is(err, ErrUnknownPartition) {
+	if _, err := op.Bump(ctx, pre+"missing"); !errors.Is(err, ErrUnknownPartition) {
 		t.Fatalf("bump of a missing partition: %v", err)
 	}
-	// The audit is append-only for the application role.
-	var forced bool
-	if err := pool.QueryRow(ctx, `SELECT forced FROM arb.partition_handovers WHERE partition = $1 ORDER BY id DESC LIMIT 1`, p).Scan(&forced); err != nil || !forced {
-		t.Fatalf("audit row: forced=%v %v", forced, err)
+	if _, err := op.Bump(ctx, p); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE arb.partition_handovers SET forced = false WHERE partition = $1`, p); err == nil {
-		t.Fatal("the application role rewrote the handover audit")
+	// The audit names the operator role for both.
+	var audit string
+	if err := testPool(t, "ARB_TEST_POSTGRES_ADMIN_DSN").QueryRow(ctx, `
+		SELECT string_agg(format('%s forced=%s by %s', action, forced, recorded_by), ', ' ORDER BY id)
+		FROM arb.partition_handovers WHERE partition = $1`, p).Scan(&audit); err != nil {
+		t.Fatal(err)
+	}
+	if want := "handover forced=t by arb_operator, bump forced=f by arb_operator"; audit != want {
+		t.Fatalf("audit %q, want %q", audit, want)
+	}
+}
+
+// TestRepairOfEpochAtTheMaximum follows the repair in db/privileges.md: an
+// engine can set the highest epoch the table accepts, and then neither a
+// claim nor partitionctl works until an operator lowers it.
+func TestRepairOfEpochAtTheMaximum(t *testing.T) {
+	s, engine, pre := testStore(t)
+	op := operatorStore(t)
+	ctx := context.Background()
+	p, a, b := pre+"p", pre+"a", pre+"b"
+	if _, err := s.Seed(ctx, map[string]string{p: a}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Exec(ctx, `UPDATE arb.partition_assignments SET epoch = 999999999999999 WHERE partition = $1`, p); err != nil {
+		t.Fatal(err)
+	}
+	_, bump := op.Bump(ctx, p)
+	_, handover := op.Handover(ctx, p, a, b, true)
+	_, _, claim := s.Claim(ctx, p, a, pre+"s")
+	for name, err := range map[string]error{"bump": bump, "handover": handover, "claim": claim} {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Errorf("%s: got %v, want SQLSTATE 23514", name, err)
+		}
+	}
+	if _, err := testPool(t, "ARB_TEST_OPERATOR_DSN").Exec(ctx,
+		`UPDATE arb.partition_assignments SET epoch = 1 WHERE partition = $1`, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := op.Bump(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Claim(ctx, p, a, pre+"s"); err != nil || !ok {
+		t.Fatalf("claim after the repair: %v %v", ok, err)
+	}
+}
+
+// TestEngineIsRefusedOperatorActions checks that an engine login can neither
+// move a partition nor bump it through the store, and that a refused attempt
+// leaves the row as it was.
+func TestEngineIsRefusedOperatorActions(t *testing.T) {
+	s, _, pre := testStore(t)
+	ctx := context.Background()
+	p, a := pre+"p", pre+"a"
+	if _, err := s.Seed(ctx, map[string]string{p: a}); err != nil {
+		t.Fatal(err)
+	}
+	before := row(t, s, p)
+	_, handover := s.Handover(ctx, p, a, pre+"b", true)
+	_, bump := s.Bump(ctx, p) // the epoch changes in the transaction that fails on its audit row
+	for name, err := range map[string]error{"handover": handover, "bump": bump} {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Errorf("%s: got %v, want SQLSTATE 42501", name, err)
+		}
+	}
+	if after := row(t, s, p); after != before {
+		t.Errorf("a refused action changed the row: %+v, was %+v", after, before)
 	}
 }
 
 func TestConcurrentHandoversHaveOneWinner(t *testing.T) {
 	s, _, pre := testStore(t)
+	op := operatorStore(t)
 	ctx := context.Background()
 	p, a := pre+"p", pre+"a"
 	if _, err := s.Seed(ctx, map[string]string{p: a}); err != nil {
@@ -216,7 +296,7 @@ func TestConcurrentHandoversHaveOneWinner(t *testing.T) {
 	errs := make([]error, n)
 	for i := range n {
 		wg.Go(func() {
-			_, errs[i] = s.Handover(ctx, p, a, fmt.Sprintf("%sto%d", pre, i), true)
+			_, errs[i] = op.Handover(ctx, p, a, fmt.Sprintf("%sto%d", pre, i), true)
 		})
 	}
 	wg.Wait()
@@ -390,6 +470,7 @@ func TestHeartbeatAges(t *testing.T) {
 // pull with a database time comparable to the claim's.
 func TestDisplacedSessionIsReported(t *testing.T) {
 	s, _, pre := testStore(t)
+	op := operatorStore(t)
 	ctx := context.Background()
 	p, a, b := pre+"p", pre+"a", pre+"b"
 	if _, err := s.Seed(ctx, map[string]string{p: a}); err != nil {
@@ -407,10 +488,10 @@ func TestDisplacedSessionIsReported(t *testing.T) {
 	if err := s.Heartbeat(ctx, pre+"sa", a, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Handover(ctx, p, a, b, true); err != nil {
+	if _, err := op.Handover(ctx, p, a, b, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Bump(ctx, p); err != nil { // a bump keeps the displaced session
+	if _, err := op.Bump(ctx, p); err != nil { // a bump keeps the displaced session
 		t.Fatal(err)
 	}
 	adopted, ok, err := s.Adopt(ctx, p, b, pre+"sb")
@@ -447,7 +528,7 @@ func TestDisplacedSessionIsReported(t *testing.T) {
 		t.Fatalf("adopt after a clean release: %+v %v %v", c, ok, err)
 	}
 	// A bump of a served row displaces its session; the owner's claim sees it.
-	if _, err := s.Bump(ctx, p); err != nil {
+	if _, err := op.Bump(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	if c, ok, err := s.Claim(ctx, p, b, pre+"sb3"); err != nil || !ok || c.PreviousSession != pre+"sb2" {

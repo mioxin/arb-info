@@ -14,7 +14,7 @@ cp deploy/topology/demo.json "$report/topology.json"
 source qa/ports.sh
 secret() { openssl rand -hex 16; }
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT
-export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
+export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_API_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret) QA_PG_OPERATOR_PASSWORD=$(secret)
 project="arb-qa-lifecycle-$$"
 compose=(docker compose -p "$project" -f qa/lifecycle/compose.yaml)
 
@@ -37,23 +37,33 @@ echo "== stack ($project) =="
 "${compose[@]}" run --rm --no-deps migrate > "$report/migrate.log" 2>&1
 echo "PASS stack"
 
-postgres_dsn="postgres://arb_app:$QA_PG_APP_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"
+dsn() { echo "postgres://$1:$2@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"; }
+engine_dsn=$(dsn arb_app "$QA_PG_APP_PASSWORD")
+api_dsn=$(dsn arb_api "$QA_PG_API_PASSWORD")
+admin_dsn=$(dsn arb "$QA_PG_ADMIN_PASSWORD")
 redis_url="redis://127.0.0.1:$QA_REDIS_PORT/0"
 
 echo "== store integration tests =="
 # They truncate the signal tables and flush Redis, so they run before the
-# scenarios on the same disposable stack.
-ARB_TEST_POSTGRES_DSN="$postgres_dsn" ARB_TEST_REDIS_URL="$redis_url" \
-    go test -race -count=1 ./internal/history/ ./internal/projection/ ./internal/partition/ 2>&1 | tee "$report/integration-tests.log"
+# scenarios on the same disposable stack. None may skip here.
+ARB_TEST_ENGINE_DSN="$engine_dsn" \
+ARB_TEST_OPERATOR_DSN=$(dsn arb_operator "$QA_PG_OPERATOR_PASSWORD") \
+ARB_TEST_POSTGRES_ADMIN_DSN="$admin_dsn" \
+ARB_TEST_REDIS_URL="$redis_url" \
+    go test -race -count=1 -v ./internal/history/ ./internal/projection/ ./internal/partition/ 2>&1 | tee "$report/integration-tests.log"
 test "${PIPESTATUS[0]}" -eq 0
+if grep -q -- '--- SKIP' "$report/integration-tests.log"; then
+    echo "store integration tests skipped" >&2
+    exit 1
+fi
 echo "PASS store integration tests"
 
 echo "== history read integration tests =="
 # GET /v1/history paging under concurrent inserts and the rare-view plan
 # check (EXPLAIN ANALYZE, recorded in the log). They add and delete their
-# own rows; the plan check needs the admin role to ANALYZE. None may skip.
-ARB_TEST_POSTGRES_DSN="$postgres_dsn" \
-ARB_TEST_POSTGRES_ADMIN_DSN="postgres://arb:$QA_PG_ADMIN_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable" \
+# own rows as the admin role, because the API only reads them. None may skip.
+ARB_TEST_API_DSN="$api_dsn" \
+ARB_TEST_POSTGRES_ADMIN_DSN="$admin_dsn" \
     go test -race -count=1 -v ./internal/api/ 2>&1 | tee "$report/history-tests.log"
 test "${PIPESTATUS[0]}" -eq 0
 if grep -q -- '--- SKIP' "$report/history-tests.log"; then
@@ -63,15 +73,16 @@ fi
 echo "PASS history read integration tests"
 
 echo "== notifier integration tests =="
-# The notifier's fenced consumer, outbox, role grants, leader election
+# The notifier's fenced consumer, outbox, leader election
 # (including SIGSTOP failover of real processes) and durable replay. They
 # clear the notifier tables and remove the SIGNALS stream when done, so the
 # scenarios below start from a clean stream; none of them may skip here.
 # notifyapi's tests clear the same tables and go test runs packages in
 # parallel, so they have their own step in qa/access/run.sh.
 mapfile -t notifier_packages < <(go list ./internal/notify/... | grep -v '/notifyapi$')
-ARB_TEST_POSTGRES_DSN="$postgres_dsn" \
-ARB_TEST_NOTIFIER_DSN="postgres://arb_notifier:$QA_PG_NOTIFIER_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable" \
+ARB_TEST_API_DSN="$api_dsn" \
+ARB_TEST_NOTIFIER_DSN=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD") \
+ARB_TEST_POSTGRES_ADMIN_DSN="$admin_dsn" \
 ARB_TEST_NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \
     go test -race -count=1 -v "${notifier_packages[@]}" 2>&1 | tee "$report/notifier-tests.log"
 test "${PIPESTATUS[0]}" -eq 0
@@ -83,7 +94,8 @@ echo "PASS notifier integration tests"
 
 echo "== lifecycle scenarios =="
 NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \
-POSTGRES_DSN="$postgres_dsn" \
+ENGINE_DSN="$engine_dsn" \
+API_DSN="$api_dsn" \
 REDIS_URL="$redis_url" \
 ENGINE_BIN=build/qa-lifecycle/arbitrage-engine \
 API_BIN=build/qa-lifecycle/api \

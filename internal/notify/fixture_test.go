@@ -22,19 +22,22 @@ import (
 )
 
 // The PostgreSQL tests need a disposable, migrated database with both
-// runtime roles: ARB_TEST_POSTGRES_DSN logs in as arb_app (the API side),
-// ARB_TEST_NOTIFIER_DSN as arb_notifier. They clear the notifier tables, so
-// they run one at a time (no t.Parallel) in this package only.
+// roles: ARB_TEST_API_DSN logs in as arb_api, ARB_TEST_NOTIFIER_DSN as
+// arb_notifier. They clear the notifier tables as the superuser
+// (ARB_TEST_POSTGRES_ADMIN_DSN), because the notifier may not delete from all
+// of them, so they run one at a time (no t.Parallel) in this package only.
 type fixture struct {
-	app, db *pgxpool.Pool // arb_app, arb_notifier
+	app, db *pgxpool.Pool // arb_api, arb_notifier
+	admin   *pgxpool.Pool
 	cfg     Config
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	appDSN, notifierDSN := os.Getenv("ARB_TEST_POSTGRES_DSN"), os.Getenv("ARB_TEST_NOTIFIER_DSN")
-	if appDSN == "" || notifierDSN == "" {
-		t.Skip("ARB_TEST_POSTGRES_DSN and ARB_TEST_NOTIFIER_DSN not set")
+	appDSN, notifierDSN := os.Getenv("ARB_TEST_API_DSN"), os.Getenv("ARB_TEST_NOTIFIER_DSN")
+	adminDSN := os.Getenv("ARB_TEST_POSTGRES_ADMIN_DSN")
+	if appDSN == "" || notifierDSN == "" || adminDSN == "" {
+		t.Skip("ARB_TEST_API_DSN, ARB_TEST_NOTIFIER_DSN and ARB_TEST_POSTGRES_ADMIN_DSN not set")
 	}
 	ctx := context.Background()
 	f := &fixture{cfg: Config{PostgresDSN: notifierDSN, NATSURL: os.Getenv("ARB_TEST_NATS_URL"), AckWait: DefaultAckWait}}
@@ -47,6 +50,10 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(f.db.Close)
+	if f.admin, err = pgxpool.New(ctx, adminDSN); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.admin.Close)
 	f.clear(t)
 	t.Cleanup(func() { f.clear(t) })
 	return f
@@ -56,7 +63,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) clear(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := f.db.Exec(ctx, `DELETE FROM arb.notify_deliveries; DELETE FROM arb.notify_rule_state;
+	if _, err := f.admin.Exec(ctx, `DELETE FROM arb.notify_deliveries; DELETE FROM arb.notify_rule_state;
 		DELETE FROM arb.notify_consumer_offset; DELETE FROM arb.notify_partition_epochs;
 		DELETE FROM arb.notify_stream_gaps; DELETE FROM arb.channel_memberships;
 		UPDATE arb.telegram_bindings SET state = 'revoked' WHERE state <> 'revoked';

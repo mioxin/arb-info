@@ -10,18 +10,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// testService connects to ARB_TEST_POSTGRES_DSN, a disposable migrated
+// testService connects to ARB_TEST_API_DSN, a disposable migrated
 // database. Tests use fresh usernames, so they need no cleanup.
 func testService(t *testing.T) (*Service, *pgxpool.Pool) {
 	t.Helper()
-	dsn := os.Getenv("ARB_TEST_POSTGRES_DSN")
+	dsn := os.Getenv("ARB_TEST_API_DSN")
 	if dsn == "" {
-		t.Skip("ARB_TEST_POSTGRES_DSN not set")
+		t.Skip("ARB_TEST_API_DSN not set")
 	}
 	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
@@ -275,24 +274,6 @@ func TestLastAdminCannotBeDisabled(t *testing.T) {
 	}
 	if err := s.DisableUser(t.Context(), a.UserID, a.UserID); err != nil {
 		t.Fatalf("disable one of two admins: %v", err)
-	}
-}
-
-func TestAuditIsAppendOnly(t *testing.T) {
-	_, pool := testService(t)
-	var role string
-	if err := pool.QueryRow(t.Context(), `SELECT current_user`).Scan(&role); err != nil {
-		t.Fatal(err)
-	}
-	if role != "arb_app" {
-		t.Skipf("connected as %s, not the application role", role)
-	}
-	for _, stmt := range []string{`UPDATE arb.access_audit SET action = 'x'`, `DELETE FROM arb.access_audit`} {
-		_, err := pool.Exec(t.Context(), stmt)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-			t.Errorf("%s: %v, want insufficient privilege", stmt, err)
-		}
 	}
 }
 

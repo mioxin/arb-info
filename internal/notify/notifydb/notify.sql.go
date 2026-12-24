@@ -632,28 +632,6 @@ func (q *Queries) FinishDelivery(ctx context.Context, arg FinishDeliveryParams) 
 	return result.RowsAffected(), nil
 }
 
-const insertAudit = `-- name: InsertAudit :exec
-INSERT INTO arb.access_audit (actor_user_id, action, target, detail)
-VALUES ($1, $2, $3, $4)
-`
-
-type InsertAuditParams struct {
-	ActorUserID pgtype.UUID
-	Action      string
-	Target      string
-	Detail      []byte
-}
-
-func (q *Queries) InsertAudit(ctx context.Context, arg InsertAuditParams) error {
-	_, err := q.db.Exec(ctx, insertAudit,
-		arg.ActorUserID,
-		arg.Action,
-		arg.Target,
-		arg.Detail,
-	)
-	return err
-}
-
 const insertDelivery = `-- name: InsertDelivery :execrows
 INSERT INTO arb.notify_deliveries (
     rule_id, rule_version, route_key, episode_id, arming_revision, payload_revision,
@@ -1012,6 +990,23 @@ func (q *Queries) RecentlyAttempted(ctx context.Context, arg RecentlyAttemptedPa
 	var attempted bool
 	err := row.Scan(&attempted)
 	return attempted, err
+}
+
+const recordAudit = `-- name: RecordAudit :exec
+SELECT arb.record_notifier_audit($1, $2, $3)
+`
+
+type RecordAuditParams struct {
+	Action string
+	Target string
+	Detail []byte
+}
+
+// The only way for arb_notifier to write the audit. The function (migration
+// 00009) refuses any action but the notifier's own and derives the actor.
+func (q *Queries) RecordAudit(ctx context.Context, arg RecordAuditParams) error {
+	_, err := q.db.Exec(ctx, recordAudit, arg.Action, arg.Target, arg.Detail)
+	return err
 }
 
 const recordFenced = `-- name: RecordFenced :exec

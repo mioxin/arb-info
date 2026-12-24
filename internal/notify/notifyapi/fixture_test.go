@@ -35,7 +35,7 @@ func demoTopology(t testing.TB) topology.Config {
 }
 
 // fixture serves the notify routes behind the real access checks on a
-// disposable, migrated database. ARB_TEST_POSTGRES_DSN logs in as arb_app,
+// disposable, migrated database. ARB_TEST_API_DSN logs in as arb_api,
 // the role the API runs as, so a missing or excessive grant shows;
 // ARB_TEST_NOTIFIER_DSN logs in as arb_notifier and plays the notifier.
 // The tests clear the notify tables, so they run one at a time.
@@ -56,9 +56,9 @@ func newFixture(t *testing.T) *fixture {
 // unless a test sets them.
 func newFixtureWith(t *testing.T, adjust func(*Config)) *fixture {
 	t.Helper()
-	appDSN, notifierDSN := os.Getenv("ARB_TEST_POSTGRES_DSN"), os.Getenv("ARB_TEST_NOTIFIER_DSN")
+	appDSN, notifierDSN := os.Getenv("ARB_TEST_API_DSN"), os.Getenv("ARB_TEST_NOTIFIER_DSN")
 	if appDSN == "" || notifierDSN == "" {
-		t.Skip("ARB_TEST_POSTGRES_DSN and ARB_TEST_NOTIFIER_DSN not set")
+		t.Skip("ARB_TEST_API_DSN and ARB_TEST_NOTIFIER_DSN not set")
 	}
 	connect := func(dsn, role string) *pgxpool.Pool {
 		pool, err := pgxpool.New(context.Background(), dsn)
@@ -72,7 +72,7 @@ func newFixtureWith(t *testing.T, adjust func(*Config)) *fixture {
 		}
 		return pool
 	}
-	f := &fixture{app: connect(appDSN, "arb_app"), notifier: connect(notifierDSN, "arb_notifier"), logs: &bytes.Buffer{}}
+	f := &fixture{app: connect(appDSN, "arb_api"), notifier: connect(notifierDSN, "arb_notifier"), logs: &bytes.Buffer{}}
 	logger := slog.New(slog.NewTextHandler(f.logs, nil))
 	reads, err := pgxpool.NewWithConfig(context.Background(), api.LogPoolConfig(f.app.Config()))
 	if err != nil {

@@ -29,25 +29,27 @@ import (
 )
 
 type env struct {
-	natsURL, postgresDSN, redisURL string
-	engineBin, apiBin, topology    string
-	compose                        []string
-	evidence                       string
+	natsURL, redisURL           string
+	engineDSN, apiDSN           string
+	engineBin, apiBin, topology string
+	compose                     []string
+	evidence                    string
 }
 
 func loadEnv() (env, error) {
 	e := env{
-		natsURL:     os.Getenv("NATS_URL"),
-		postgresDSN: os.Getenv("POSTGRES_DSN"),
-		redisURL:    os.Getenv("REDIS_URL"),
-		engineBin:   os.Getenv("ENGINE_BIN"),
-		apiBin:      os.Getenv("API_BIN"),
-		topology:    os.Getenv("TOPOLOGY_FILE"),
-		compose:     strings.Fields(os.Getenv("QA_COMPOSE")),
-		evidence:    os.Getenv("EVIDENCE_DIR"),
+		natsURL:   os.Getenv("NATS_URL"),
+		engineDSN: os.Getenv("ENGINE_DSN"),
+		apiDSN:    os.Getenv("API_DSN"),
+		redisURL:  os.Getenv("REDIS_URL"),
+		engineBin: os.Getenv("ENGINE_BIN"),
+		apiBin:    os.Getenv("API_BIN"),
+		topology:  os.Getenv("TOPOLOGY_FILE"),
+		compose:   strings.Fields(os.Getenv("QA_COMPOSE")),
+		evidence:  os.Getenv("EVIDENCE_DIR"),
 	}
 	for name, v := range map[string]string{
-		"NATS_URL": e.natsURL, "POSTGRES_DSN": e.postgresDSN, "REDIS_URL": e.redisURL,
+		"NATS_URL": e.natsURL, "ENGINE_DSN": e.engineDSN, "API_DSN": e.apiDSN, "REDIS_URL": e.redisURL,
 		"ENGINE_BIN": e.engineBin, "API_BIN": e.apiBin, "TOPOLOGY_FILE": e.topology, "EVIDENCE_DIR": e.evidence,
 	} {
 		if v == "" {
@@ -112,11 +114,11 @@ func newHarness(ctx context.Context, e env) (*harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	pool, err := pgxpool.New(ctx, e.postgresDSN)
+	pool, err := pgxpool.New(ctx, e.engineDSN)
 	if err != nil {
 		return nil, err
 	}
-	key, err := seedReader(ctx, pool)
+	key, err := seedReader(ctx, e.apiDSN)
 	if err != nil {
 		return nil, fmt.Errorf("seed API reader: %w", err)
 	}
@@ -125,7 +127,12 @@ func newHarness(ctx context.Context, e env) (*harness, error) {
 
 // seedReader creates a member with the api grant and a read key through
 // the access service, as an invitation and a web session would.
-func seedReader(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+func seedReader(ctx context.Context, apiDSN string) (string, error) {
+	pool, err := pgxpool.New(ctx, apiDSN)
+	if err != nil {
+		return "", err
+	}
+	defer pool.Close()
 	svc := access.NewService(pool, access.Config{})
 	inv, err := svc.CreateInvitation(ctx, pgtype.UUID{}, access.RoleMember, []string{access.GrantAPI}, time.Hour)
 	if err != nil {

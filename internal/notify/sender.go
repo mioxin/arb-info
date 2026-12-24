@@ -128,7 +128,7 @@ func recordSenderState(ctx context.Context, q *notifydb.Queries, state, reason s
 	if err != nil {
 		return err
 	}
-	return q.InsertAudit(ctx, notifydb.InsertAuditParams{Action: action, Target: "telegram", Detail: detail})
+	return q.RecordAudit(ctx, notifydb.RecordAuditParams{Action: action, Target: "telegram", Detail: detail})
 }
 
 // run dispatches on every wake and every outboxTick until ctx ends, then

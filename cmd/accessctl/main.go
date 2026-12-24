@@ -1,5 +1,6 @@
 // Command accessctl bootstraps and repairs access from the operator's shell
-// with the database credentials in POSTGRES_DSN:
+// with the database credentials in POSTGRES_DSN, those of arb_api
+// (db/privileges.md):
 //
 //	accessctl invite -role admin -grants api,bot,channel -ttl 24h
 //

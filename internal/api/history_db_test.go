@@ -21,50 +21,54 @@ import (
 	"github.com/mioxin/arb-info/internal/api/apidb"
 )
 
-// historyPool connects to ARB_TEST_POSTGRES_DSN, a disposable migrated
-// database, with the production log pool settings. Rows use a fresh
-// run prefix and are deleted afterwards, so other tests' rows do not
-// matter.
-func historyPool(t *testing.T) (*pgxpool.Pool, string) {
+// historyPool connects to ARB_TEST_API_DSN, a disposable migrated
+// database, with the production log pool settings. The API only reads the
+// history, so the rows are written through the second pool, the superuser's.
+// They use a fresh run prefix and are deleted afterwards, so other tests'
+// rows do not matter.
+func historyPool(t *testing.T) (pool, admin *pgxpool.Pool, run string) {
 	t.Helper()
-	dsn := os.Getenv("ARB_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		t.Skip("ARB_TEST_POSTGRES_DSN not set")
+	dsn, adminDSN := os.Getenv("ARB_TEST_API_DSN"), os.Getenv("ARB_TEST_POSTGRES_ADMIN_DSN")
+	if dsn == "" || adminDSN == "" {
+		t.Skip("ARB_TEST_API_DSN and ARB_TEST_POSTGRES_ADMIN_DSN not set")
 	}
 	base, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := pgxpool.NewWithConfig(context.Background(), LogPoolConfig(base))
-	if err != nil {
+	if pool, err = pgxpool.NewWithConfig(context.Background(), LogPoolConfig(base)); err != nil {
 		t.Fatal(err)
 	}
-	run := "t" + strings.ToLower(rand.Text()[:10])
+	if admin, err = pgxpool.New(context.Background(), adminDSN); err != nil {
+		t.Fatal(err)
+	}
+	run = "t" + strings.ToLower(rand.Text()[:10])
 	t.Cleanup(func() {
 		ctx := context.Background()
 		for _, table := range []string{"arb.signal_events", "arb.signal_episodes"} {
-			if _, err := pool.Exec(ctx, "DELETE FROM "+table+" WHERE episode_id LIKE $1", run+".%"); err != nil {
+			if _, err := admin.Exec(ctx, "DELETE FROM "+table+" WHERE episode_id LIKE $1", run+".%"); err != nil {
 				t.Errorf("cleanup %s: %v", table, err)
 			}
 		}
+		admin.Close()
 		pool.Close()
 	})
-	return pool, run
+	return pool, admin, run
 }
 
 // insertEpisodes adds count episodes of one view, each with revisions
 // events recorded at base + i ms (revision r of episode i at base + i ms +
 // r µs).
-func insertEpisodes(t *testing.T, pool *pgxpool.Pool, prefix, preset string, count, revisions int, base time.Time) {
+func insertEpisodes(t *testing.T, admin *pgxpool.Pool, prefix, preset string, count, revisions int, base time.Time) {
 	t.Helper()
-	_, err := pool.Exec(t.Context(), `
+	_, err := admin.Exec(t.Context(), `
 		INSERT INTO arb.signal_episodes (episode_id, partition, preset_version, requested_quote, last_revision, expires_at_ms)
 		SELECT $1 || '.' || lpad(i::text, 6, '0'), 'synthetic_BTC', $2, '100', $3, 0
 		FROM generate_series(1, $4::int) AS i`, prefix, preset, revisions, count)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = pool.Exec(t.Context(), `
+	_, err = admin.Exec(t.Context(), `
 		INSERT INTO arb.signal_events (episode_id, revision, event_type, epoch, partition, stream_seq, event_time_ms, payload, recorded_at)
 		SELECT e, r, 'signal.withdraw.v1', '1', 'synthetic_BTC', 1, 0,
 		       jsonb_build_object('type', 'signal.withdraw.v1', 'episode_id', e, 'revision', r),
@@ -105,13 +109,13 @@ func readPage(t *testing.T, h http.Handler, q url.Values) ([]change, *string, in
 // (which sort before the first page) never show up behind the token
 // (single writer here; with concurrent writers only "never twice" holds).
 func TestHistoryPagingUnderConcurrentInserts(t *testing.T) {
-	pool, run := historyPool(t)
+	pool, admin, run := historyPool(t)
 	h := NewHistory(apidb.New(pool), nil)
 	preset := run + "-page"
 	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Millisecond)
-	insertEpisodes(t, pool, run+".a", preset, 10, 3, base)
+	insertEpisodes(t, admin, run+".a", preset, 10, 3, base)
 	// Two changes recorded at the same instant are ordered by episode ID.
-	if _, err := pool.Exec(t.Context(), `UPDATE arb.signal_events SET recorded_at = $2
+	if _, err := admin.Exec(t.Context(), `UPDATE arb.signal_events SET recorded_at = $2
 		WHERE episode_id IN ($1 || '.a.000004', $1 || '.a.000005') AND revision = 2`, run, base.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -132,8 +136,8 @@ func TestHistoryPagingUnderConcurrentInserts(t *testing.T) {
 			break
 		}
 		// A newer change of a known and of a new episode, between pages.
-		insertEpisodes(t, pool, fmt.Sprintf("%s.n%02d", run, page), preset, 1, 1, time.Now().UTC())
-		if _, err := pool.Exec(t.Context(), `
+		insertEpisodes(t, admin, fmt.Sprintf("%s.n%02d", run, page), preset, 1, 1, time.Now().UTC())
+		if _, err := admin.Exec(t.Context(), `
 			INSERT INTO arb.signal_events (episode_id, revision, event_type, epoch, partition, stream_seq, event_time_ms, payload)
 			VALUES ($1, $2::bigint, 'signal.withdraw.v1', '1', 'synthetic_BTC', 1, 0,
 			        jsonb_build_object('type', 'signal.withdraw.v1', 'episode_id', $1::text, 'revision', $2::bigint))`,
@@ -257,20 +261,11 @@ func explain(t *testing.T, q interface {
 // without signal_episodes_view is recorded too, as the measured reason
 // for that index.
 func TestHistoryRareViewPlan(t *testing.T) {
-	adminDSN := os.Getenv("ARB_TEST_POSTGRES_ADMIN_DSN")
-	if adminDSN == "" {
-		t.Skip("ARB_TEST_POSTGRES_ADMIN_DSN not set (needed to ANALYZE)")
-	}
-	pool, run := historyPool(t)
+	pool, admin, run := historyPool(t)
 	base := time.Now().Add(-2 * time.Hour).UTC()
-	insertEpisodes(t, pool, run+".c", run+"-common", 10_000, 1, base)
-	insertEpisodes(t, pool, run+".r", run+"-rare", 1, 3, base)
+	insertEpisodes(t, admin, run+".c", run+"-common", 10_000, 1, base)
+	insertEpisodes(t, admin, run+".r", run+"-rare", 1, 3, base)
 
-	admin, err := pgx.Connect(t.Context(), adminDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close(context.Background())
 	if _, err := admin.Exec(t.Context(), "ANALYZE arb.signal_episodes, arb.signal_events"); err != nil {
 		t.Fatal(err)
 	}

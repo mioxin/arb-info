@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -69,98 +66,6 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if _, err := LoadConfig(env(map[string]string{"NATS_URL": "nats://x"})); err == nil {
 		t.Fatal("missing DSN accepted")
-	}
-}
-
-// TestRolePrivileges checks the grant matrix of migration 00007 in both
-// directions. Every denial must be SQLSTATE 42501, so a missing table or
-// column cannot pass as one; the allowed statements run in a rolled-back
-// transaction.
-func TestRolePrivileges(t *testing.T) {
-	f := newFixture(t)
-	user := f.user(t)
-	denied := map[string][]string{
-		"arb_notifier": {
-			`SELECT password_hash FROM arb.users`,
-			`SELECT * FROM arb.sessions`,
-			`SELECT * FROM arb.api_keys`,
-			`SELECT * FROM arb.partition_assignments`,
-			`SELECT * FROM arb.signal_events`,
-			`INSERT INTO arb.notify_rules (target, preset_version, requested_quote, metric, threshold) VALUES ('channel', 'p', 'q', 'return_pct', 1)`,
-			`UPDATE arb.notify_rules SET enabled = false`,
-			`DELETE FROM arb.notify_rules`,
-			`UPDATE arb.telegram_settings SET channel_chat_id = 1`,
-			`UPDATE arb.telegram_settings SET updated_by = NULL`,
-			`UPDATE arb.telegram_settings SET updated_at = now()`,
-		},
-		"arb_app": {
-			`INSERT INTO arb.notify_deliveries (rule_id, rule_version, route_key, episode_id, arming_revision, payload_revision, target, payload, calculated_at_ms, expires_at_ms, min_remaining_ms) VALUES (gen_random_uuid(), 1, 'r', 'e', 1, 1, 'channel', '{}', 0, 0, 0)`,
-			`UPDATE arb.notify_deliveries SET state = 'sent'`,
-			`INSERT INTO arb.notify_consumer_offset VALUES ('notifier', 1)`,
-			`UPDATE arb.notify_consumer_offset SET stream_seq = 1`,
-			`DELETE FROM arb.notify_consumer_offset`,
-			`INSERT INTO arb.notify_partition_epochs (partition, epoch) VALUES ('BTC', 1)`,
-			`UPDATE arb.notify_partition_epochs SET epoch = 1`,
-			`DELETE FROM arb.notify_partition_epochs`,
-			`INSERT INTO arb.notify_stream_gaps (from_seq, to_seq, lost_count) VALUES (1, 1, 1)`,
-			`UPDATE arb.notify_stream_gaps SET lost_count = 1`,
-			`DELETE FROM arb.notify_stream_gaps`,
-			`INSERT INTO arb.notify_rule_state (rule_id, episode_id, rule_version, route_key, partition, owner_epoch, last_revision, above) VALUES (gen_random_uuid(), 'e', 1, 'r', 'p', 1, 1, true)`,
-			`UPDATE arb.notify_rule_state SET above = false`,
-			`DELETE FROM arb.notify_rule_state`,
-			`UPDATE arb.telegram_binding_tokens SET consumed_at = now()`,
-			`INSERT INTO arb.telegram_bindings (user_id, telegram_user_id, chat_id, state) VALUES (gen_random_uuid(), 1, 1, 'active')`,
-			`DELETE FROM arb.telegram_bindings`,
-			`UPDATE arb.channel_memberships SET state = 'member'`,
-			`DELETE FROM arb.channel_memberships`,
-			fmt.Sprintf(`INSERT INTO arb.channel_memberships (user_id, telegram_user_id, state) VALUES ('%s', 1, 'member')`, user.String()),
-			`UPDATE arb.telegram_settings SET rights_ok = true`,
-			`UPDATE arb.telegram_settings SET rights = '{}'`,
-			`UPDATE arb.telegram_settings SET rights_error = NULL`,
-			`UPDATE arb.telegram_settings SET rights_checked_at = now()`,
-			`UPDATE arb.telegram_settings SET sender_state = 'running'`,
-			`UPDATE arb.telegram_settings SET sender_error = NULL`,
-			`UPDATE arb.telegram_settings SET sender_checked_at = now()`,
-			`UPDATE arb.telegram_settings SET channel_title = 'x'`,
-			`SELECT nextval('arb.notify_deliveries_delivery_id_seq')`,
-			`SELECT nextval('arb.notify_stream_gaps_id_seq')`,
-			`SELECT nextval('arb.channel_memberships_membership_id_seq')`,
-		},
-	}
-	allowed := map[string][]string{
-		"arb_notifier": {
-			`SELECT user_id, username, disabled_at FROM arb.users`,
-			`SELECT * FROM arb.grants`,
-			`SELECT * FROM arb.notify_rules`,
-			`UPDATE arb.telegram_settings SET rights_ok = true, sender_state = 'running', channel_title = 'x'`,
-			`UPDATE arb.telegram_binding_tokens SET consumed_at = now()`,
-			`INSERT INTO arb.access_audit (action, target) VALUES ('test', 'privileges')`,
-		},
-		"arb_app": {
-			`SELECT * FROM arb.notify_deliveries`,
-			`UPDATE arb.telegram_settings SET channel_chat_id = 1, updated_at = now()`,
-			`UPDATE arb.telegram_bindings SET state = 'revoked', updated_at = now()`,
-			fmt.Sprintf(`INSERT INTO arb.channel_memberships (user_id, telegram_user_id) VALUES ('%s', 1)`, user.String()),
-			`INSERT INTO arb.notify_rules (target, preset_version, requested_quote, metric, threshold) VALUES ('channel', 'p', 'q', 'return_pct', 1)`,
-		},
-	}
-	for role, db := range map[string]*pgxpool.Pool{"arb_notifier": f.db, "arb_app": f.app} {
-		for _, stmt := range denied[role] {
-			t.Run(role+" denied: "+stmt, func(t *testing.T) {
-				err := inRollback(t, db, stmt)
-				var pgErr *pgconn.PgError
-				if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-					t.Fatalf("got %v, want SQLSTATE 42501", err)
-				}
-			})
-		}
-		for _, stmt := range allowed[role] {
-			t.Run(role+" allowed: "+stmt, func(t *testing.T) {
-				if err := inRollback(t, db, stmt); err != nil {
-					t.Fatal(err)
-				}
-			})
-		}
 	}
 }
 
@@ -332,19 +237,6 @@ func TestNotifierFailover(t *testing.T) {
 	if b.status(t).Role != "leader" {
 		t.Fatal("b lost the lead")
 	}
-}
-
-// inRollback runs one statement in a transaction that is rolled back.
-func inRollback(t *testing.T, db *pgxpool.Pool, stmt string) error {
-	t.Helper()
-	ctx := t.Context()
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, err = tx.Exec(ctx, stmt)
-	return err
 }
 
 func (f *fixture) offset(t *testing.T) uint64 {

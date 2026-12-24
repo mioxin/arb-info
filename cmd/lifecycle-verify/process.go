@@ -26,12 +26,12 @@ func (h *harness) spawn(ctx context.Context, name, bin string, extra []string) (
 func (h *harness) startEngine(ctx context.Context, extra []string) (*qaproc.Process, error) {
 	env := append([]string{
 		"NATS_URL=" + h.env.natsURL,
-		"POSTGRES_DSN=" + h.env.postgresDSN,
+		"POSTGRES_DSN=" + h.env.engineDSN,
 		"CONSUMER_ACK_WAIT=2s",
 	}, extra...)
 	return h.spawn(ctx, "arbitrage-engine", h.env.engineBin, env)
 }
 
 func (h *harness) startAPI(ctx context.Context) (*qaproc.Process, error) {
-	return h.spawn(ctx, "api", h.env.apiBin, []string{"POSTGRES_DSN=" + h.env.postgresDSN})
+	return h.spawn(ctx, "api", h.env.apiBin, []string{"POSTGRES_DSN=" + h.env.apiDSN})
 }

@@ -1,7 +1,7 @@
 // Package notifyapi serves the notify endpoints of the API process: the
 // Telegram binding, alert rules, the delivery log, channel access and
 // their admin side (docs/contracts/v1/README.md, "Notifier"). It works on
-// PostgreSQL alone, as arb_app: it never holds the bot token and never
+// PostgreSQL alone, as arb_api: it never holds the bot token and never
 // calls Telegram. The notifier acts on what is stored here and re-checks
 // grants, bindings and rules before every effect.
 package notifyapi

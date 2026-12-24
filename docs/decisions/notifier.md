@@ -21,7 +21,10 @@ Status: task #40 implemented. Part 1 (PR A): schema, the `arb_notifier` role, th
 | `notify_rule_state` key `(rule_id, episode_id)` | `(episode_id, rule_id)` | Every query on the table filters by episode; the key now serves the per-upsert lookup and the withdrawal close. |
 | `arb_app`: SELECT, INSERT, UPDATE of admin columns on `telegram_settings` | no INSERT | The migration seeds the singleton row, so the API only updates its own columns. This is stricter than the matrix. |
 | `arb_app` privileges start from nothing on the new tables | also no privileges on their identity sequences | 00002's default privileges grant sequence USAGE as well. Identity inserts need no sequence privilege. |
+| The notifier inserts its audit rows itself | since migration 00009 it calls `arb.record_notifier_audit`, and has no right on `access_audit` | The function accepts only the notifier's own actions and derives the actor from the action, so a taken-over notifier cannot forge the rows of an admin or of the API. |
 | Wake the sender after every successful `Tx` | wake only after a commit that inserted or refreshed a delivery | Narrower, and still strictly after the commit: other commits change nothing to send. |
+
+The two `arb_app` rows describe migration 00007. Since migration 00009 the API logs in as `arb_api` with the same rights on the notifier's tables, and `arb_app`, now the engine's role alone, has none. The current rights are in `db/privileges.md`.
 
 ## Part 2: the Telegram side (PR B)
 
@@ -129,7 +132,7 @@ The alert text is plain text: asset, venues, view, net profit, return, data and 
 
 ## Part 3: the notify API (PR C2, task #41)
 
-`internal/notify/notifyapi` serves the binding, channel, rule and delivery endpoints in the `api` process as `arb_app`, with exactly the grants of migration 00007. The API never reads the bot token and never calls Telegram: it writes requests to the database and the notifier acts on them. The endpoints are listed in `docs/contracts/v1/README.md`, "Notify endpoints".
+`internal/notify/notifyapi` serves the binding, channel, rule and delivery endpoints in the `api` process as `arb_api`, with only the rights listed in `db/privileges.md`. The API never reads the bot token and never calls Telegram: it writes requests to the database and the notifier acts on them. The endpoints are listed in `docs/contracts/v1/README.md`, "Notify endpoints".
 
 ### Decisions
 
@@ -295,7 +298,7 @@ Three earlier attempts did not finish: in two a wait for the person ran out, in 
 1. Remove the channel members the notifier added while their identities are still known: the admin removes them, or a follow-up `notifierctl` does. Otherwise Telegram membership outlives the database state.
 2. Stop the notifier.
 3. `nats consumer rm SIGNALS notifier`.
-4. `goose down` 00007, which revokes every grant it made.
+4. `goose down-to 6`: 00009 returns the API to `arb_app`, and 00007 revokes every grant it made.
 5. As the database operator: `DROP OWNED BY arb_notifier; DROP ROLE arb_notifier`.
 6. Deploy the previous release; its notifier is the health-only stub.
 7. Topology files with `fee_source` and `reviewed_on` roll back together with the binaries.

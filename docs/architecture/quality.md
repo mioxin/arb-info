@@ -95,7 +95,7 @@ flowchart LR
     internet -->|"HTTPS"| ingress
     ingress -->|"static files"| web
     ingress -->|"/v1 only"| api
-    api -->|"role arb_app"| stores
+    api -->|"role arb_api"| stores
     engine -->|"role arb_app"| stores
     notifier -->|"role arb_notifier"| stores
     md -->|"S3 key"| stores
@@ -110,7 +110,7 @@ flowchart LR
 | Secrets in the database | Only hashes of passwords, sessions, keys and one-time tokens |
 | Bot token | Only the notifier has it, from a file. It is removed from error texts |
 | Telegram identity | One-time link created in a logged-in session. The bot accepts it only in a private chat |
-| Database | The notifier has its own role. The application roles cannot change the schema |
+| Database | Every service has [its own role](../../db/privileges.md) with only the rights it needs. None can change the schema. The engine cannot read accounts |
 | Log of access changes | Can only be added to |
 
 Known gaps:

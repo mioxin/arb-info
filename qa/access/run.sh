@@ -15,7 +15,7 @@ cp deploy/topology/demo.json "$report/topology.json"
 source qa/ports.sh
 secret() { openssl rand -hex 16; }
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT
-export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret)
+export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_API_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret) QA_PG_OPERATOR_PASSWORD=$(secret)
 project="arb-qa-access-$$"
 compose=(docker compose -p "$project" -f qa/access/compose.yaml)
 
@@ -44,22 +44,45 @@ echo "== stack ($project) =="
 "${compose[@]}" run --rm --no-deps migrate > "$report/migrate.log" 2>&1
 echo "PASS stack"
 
-app_dsn="postgres://arb_app:$QA_PG_APP_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"
-admin_dsn="postgres://arb:$QA_PG_ADMIN_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"
+dsn() { echo "postgres://$1:$2@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"; }
+engine_dsn=$(dsn arb_app "$QA_PG_APP_PASSWORD")
+api_dsn=$(dsn arb_api "$QA_PG_API_PASSWORD")
+notifier_dsn=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD")
+admin_dsn=$(dsn arb "$QA_PG_ADMIN_PASSWORD")
+
+echo "== database rights =="
+# Every role connects and its rights are compared with db/privileges.md.
+# This is the only gate that runs these tests, so none of them may skip.
+ARB_TEST_ENGINE_DSN="$engine_dsn" \
+ARB_TEST_API_DSN="$api_dsn" \
+ARB_TEST_NOTIFIER_DSN="$notifier_dsn" \
+ARB_TEST_OPERATOR_DSN=$(dsn arb_operator "$QA_PG_OPERATOR_PASSWORD") \
+ARB_TEST_POSTGRES_ADMIN_DSN="$admin_dsn" \
+    go test -race -count=1 -v ./db/ > "$report/rights-tests.log" 2>&1 ||
+    { grep -v -- '--- PASS\|=== ' "$report/rights-tests.log"; exit 1; }
+if grep -- '--- SKIP' "$report/rights-tests.log"; then
+    echo "database rights tests skipped" >&2
+    exit 1
+fi
+echo "PASS database rights ($(grep -c -- '--- PASS' "$report/rights-tests.log") checks)"
 
 echo "== access integration tests =="
-ARB_TEST_POSTGRES_DSN="$app_dsn" go test -race -count=1 ./internal/access/ 2>&1 | tee "$report/integration-tests.log"
+ARB_TEST_API_DSN="$api_dsn" go test -race -count=1 -v ./internal/access/ 2>&1 | tee "$report/integration-tests.log"
 test "${PIPESTATUS[0]}" -eq 0
+if grep -q -- '--- SKIP' "$report/integration-tests.log"; then
+    echo "access integration tests skipped" >&2
+    exit 1
+fi
 echo "PASS access integration tests"
 
 echo "== notify API integration tests =="
-# The notify endpoints as the real arb_app role, with arb_notifier playing
+# The notify endpoints as the real arb_api role, with arb_notifier playing
 # the notifier's side: authorization, rule cap and versions, the channel
 # change race, purges, and the plan of the per-user delivery list (EXPLAIN
 # ANALYZE, recorded in the log; the admin role runs ANALYZE). They clear
 # the notify tables, so they run alone; none of them may skip here.
-ARB_TEST_POSTGRES_DSN="$app_dsn" \
-ARB_TEST_NOTIFIER_DSN="postgres://arb_notifier:$QA_PG_NOTIFIER_PASSWORD@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable" \
+ARB_TEST_API_DSN="$api_dsn" \
+ARB_TEST_NOTIFIER_DSN="$notifier_dsn" \
 ARB_TEST_POSTGRES_ADMIN_DSN="$admin_dsn" \
     go test -race -count=1 -v ./internal/notify/notifyapi/ 2>&1 | tee "$report/notifyapi-tests.log"
 test "${PIPESTATUS[0]}" -eq 0
@@ -70,7 +93,8 @@ fi
 echo "PASS notify API integration tests"
 
 echo "== access scenarios =="
-POSTGRES_DSN="$app_dsn" \
+ENGINE_DSN="$engine_dsn" \
+API_DSN="$api_dsn" \
 POSTGRES_ADMIN_DSN="$admin_dsn" \
 NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \
 REDIS_URL="redis://127.0.0.1:$QA_REDIS_PORT/0" \

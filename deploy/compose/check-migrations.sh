@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
 export ARB_LOCAL_ENV_DIR
+export COMPOSE_FILE=compose.yaml:deploy/compose/check-migrations.yaml
 project=arb-migration-$(basename "$ARB_LOCAL_ENV_DIR" | tr '[:upper:].' '[:lower:]-')
 dc() { docker compose -p "$project" "$@"; }
 query() { dc exec -T postgres psql -X -v ON_ERROR_STOP=1 -At -U arb -d arb -c "$1"; }
@@ -24,7 +25,8 @@ cleanup() {
     cleanup_status=0
     if dc down --volumes --rmi local --remove-orphans; then
         rm -- "$ARB_LOCAL_ENV_DIR/postgres.env" "$ARB_LOCAL_ENV_DIR/database.env" \
-            "$ARB_LOCAL_ENV_DIR/notifier.env" "$ARB_LOCAL_ENV_DIR/migrate.env" \
+            "$ARB_LOCAL_ENV_DIR/api.env" "$ARB_LOCAL_ENV_DIR/notifier.env" \
+            "$ARB_LOCAL_ENV_DIR/operator.env" "$ARB_LOCAL_ENV_DIR/migrate.env" \
             "$ARB_LOCAL_ENV_DIR/s3.env" &&
             rmdir -- "$ARB_LOCAL_ENV_DIR" || cleanup_status=$?
         if [ "$cleanup_status" -ne 0 ]; then
@@ -49,71 +51,124 @@ dc up -d --wait --wait-timeout 120 postgres
 test "$(query "SELECT to_regnamespace('arb') IS NULL AND to_regclass('public.goose_db_version') IS NULL")" = t
 printf '%s\n' 'Empty database verified'
 
-# Upgrade of a pre-stage-10 database. The server logs every statement and
-# every statement's duration meanwhile, so the provisioning below also
-# proves that the notifier password stays out of the server log.
-query "ALTER SYSTEM SET log_statement = 'all'" >/dev/null
-query "ALTER SYSTEM SET log_min_duration_statement = 0" >/dev/null
-query "SELECT pg_reload_conf()" >/dev/null
+# rights prints every right in the schema, one per line: on the schema, its
+# tables, columns, sequences and functions, and the default privileges. An
+# object without an ACL has the built-in one, which acldefault spells out.
+rights() {
+    query "SELECT * FROM (
+        SELECT 'schema', a::text FROM pg_namespace n,
+            aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a WHERE n.nspname = 'arb'
+        UNION ALL
+        SELECT c.relname, a::text FROM pg_class c,
+            aclexplode(coalesce(c.relacl, acldefault(CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END::\"char\", c.relowner))) a
+            WHERE c.relnamespace = 'arb'::regnamespace AND c.relkind IN ('r', 'S')
+        UNION ALL
+        SELECT format('%s.%s', t.attrelid::regclass, t.attname), a::text
+            FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a
+            WHERE c.relnamespace = 'arb'::regnamespace
+        UNION ALL
+        SELECT p.oid::regprocedure::text, a::text FROM pg_proc p,
+            aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.pronamespace = 'arb'::regnamespace
+        UNION ALL
+        SELECT format('default %s %s', d.defaclnamespace, d.defaclobjtype), a::text
+            FROM pg_default_acl d, aclexplode(d.defaclacl) a
+    ) r (object, acl) ORDER BY object, acl"
+}
+# refused STEP MESSAGE: the migration must stop with its instruction.
+refused() {
+    if output=$(dc run --rm --no-deps migrate up 2>&1); then
+        printf 'Migration %s applied without its roles\n' "$1" >&2
+        exit 1
+    fi
+    printf '%s\n' "$output" | grep -qF "$2 role missing: run deploy/compose/provision-roles.sql as superuser before migrating"
+}
+
+# Upgrade of a pre-stage-10 database.
 dc run --rm --no-deps migrate up-to 6
 query "INSERT INTO arb.users (username, password_hash, role) VALUES ('upgrade-probe', 'x', 'member')" >/dev/null
 query "INSERT INTO arb.signal_episodes (episode_id, partition, last_revision, expires_at_ms)
     VALUES ('upgrade-probe', 'probe', 1, 1)" >/dev/null
-if output=$(dc run --rm --no-deps migrate up 2>&1); then
-    printf '%s\n' 'Migration 7 applied without the arb_notifier role' >&2
-    exit 1
-fi
-printf '%s\n' "$output" | grep -qF 'arb_notifier role missing: run deploy/compose/provision-roles.sql as superuser before migrating'
+refused 7 arb_notifier
 test "$(query "SELECT to_regclass('arb.notify_deliveries') IS NULL")" = t
 printf '%s\n' 'Migration without provisioning refused with the instruction'
-notifier_role="SELECT r.rolcanlogin, r.rolconfig, d.datacl
-    FROM pg_roles r, pg_database d WHERE r.rolname = 'arb_notifier' AND d.datname = 'arb'"
+for name in POSTGRES_API_PASSWORD POSTGRES_NOTIFIER_PASSWORD POSTGRES_OPERATOR_PASSWORD; do
+    if output=$(dc run --rm --no-deps -e "$name=" provision-roles 2>&1); then
+        printf 'Provisioning succeeded without %s\n' "$name" >&2
+        exit 1
+    fi
+    printf '%s\n' "$output" | grep -qF "$name is not set"
+done
+roles="'arb_api', 'arb_notifier', 'arb_operator'"
+test "$(query "SELECT count(*) FROM pg_roles WHERE rolname IN ($roles)")" = 0
+service_roles="SELECT r.rolname, r.rolcanlogin, r.rolconfig, d.datacl
+    FROM pg_roles r, pg_database d WHERE r.rolname IN ($roles) AND d.datname = 'arb' ORDER BY 1"
 dc run --rm --no-deps provision-roles
-provisioned=$(query "$notifier_role")
+provisioned=$(query "$service_roles")
+test "$(printf '%s\n' "$provisioned" | wc -l)" = 3
 dc run --rm --no-deps provision-roles
-test "$(query "$notifier_role")" = "$provisioned"
+test "$(query "$service_roles")" = "$provisioned"
 test "$(query "SELECT rolconfig FROM pg_roles WHERE rolname = 'arb_notifier'")" = \
     '{idle_in_transaction_session_timeout=5s,statement_timeout=5s}'
 printf '%s\n' 'Provisioning is idempotent and sets the arb_notifier session timeouts'
+# Upgrade of a database at migration 8, which has no roles for the API and
+# the operator yet.
+dc run --rm --no-deps migrate up-to 8
+rights_8=$(rights)
+query "DROP OWNED BY arb_api, arb_operator; DROP ROLE arb_api, arb_operator" >/dev/null
+refused 9 'arb_api or arb_operator'
+test "$(rights)" = "$rights_8"
+dc run --rm --no-deps provision-roles
 dc run --rm --no-deps migrate up
+rights_9=$(rights)
+test "$rights_9" != "$rights_8"
 test "$(query "SELECT count(*) FROM arb.users WHERE username = 'upgrade-probe'")" = 1
 test "$(query "SELECT count(*) FROM arb.signal_episodes WHERE episode_id = 'upgrade-probe'")" = 1
 query "DELETE FROM arb.signal_episodes WHERE episode_id = 'upgrade-probe'" >/dev/null
 query "DELETE FROM arb.users WHERE username = 'upgrade-probe'" >/dev/null
-notifier_password=$(sed -n 's/^POSTGRES_NOTIFIER_PASSWORD=//p' "$ARB_LOCAL_ENV_DIR/postgres.env")
-test -n "$notifier_password"
 server_log=$(dc logs --no-color postgres 2>&1)
-# Positive control: the statement log is on and recorded the probe rows.
+# Positive control: the statement log was on when the image created the
+# database, just before roles.sql, and when the probe rows were written.
+printf '%s\n' "$server_log" | grep -qF 'CREATE DATABASE "arb"'
 printf '%s\n' "$server_log" | grep -qF "VALUES ('upgrade-probe'"
-if printf '%s\n' "$server_log" | grep -qF "$notifier_password"; then
-    printf '%s\n' 'The notifier password reached the PostgreSQL log' >&2
-    exit 1
-fi
-query "ALTER SYSTEM RESET log_statement" >/dev/null
-query "ALTER SYSTEM RESET log_min_duration_statement" >/dev/null
-query "SELECT pg_reload_conf()" >/dev/null
-printf '%s\n' 'Upgrade from migration 6 verified; the password stayed out of the statement log'
+passwords=0
+while IFS='=' read -r name password; do
+    test -n "$password"
+    if printf '%s\n' "$server_log" | grep -qF "$password"; then
+        printf '%s reached the PostgreSQL log\n' "$name" >&2
+        exit 1
+    fi
+    passwords=$((passwords + 1))
+done < "$ARB_LOCAL_ENV_DIR/postgres.env"
+test "$passwords" = 6
+printf '%s\n' 'Upgrade from migrations 6 and 8 verified; no password in the statement log'
 # Every numbered migration file must be applied, in order.
 expected_versions=$(for f in migrations/[0-9]*.sql; do basename "$f" | sed 's/_.*//; s/^0*//'; done | paste -sd, -)
 test "$(query "SELECT string_agg(version_id::text, ',' ORDER BY version_id)
     FROM public.goose_db_version WHERE version_id > 0 AND is_applied")" = "$expected_versions"
-# The stage 10 migrations (7 onwards) must roll back and re-apply cleanly,
+# The migrations from stage 10 on (7 onwards) must roll back and re-apply cleanly,
 # also over existing application rows.
 query "INSERT INTO arb.signal_episodes (episode_id, partition, last_revision, expires_at_ms)
     VALUES ('migration-probe', 'probe', 1, 1)" >/dev/null
+dc run --rm --no-deps migrate down-to 8
+if [ "$(rights)" != "$rights_8" ]; then
+    printf '%s\n' 'Rolling back migration 9 did not restore the earlier rights' >&2
+    exit 1
+fi
+printf '%s\n' 'Rolling back migration 9 restored the rights of migration 8 exactly'
 dc run --rm --no-deps migrate down-to 6
-# The down migration itself must revoke every grant it made on the schema,
-# its tables and their columns; DROP OWNED below would hide a missing one.
+# The down migrations themselves must revoke every grant they made on the
+# schema, its tables and their columns; DROP OWNED below would hide a
+# missing one.
 test "$(query "SELECT (SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a
-        WHERE a.grantee = 'arb_notifier'::regrole)
+        WHERE a.grantee::regrole::text IN ($roles))
     + (SELECT count(*) FROM pg_attribute t, aclexplode(t.attacl) a
-        WHERE a.grantee = 'arb_notifier'::regrole)
+        WHERE a.grantee::regrole::text IN ($roles))
     + (SELECT count(*) FROM pg_namespace n, aclexplode(n.nspacl) a
-        WHERE a.grantee = 'arb_notifier'::regrole)")" = 0
-printf '%s\n' 'Rolling back migration 7 left no arb_notifier grants'
-# After rolling back migration 7 the operator can remove the role.
-query "DROP OWNED BY arb_notifier; DROP ROLE arb_notifier" >/dev/null
-test "$(query "SELECT count(*) FROM pg_roles WHERE rolname = 'arb_notifier'")" = 0
+        WHERE a.grantee::regrole::text IN ($roles))")" = 0
+printf '%s\n' 'Rolling back migration 7 left no grants of the service roles'
+# Then the operator can remove the roles.
+query "DROP OWNED BY arb_api, arb_notifier, arb_operator; DROP ROLE arb_api, arb_notifier, arb_operator" >/dev/null
+test "$(query "SELECT count(*) FROM pg_roles WHERE rolname IN ($roles)")" = 0
 dc run --rm --no-deps provision-roles
 dc run --rm --no-deps migrate up
 test "$(query "SELECT count(*) FROM arb.signal_episodes WHERE episode_id = 'migration-probe'")" = 1
@@ -121,9 +176,12 @@ query "DELETE FROM arb.signal_episodes WHERE episode_id = 'migration-probe'" >/d
 test "$(query "SELECT string_agg(version_id::text, ',' ORDER BY version_id)
     FROM (SELECT DISTINCT ON (version_id) version_id, is_applied FROM public.goose_db_version
           WHERE version_id > 0 ORDER BY version_id, id DESC) v WHERE is_applied")" = "$expected_versions"
-printf '%s\n' 'Stage 10 migrations rolled back and re-applied'
+printf '%s\n' 'Migrations from stage 10 on rolled back and re-applied'
+# A new table is closed until its migration grants rights.
 login arb_migrate <<'SQL'
 CREATE TABLE arb.persistence_probe (id serial PRIMARY KEY, marker text NOT NULL);
+GRANT SELECT, INSERT, UPDATE, DELETE ON arb.persistence_probe TO arb_app;
+GRANT USAGE ON SEQUENCE arb.persistence_probe_id_seq TO arb_app;
 SQL
 login arb_app <<'SQL'
 INSERT INTO arb.persistence_probe (marker) VALUES ('initial'), ('discard');

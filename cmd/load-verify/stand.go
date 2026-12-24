@@ -25,17 +25,18 @@ import (
 
 // settings are what qa/load/run.sh passes in the environment.
 type settings struct {
-	natsURL, redisURL   string
-	appDSN, notifierDSN string
-	bin                 string // directory of the service binaries
-	apiAddr, webURL     string
-	chromium            string // empty: the browser that Playwright installed
-	password            string // of every load account
-	compose             []string
-	archive             []string // environment of market-data
-	minFreeBytes        int64
-	disks               []string // a directory on each disk that the run can fill
-	pinned              bool     // the system and the clients have threads of their own
+	natsURL, redisURL string
+	engineDSN, apiDSN string
+	notifierDSN       string
+	bin               string // directory of the service binaries
+	apiAddr, webURL   string
+	chromium          string // empty: the browser that Playwright installed
+	password          string // of every load account
+	compose           []string
+	archive           []string // environment of market-data
+	minFreeBytes      int64
+	disks             []string // a directory on each disk that the run can fill
+	pinned            bool     // the system and the clients have threads of their own
 }
 
 func loadSettings() (settings, error) {
@@ -49,7 +50,7 @@ func loadSettings() (settings, error) {
 	}
 	s := settings{
 		natsURL: get("NATS_URL"), redisURL: get("REDIS_URL"),
-		appDSN: get("POSTGRES_DSN"), notifierDSN: get("NOTIFIER_DSN"),
+		engineDSN: get("ENGINE_DSN"), apiDSN: get("API_DSN"), notifierDSN: get("NOTIFIER_DSN"),
 		bin: get("LOAD_BIN"), apiAddr: get("LOAD_API_ADDR"), webURL: get("LOAD_WEB_URL"),
 		chromium: os.Getenv("LOAD_CHROMIUM_PATH"), password: get("LOAD_PASSWORD"),
 		compose: strings.Fields(get("QA_COMPOSE")), pinned: os.Getenv("LOAD_PINNED") == "1",
@@ -96,7 +97,7 @@ func startStand(ctx context.Context, set settings, p loadprofile.Profile, eviden
 	if s.js, err = jetstream.New(s.nc); err != nil {
 		return nil, err
 	}
-	if s.pool, err = pgxpool.New(ctx, s.appDSN); err != nil {
+	if s.pool, err = pgxpool.New(ctx, s.engineDSN); err != nil {
 		return nil, err
 	}
 
@@ -119,14 +120,14 @@ func startStand(ctx context.Context, set settings, p loadprofile.Profile, eviden
 	}
 	for i := range p.Engines {
 		name := loadprofile.EngineName(i)
-		if err := start(name, "arbitrage-engine", "NATS_URL="+s.natsURL, "REDIS_URL="+s.redisURL, "POSTGRES_DSN="+s.appDSN,
+		if err := start(name, "arbitrage-engine", "NATS_URL="+s.natsURL, "REDIS_URL="+s.redisURL, "POSTGRES_DSN="+s.engineDSN,
 			topologyFile, "PARTITIONS_FILE="+filepath.Join(config, "partitions.json"), "ENGINE_INSTANCE="+name); err != nil {
 			return nil, err
 		}
 	}
 	// All clients share one address, so the limit of logins per address
 	// must not hold them up.
-	if err := start("api", "api", "HTTP_ADDR="+s.apiAddr, "REDIS_URL="+s.redisURL, "POSTGRES_DSN="+s.appDSN, topologyFile,
+	if err := start("api", "api", "HTTP_ADDR="+s.apiAddr, "REDIS_URL="+s.redisURL, "POSTGRES_DSN="+s.apiDSN, topologyFile,
 		"API_TRUSTED_PROXIES=127.0.0.1/32", "API_RATE_AUTH_PER_MINUTE=600"); err != nil {
 		return nil, err
 	}
@@ -189,7 +190,12 @@ func (s *stand) processes() []*qaproc.Process { return slices.Concat(s.services,
 // register creates n members and one admin. The admin gets a shared alert
 // rule for every view, so that the notifier has something to evaluate.
 func (s *stand) register(ctx context.Context, n int, views []topology.View) ([]*account, error) {
-	svc := access.NewService(s.pool, access.Config{})
+	pool, err := pgxpool.New(ctx, s.apiDSN)
+	if err != nil {
+		return nil, err
+	}
+	defer pool.Close()
+	svc := access.NewService(pool, access.Config{})
 	var out []*account
 	for i := range n + 1 {
 		a := &account{name: fmt.Sprintf("load-%d", i+1), password: s.password}

@@ -51,6 +51,6 @@ Pick the row that describes you and read from left to right.
 
 ## Reference
 
-[Configuration](reference/configuration.md), [command line](reference/command-line.md), [input files](reference/files.md), [limits](reference/limits.md), [make targets](reference/make-targets.md), [glossary](reference/glossary.md).
+[Configuration](reference/configuration.md), [command line](reference/command-line.md), [input files](reference/files.md), [limits](reference/limits.md), [make targets](reference/make-targets.md), [database rights](../db/privileges.md), [glossary](reference/glossary.md).
 
 The only definition of the API and of the events is [the contract](contracts/v1/README.md). If another page disagrees with it, the contract is right.

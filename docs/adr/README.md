@@ -73,7 +73,7 @@ An architecture decision record (ADR) describes one decision: the problem, the o
 | [0060](0060-latest-state-slots.md) | Keep only the latest book of each market at the engine input | 2026-12-24 | Implemented |
 | [0061](0061-real-prices-by-snapshots.md) | Read the first real prices by periodic snapshots | 2026-12-24 | Not implemented yet (#96) |
 | [0062](0062-history-for-7-days.md) | Keep detailed signal history for 7 days | 2026-12-24 | Implemented |
-| [0063](0063-direct-postgresql-with-roles.md) | Connect services to PostgreSQL directly, with one role each | 2026-12-24 | Not implemented yet (#65, #72) |
+| [0063](0063-direct-postgresql-with-roles.md) | Connect services to PostgreSQL directly, with one role each | 2026-12-24 | Implemented |
 | [0064](0064-helm-charts.md) | Deploy to Kubernetes with Helm charts | 2026-12-24 | Not implemented yet (#88) |
 
 Every record in this index is accepted, except the superseded one.

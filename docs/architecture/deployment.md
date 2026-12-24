@@ -114,5 +114,4 @@ The Compose setup starts one of each. The acceptance checks run several ([covera
 | Kubernetes deployment | None | Helm charts (#88), [ADR 0064](../adr/0064-helm-charts.md) |
 | Backup of PostgreSQL | Data is lost with the volume | #47, [targets](../operations/targets.md#recovery) |
 | NATS logins per service | Everyone on the network may publish | #90 |
-| Database role per service | Engine and API share a role | #65, #72, [ADR 0063](../adr/0063-direct-postgresql-with-roles.md) |
 | Real market data | Synthetic feeds only | [Market admission](../market-admission.md). Real prices by snapshots are planned (#96), [ADR 0061](../adr/0061-real-prices-by-snapshots.md) |

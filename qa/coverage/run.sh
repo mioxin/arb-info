@@ -16,7 +16,7 @@ cp qa/coverage/*.json "$report/"
 source qa/ports.sh
 secret() { openssl rand -hex 16; }
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT QA_S3_PORT
-export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret) QA_PG_ENGINE_B_PASSWORD=$(secret)
+export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_API_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret) QA_PG_OPERATOR_PASSWORD=$(secret) QA_PG_ENGINE_B_PASSWORD=$(secret)
 export QA_S3_KEY=$(secret) QA_S3_SECRET=$(secret)
 project="arb-qa-coverage-$$"
 compose=(docker compose -p "$project" -f qa/coverage/compose.yaml)
@@ -44,7 +44,9 @@ echo "PASS stack"
 pg="127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"
 echo "== coverage scenarios =="
 NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \
-POSTGRES_DSN="postgres://arb_app:$QA_PG_APP_PASSWORD@$pg" \
+ENGINE_DSN="postgres://arb_app:$QA_PG_APP_PASSWORD@$pg" \
+API_DSN="postgres://arb_api:$QA_PG_API_PASSWORD@$pg" \
+OPERATOR_DSN="postgres://arb_operator:$QA_PG_OPERATOR_PASSWORD@$pg" \
 ENGINE_B_POSTGRES_DSN="postgres://arb_engine_b:$QA_PG_ENGINE_B_PASSWORD@$pg" \
 POSTGRES_ADMIN_DSN="postgres://arb:$QA_PG_ADMIN_PASSWORD@$pg" \
 REDIS_URL="redis://127.0.0.1:$QA_REDIS_PORT/0" \

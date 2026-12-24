@@ -29,13 +29,15 @@ Collection is static as well. Within one deployment's feeds files, a venue marke
 | --- | --- |
 | `arb.partition_assignments` | one row per partition token and `__consumers__`: `owner` (instance name), `session` (the serving process, NULL while none), `epoch` |
 | `arb.engine_sessions` | heartbeat per process session (128-bit random id), upserted on every poll with `pulling` (B2, migration 00006); rows silent for over a day are pruned |
-| `arb.partition_handovers` | append-only audit of handovers and bumps, with the database role that made each (`recorded_by`); the application role cannot update or delete it. Per-engine QA roles must be members of `arb_app` so the same rule holds for them |
+| `arb.partition_handovers` | append-only audit of handovers and bumps, with the database role that made each (`recorded_by`). Since migration 00009 only `arb_operator`, the role of `partitionctl`, can add rows, and it cannot set `recorded_by`; no engine can write here. The engine role of `make qa-coverage`, `arb_engine_b`, is a member of `arb_app`, so the same rules hold for it |
 | `arb.signal_partition_epochs` | the epoch history is fenced to per partition, with fenced counters (used by B2) |
 | `arb.signal_episodes.owner_epoch` | the epoch an episode was opened under, NULL for earlier releases (used by B2) |
 
 The partial index `signal_episodes_open_by_partition (partition, expires_at_ms) WHERE withdrawn_at_ms IS NULL` serves the raise-close in B2. It is built inside the migration transaction and blocks history writes while it builds. Episodes are pruned after 7 days, so the build is short, and the history consumer only stalls meanwhile.
 
 **Epochs follow the PostgreSQL clock.** Every claim, adoption, handover and bump sets `epoch = GREATEST(epoch + 1, PG clock in ms)`. Epochs therefore never decrease, and a database restored from a backup still hands out epochs above everything issued since. Only the PostgreSQL host's clock matters. The CHECK bounds epochs to `1..999999999999999`, below 2^53-1, so a JSON reader keeps them exact.
+
+**What the database enforces.** An engine (`arb_app`) cannot change the owner of an existing row or delete a row. The rest is a rule of the queries, not of the rights, because PostgreSQL does not know which instance a connection belongs to. An engine that was taken over could set the session and the epoch of any partition, also to a lower epoch or to the maximum, which blocks `partitionctl`; choose the owner of a partition that has no row yet; and write a heartbeat for any instance. The consequences and the repair are in `db/privileges.md`.
 
 Operations:
 
@@ -101,7 +103,7 @@ Both trade availability for never having two writers of a partition.
 
 ## Operator CLI
 
-`partitionctl` uses `POSTGRES_DSN`:
+`partitionctl` uses `POSTGRES_DSN`, the login of `arb_operator` (`operator.env` in Compose). No engine has this login:
 
 ```
 partitionctl list
@@ -122,10 +124,11 @@ Effects: stage 8 history rows keep decimal epochs (a text column, harmless); the
 
 ## Verification
 
-`internal/partition` integration tests run against a migrated PostgreSQL (`ARB_TEST_POSTGRES_DSN`; part of `make qa-lifecycle`). They cover:
+`internal/partition` integration tests run against a migrated PostgreSQL (`ARB_TEST_ENGINE_DSN`, `ARB_TEST_OPERATOR_DSN` and `ARB_TEST_POSTGRES_ADMIN_DSN`; part of `make qa-lifecycle`). They cover:
 - idempotent seeding and reporting a changed file;
 - epochs at or above the PG clock that never decrease, also from an epoch already ahead of the clock;
-- the handover guards (wrong owner, silent target, `-force`);
+- the handover guards (wrong owner, silent target, `-force`), and `recorded_by` naming the operator role;
+- an engine refused a handover and a bump, and the repair of an epoch at the maximum;
 - exactly one winner among concurrent handovers;
 - two processes of one name never sharing a row (confirm, adopt and release);
 - heartbeat ages and pruning;

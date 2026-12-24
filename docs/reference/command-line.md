@@ -35,7 +35,7 @@ A flag may be written `-name value` or `-name=value`. An unknown flag prints the
 
 ## accessctl
 
-Creates an invitation directly in the database. The first admin has no other way in.
+Creates an invitation directly in the database. The first admin has no other way in. It needs the database login of the API (`arb_api`).
 
 ```sh
 POSTGRES_DSN=… accessctl invite -role admin -grants api,bot,channel -ttl 24h
@@ -51,7 +51,7 @@ It prints the ID and the expiry on the first line and the invitation token on th
 
 ## partitionctl
 
-Shows and changes which engine calculates which asset. A partition is one asset; `__consumers__` stands for the role that writes history and current signals.
+Shows and changes which engine calculates which asset. A partition is one asset; `__consumers__` stands for the role that writes history and current signals. It needs its own database login, `arb_operator`. The login of an engine can only list.
 
 ```sh
 partitionctl list

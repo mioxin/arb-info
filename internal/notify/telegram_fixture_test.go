@@ -148,7 +148,7 @@ func (f *fixture) exec(t *testing.T, query string, args ...any) {
 	}
 }
 
-// execApp runs statements as arb_app (the API's privileges).
+// execApp runs statements as arb_api (the API's privileges).
 func (f *fixture) execApp(t *testing.T, query string, args ...any) {
 	t.Helper()
 	if _, err := f.app.Exec(context.Background(), query, args...); err != nil {

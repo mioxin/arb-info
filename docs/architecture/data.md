@@ -58,15 +58,17 @@ Redis runs without persistence and with `noeviction`. A restored or partly evict
 
 All tables are in the schema `arb` and are created by the files in `migrations/`. `market-data` does not use PostgreSQL.
 
-Who may write is enforced by database roles where the table says so:
+Each service and `partitionctl` have their own database role, and PostgreSQL enforces who may read and write what:
 
 | Role | Used by | May do |
 | --- | --- | --- |
 | `arb_migrate` | goose | Owns the schema |
-| `arb_app` | `arbitrage-engine`, `api`, `accessctl`, `partitionctl` | Read and write the application tables, except those of the notifier |
-| `arb_notifier` | `notifier` | Its own tables, and single columns of others |
+| `arb_app` | `arbitrage-engine` | Signal history, and ownership of partitions without changing the owner |
+| `arb_api` | `api`, `accessctl` | Accounts, access and alert rules, single columns of the notifier's tables, and read the signal history |
+| `arb_notifier` | `notifier` | Its own tables, and what it reads for alerts |
+| `arb_operator` | `partitionctl` | Move a partition, and add to the log of these moves |
 
-The engine and the API share `arb_app`, so the database does not keep them apart. **Planned (#65, #72):** one role per service, one owner per table, and still direct connections without a service in between ([ADR 0063](../adr/0063-direct-postgresql-with-roles.md)).
+Every table has one owning service. [db/privileges.md](../../db/privileges.md) lists the owner, the rights of every role and the reason for each exception; a test compares it with the database. The services connect directly, without a service in between ([ADR 0063](../adr/0063-direct-postgresql-with-roles.md)).
 
 The diagrams leave out some columns. The migrations are the complete source.
 
@@ -152,11 +154,11 @@ erDiagram
     }
 ```
 
-`arb_app` can add rows to `partition_handovers` but not change or delete them.
+Only `arb_operator` can add rows to `partition_handovers`. No role of a program can read, change or delete them. `recorded_by` is always the login role.
 
 ### Accounts and access
 
-Written by the API and `accessctl`. The notifier may read three columns of `users` and all of `grants`, and may add rows to `access_audit`.
+Written by the API and `accessctl`. The notifier may read three columns of `users` and all of `grants`, and may add rows about its own actions to `access_audit`, only through a database function.
 
 ```mermaid
 erDiagram
