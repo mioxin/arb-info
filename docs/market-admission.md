@@ -12,7 +12,8 @@ Each cell records the project's decision for this operator. **U** means the evid
 | Continuous order book collection | U | U | U | U |
 | Internal signal calculation | U | U | U | U |
 | Raw archive for 24 hours | U | U | U | U |
-| Replay and evidence retained for 30 days | U | U | U | U |
+| Replay and evidence retained for 7 days | U | U | U | U |
+| Numeric price series retained for 30 days | U | U | U | U |
 | Raw price display to participants | U | U | W | U |
 | Derived signals in the UI | U | U | U | U |
 | Derived signals via REST or WebSocket | U | U | U | U |
@@ -20,7 +21,7 @@ Each cell records the project's decision for this operator. **U** means the evid
 | Future paid signal distribution | U | U | W | U |
 
 - Binance publishes local terms for its Kazakhstan entity. Applicability to the global book and permission to distribute results to other users remain unresolved. [Binance Kazakhstan terms](https://www.binance.com/en-KZ/terms)
-- Bybit Kazakhstan's API license is limited and non-sublicensable. The intended service, global instrument universe and two retention periods still need review against the operator's account and entity. [Bybit Kazakhstan API terms](https://www.bybit.kz/kk-KAZ/help-center/article/API-Terms)
+- Bybit Kazakhstan's API license is limited and non-sublicensable. The intended service, global instrument universe and three retention periods still need review against the operator's account and entity. [Bybit Kazakhstan API terms](https://www.bybit.kz/kk-KAZ/help-center/article/API-Terms)
 - OKX sections 9.3 and 9.4 address commercial signal services, third-party display and analytics platforms, including public endpoint data. Written authorization is outstanding. The project has also left the rights for each free derived-signal channel unresolved. [OKX API Agreement](https://www.okx.com/help/okx-api-agreement)
 - Bitget clauses 3.1 and 3.2 limit the API license, derivative uses and resale. Which rights cover these particular outputs, the regional entity and intended recipients remains unresolved. [Bitget API terms](https://www.bitget.com/support/articles/12560603797947)
 

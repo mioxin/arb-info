@@ -174,6 +174,9 @@ func TestCollectJudgesWhatIsMissing(t *testing.T) {
 				w.views[v] = published{Upserts: p.Upserts / 2}
 			}
 		}, []string{"samples_min published"}},
+		"the engines merge 2 %": {kindRamp, hour, step, func(w *window) {
+			w.before.Merged, w.after.Merged = 100, 100+w.after.Published/50
+		}, []string{"merged_max"}},
 		"the streams bring half": {kindRamp, hour, step, func(w *window) {
 			for _, s := range w.client.streams {
 				drain(s.follower.latencies.Total, 0.5)
@@ -219,9 +222,6 @@ func TestCollectJudgesWhatIsMissing(t *testing.T) {
 		for _, f := range res.Findings {
 			if f.Verdict == fail {
 				failed = append(failed, f.Rule)
-			}
-			if f.Rule == "merged_max" && (f.Value != nil || f.Verdict != reported) {
-				t.Errorf("%s: merged is %+v, want not measured and not judged", name, f)
 			}
 		}
 		if !slices.Equal(failed, tc.fails) {

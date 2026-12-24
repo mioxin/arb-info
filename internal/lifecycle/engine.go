@@ -61,7 +61,7 @@ type EngineOptions struct {
 	AckWait time.Duration
 	// Sweep is the engines' withdrawal-on-silence tick (250 ms).
 	Sweep time.Duration
-	// Retention is the history retention (30 days).
+	// Retention is the history retention (7 days).
 	Retention time.Duration
 	// Poll is the ownership poll interval (1 s).
 	Poll time.Duration
@@ -101,7 +101,7 @@ func (o *EngineOptions) defaults() error {
 	}
 	setDefault(&o.AckWait, 30*time.Second)
 	setDefault(&o.Sweep, 250*time.Millisecond)
-	setDefault(&o.Retention, 30*24*time.Hour)
+	setDefault(&o.Retention, 7*24*time.Hour)
 	setDefault(&o.Poll, time.Second)
 	setDefault(&o.Grace, 60*time.Second)
 	if o.Logger == nil {
@@ -257,7 +257,7 @@ func NewEngine(ctx context.Context, opts EngineOptions) (_ *Engine, err error) {
 		}
 	}
 	if e.host, err = enginehost.New(enginehost.Config{
-		Sink: sink, Sweep: opts.Sweep, BookBuffer: 1024, Logger: log,
+		Sink: sink, Sweep: opts.Sweep, Logger: log,
 	}); err != nil {
 		return nil, err
 	}
@@ -646,7 +646,8 @@ func (e *Engine) report(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			e.opts.Logger.Info("engine runtime", "publisher", e.publisher.Stats().String(), "dropped_books", e.host.DroppedBooks())
+			e.opts.Logger.Info("engine runtime", "publisher", e.publisher.Stats().String(),
+				"merged_books", e.host.MergedBooks(), "late_books", e.host.LateBooks())
 		}
 	}
 }

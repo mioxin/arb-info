@@ -58,7 +58,7 @@ Latencies cover only events that arrived. The line "eligible, not seen" next to 
 
 | Stage | Signs |
 | --- | --- |
-| Engine | `exchange_to_calculated` grows, `published_share` falls below 1, an engine process uses about one core, or `drops.book_states` rises |
+| Engine | `exchange_to_calculated` grows, `published_share` falls below 1, an engine process uses about one core, or `input.merged_states` or `input.late_states` rises |
 | Projection, history, notifier | The consumer's `max_age_s` and `max_waiting` grow through the step; `handled_per_s` is then its ceiling |
 | Fan-out (API, Traefik) | `calculated_to_api` grows while the projection has no backlog |
 | Browser | `exchange_to_render` grows while `exchange_to_api` does not |
@@ -66,9 +66,8 @@ Latencies cover only events that arrived. The line "eligible, not seen" next to 
 
 The services do not tell everything:
 
-- **Late book states.** A state that reaches the calculation only after `max_age_ms` gives no signal, and no counter shows it. It appears only as a published share below 100 %. In a burst it does not appear at all, because a burst has no expected number of signals.
-- **Queue depth inside an engine** has no counter. A full queue shows as dropped books.
-- **Merged book states** have no counter, because the engines merge none. They are reported as not measured and not judged.
+- **Queue depth inside an engine** has no counter. It is at most two states per market. An engine that falls behind shows as merged book states.
+- **Merged and late book states** come from the line that each engine logs every 30 s, so their window can differ from the step by that much. A few re-announced states are among them: one that waits when a newer state arrives counts as merged, and an old one that a freshly started engine gets counts as late.
 - **Revisions missing at a stream** are compared with those missing on the bus by number, not one by one. When the bus missed some itself, a different one lost at the stream can go unnoticed.
 
 CPU of containers excludes Docker's port forwarding, which `system_cpu_free` does include.

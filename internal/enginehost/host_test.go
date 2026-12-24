@@ -56,7 +56,7 @@ func TestHostRoutesBooksSweepsAndRefreshesEveryEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := &sink{}
-	h, err := New(Config{Instances: instances, Sink: out, Sweep: 10 * time.Millisecond, BookBuffer: 8})
+	h, err := New(Config{Instances: instances, Sink: out, Sweep: 10 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,22 +116,106 @@ func TestHostRoutesBooksSweepsAndRefreshesEveryEngine(t *testing.T) {
 	}
 }
 
-func TestBookBufferOverflowIsCounted(t *testing.T) {
+// TestWaitingBooks lets states wait, as in an overload, and then serves them
+// all. The demo topology has three views, so every change gives three
+// mutations.
+func TestWaitingBooks(t *testing.T) {
 	topo, err := topology.Load("../../deploy/topology/demo.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	instances, _ := topo.Instances("ep", func() int64 { return 0 })
-	h, err := New(Config{Instances: instances, Sink: &sink{}, Sweep: time.Second, BookBuffer: 1})
+	now := int64(10_000)
+	instances, err := topo.Instances("ep", func() int64 { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !h.Book(bookState("binance", 1, "1", "2")) || h.Book(bookState("binance", 2, "1", "2")) {
-		t.Fatal("a buffer of one must accept one state and refuse the next")
+	out := &sink{}
+	h, err := New(Config{Instances: instances, Sink: out, Sweep: time.Hour})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if h.DroppedBooks() != 1 {
-		t.Fatalf("dropped %d", h.DroppedBooks())
+	// serve returns the mutations of everything that waits.
+	serve := func(want int) []engine.Mutation {
+		t.Helper()
+		before, _ := out.snapshot()
+		for st, ok := h.input.take(); ok; st, ok = h.input.take() {
+			h.apply(st)
+		}
+		muts, _ := out.snapshot()
+		if muts = muts[len(before):]; len(muts) != want {
+			t.Fatalf("%d mutations, want %d: %+v", len(muts), want, muts)
+		}
+		return muts
 	}
+	counters := func(merged, late uint64) {
+		t.Helper()
+		if h.MergedBooks() != merged || h.LateBooks() != late {
+			t.Fatalf("%d merged and %d late, want %d and %d", h.MergedBooks(), h.LateBooks(), merged, late)
+		}
+	}
+
+	h.Book(bookState("binance", 10_000, "98", "100"))
+	h.Book(bookState("bybit", 10_000, "103", "104"))
+	episodes := map[string]bool{}
+	for _, m := range serve(3) {
+		episodes[m.(engine.Upsert).Signal.EpisodeID] = true
+	}
+
+	// Ready states merge, and the episode goes on.
+	h.Book(bookState("binance", 10_001, "98", "100"))
+	h.Book(bookState("binance", 10_002, "98", "100"))
+	for _, m := range serve(3) {
+		if up := m.(engine.Upsert).Signal; !episodes[up.EpisodeID] || up.Revision != 2 || up.Buy.BookVersion != 10_002 {
+			t.Fatalf("merged states gave %+v, want revision 2 with the latest book", up)
+		}
+	}
+	counters(1, 0)
+
+	// An invalid book between two ready ones ends the episode.
+	invalid := bookState("binance", 10_003, "98", "100")
+	invalid.Quality, invalid.Reason, invalid.Bids, invalid.Asks = book.QualityInvalid, "gap", nil, nil
+	h.Book(invalid)
+	h.Book(bookState("binance", 10_004, "98", "100"))
+	h.Book(bookState("binance", 10_005, "98", "100"))
+	muts := serve(6)
+	for _, m := range muts[:3] {
+		if w, ok := m.(engine.Withdrawal); !ok || !episodes[w.EpisodeID] || w.Reason != engine.ReasonInvalidBook {
+			t.Fatalf("the invalid book gave %+v, want a withdrawal of the first episode", m)
+		}
+	}
+	for _, m := range muts[3:] {
+		if up, ok := m.(engine.Upsert); !ok || episodes[up.Signal.EpisodeID] || up.Signal.Revision != 1 {
+			t.Fatalf("the book after it gave %+v, want a new episode", m)
+		}
+	}
+	counters(2, 0)
+
+	// Exactly max_age_ms old is in time. One more is late, once for all views,
+	// and its repetition is not counted again.
+	now = 12_006
+	h.Book(bookState("binance", 10_006, "98", "100"))
+	serve(3) // the other leg expired
+	counters(2, 0)
+	late := bookState("binance", 10_005, "98", "100")
+	late.BookVersion = 10_007
+	h.Book(late)
+	serve(0)
+	h.Book(late)
+	serve(0)
+	counters(2, 1)
+	// An invalid state gives no signal at any age.
+	invalid = bookState("binance", 10_005, "98", "100")
+	invalid.BookVersion, invalid.Quality, invalid.Reason = 10_008, book.QualityInvalid, "gap"
+	h.Book(invalid)
+	serve(0)
+	counters(2, 1)
+
+	// A state that waits while its partition is released gives nothing.
+	h.Book(bookState("binance", now, "98", "100"))
+	h.Book(bookState("bybit", now, "103", "104"))
+	h.run(command{partition: "synthetic_BTC", release: true})
+	serve(0)
+	counters(2, 1)
 }
 
 // TestReannouncedBookIsSkipped checks that an already-applied book state
@@ -147,7 +231,7 @@ func TestReannouncedBookIsSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := &sink{}
-	h, err := New(Config{Instances: instances, Sink: out, Sweep: time.Hour, BookBuffer: 8})
+	h, err := New(Config{Instances: instances, Sink: out, Sweep: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +273,7 @@ func TestAcquireReleaseAndRefreshOnePartition(t *testing.T) {
 	}
 	clock := func() int64 { return 10_000 }
 	out := &sink{}
-	h, err := New(Config{Sink: out, Sweep: time.Hour, BookBuffer: 8})
+	h, err := New(Config{Sink: out, Sweep: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,9 +284,14 @@ func TestAcquireReleaseAndRefreshOnePartition(t *testing.T) {
 	books := func() {
 		h.Book(bookState("binance", 10_000, "98", "100"))
 		h.Book(bookState("bybit", 10_000, "103", "104"))
-		// Once the buffer is empty the last book was received; the next
-		// command round trip waits until it was applied.
-		for len(h.books) > 0 {
+		// Once nothing waits the host has the last book; the next command
+		// round trip waits until it was applied.
+		waiting := func() int {
+			h.input.mu.Lock()
+			defer h.input.mu.Unlock()
+			return len(h.input.waiting)
+		}
+		for waiting() > 0 {
 			time.Sleep(time.Millisecond)
 		}
 		if err := h.Refresh(ctx, "none"); err != nil {

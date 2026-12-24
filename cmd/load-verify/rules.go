@@ -50,9 +50,8 @@ type measured struct {
 	ExpiredShown  int64
 	UnknownShown  int64 // revisions on the page that never were on the bus
 
-	BookDrops   int64    // book states the engines had no room for
-	Unexplained int64    // other losses without a recorded gap
-	Merged      *float64 // share of book states merged with a newer one; not judged until the engines count it
+	Unexplained int64    // losses without a recorded gap
+	Merged      *float64 // share of book states merged with a newer one
 
 	BacklogAbove  time.Duration // longest time a consumer's age was above the maximum
 	BacklogWindow float64       // largest age as a share of the time the stream keeps messages
@@ -116,15 +115,9 @@ func judge(kind string, p loadprofile.Profile, m measured) []finding {
 	atMost("invalid events", float64(m.Invalid), 0, every...)
 	atMost("expired signals shown", float64(m.ExpiredShown), 0, every...)
 	atMost("shown revisions unknown to the bus", float64(m.UnknownShown), 0, every...)
-	// A burst and an overload declare that the engines drop books. Those
-	// drops are counted; every other loss is still unexplained.
-	atMost("dropped books", float64(m.BookDrops), float64(r.UnexplainedDrops), append([]string{kindFunctional}, steady...)...)
 	atMost("unexplained_drops", float64(m.Unexplained), float64(r.UnexplainedDrops), every...)
-	var merging []string
-	if m.Merged != nil {
-		merging = steady
-	}
-	add("merged_max", m.Merged, false, r.MergedMax, merging...)
+	// A burst and an overload are there to make the engines merge.
+	add("merged_max", m.Merged, false, r.MergedMax, steady...)
 	atMost("backlog_age seconds above max", m.BacklogAbove.Seconds(), r.BacklogAge.Tolerated.Seconds(), timed...)
 	atMost("backlog_age.window_share_max", m.BacklogWindow, r.BacklogAge.WindowShareMax, timed...)
 	// The latency rules see only what arrived; these see what is missing.

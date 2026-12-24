@@ -22,7 +22,7 @@ func good() measured {
 	pruned := int64(3)
 	return measured{
 		InputShare: ptr(0.995), APIWithinP95: ptr(0.99), RenderWithinP95: ptr(0.96), PlannedLogins: 1, TimedRenders: 1,
-		BacklogAbove: 10 * time.Second, BacklogWindow: 0.25, Published: ptr(0.95), Samples: ptr(0.95), CurrentShare: ptr(0.95), CoverageExtra: 0.01,
+		BacklogAbove: 10 * time.Second, BacklogWindow: 0.25, Published: ptr(0.95), Samples: ptr(0.95), CurrentShare: ptr(0.95), CoverageExtra: 0.01, Merged: ptr(0.01),
 		HeartbeatHole: 30 * time.Second, MemoryGrowth: ptr(0.1), Pruned: &pruned, ClientLag: 5 * time.Millisecond,
 	}
 }
@@ -55,9 +55,9 @@ func TestJudge(t *testing.T) {
 		{"planned logins per account", func(m *measured) { m.PlannedLogins = 0 }, []string{kindFunctional}},
 		{"invalid events", func(m *measured) { m.Invalid = 1 }, all},
 		{"expired signals shown", func(m *measured) { m.ExpiredShown = 1 }, all},
-		{"dropped books", func(m *measured) { m.BookDrops = 1 }, []string{kindFunctional, kindRamp, kindSoak}},
 		{"unexplained_drops", func(m *measured) { m.Unexplained = 1 }, all},
 		{"merged_max", func(m *measured) { m.Merged = ptr(0.011) }, []string{kindRamp, kindSoak}},
+		{"merged_max", func(m *measured) { m.Merged = nil }, []string{kindRamp, kindSoak}},
 		{"backlog_age seconds above max", func(m *measured) { m.BacklogAbove = 11 * time.Second }, []string{kindRamp, kindBurst, kindSoak}},
 		{"backlog_age.window_share_max", func(m *measured) { m.BacklogWindow = 0.26 }, []string{kindRamp, kindBurst, kindSoak}},
 		{"samples_min published", func(m *measured) { m.Published = ptr(0.949) }, complete},

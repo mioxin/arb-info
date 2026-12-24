@@ -75,8 +75,8 @@ func TestStreamWindow(t *testing.T) {
 func TestReadEngines(t *testing.T) {
 	s := &stand{evidence: t.TempDir(), profile: loadprofile.Profile{Engines: 2}}
 	for name, text := range map[string]string{
-		"engine-1": `time=T level=INFO msg="engine runtime" publisher="enqueued=9 acked=9 duplicate=0 dropped=1 failed=0" dropped_books=2
-time=T level=INFO msg="engine runtime" publisher="enqueued=20 acked=15 duplicate=1 dropped=3 failed=2" dropped_books=7
+		"engine-1": `time=T level=INFO msg="engine runtime" publisher="enqueued=9 acked=9 duplicate=0 dropped=1 failed=0" merged_books=2 late_books=1
+time=T level=INFO msg="engine runtime" publisher="enqueued=20 acked=15 duplicate=1 dropped=3 failed=2" merged_books=7 late_books=4
 `,
 		"engine-2": "time=T level=INFO msg=\"engine runtime ready\"\n",
 	} {
@@ -89,7 +89,7 @@ time=T level=INFO msg="engine runtime" publisher="enqueued=20 acked=15 duplicate
 	if err != nil || len(logged) != 2 || logged[0] != 2 || logged[1] != 0 {
 		t.Fatalf("logged %v (%v), want two lines of the first engine", logged, err)
 	}
-	if c.PublisherLost != 5 || c.BookDrops != 7 {
+	if c.PublisherLost != 5 || c.Merged != 7 || c.Late != 4 {
 		t.Errorf("counters %+v, want the last line of each engine", c)
 	}
 }

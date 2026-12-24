@@ -14,8 +14,9 @@ import (
 )
 
 type state struct {
-	Phase  string `json:"phase"`
-	Cursor int64  `json:"cursor"`
+	Phase   string `json:"phase"`
+	ClockMS int64  `json:"clock_ms"`
+	Cursor  int64  `json:"cursor"`
 }
 
 type frame struct {
@@ -174,29 +175,16 @@ func main() {
 		case err := <-errs:
 			fatal("read stream", err)
 		case <-ticker.C:
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+"/v1/state", nil)
-			if err != nil {
-				fatal("get state", err)
-			}
-			response, err := http.DefaultClient.Do(request)
-			if err != nil {
-				fatal("get state", err)
-			}
-			if response.StatusCode != http.StatusOK {
-				response.Body.Close()
-				fatalf("get state: status %d", response.StatusCode)
-			}
-			err = json.NewDecoder(response.Body).Decode(&final)
-			response.Body.Close()
-			if err != nil {
-				fatal("decode state", err)
-			}
+			final = getState(ctx, addr)
 			snapshot := getSignals(ctx, addr)
 			assertRESTEnvelope(snapshot, streamEpoch)
-			assertRESTSnapshot(snapshot, expected)
 			if snapshot.Cursor < lastRESTCursor {
 				fatalf("REST cursor moved backward from %d to %d", lastRESTCursor, snapshot.Cursor)
 			}
+			if len(snapshot.Signals) == 0 && expiredAt(ctx, addr, snapshot.Cursor, expected) {
+				continue
+			}
+			assertRESTSnapshot(snapshot, expected)
 			if snapshot.Cursor != lastRESTCursor {
 				restByCursor[snapshot.Cursor] = snapshot
 				lastRESTCursor = snapshot.Cursor
@@ -279,6 +267,26 @@ func markVerifierReady(ctx context.Context, addr string) {
 	if response.StatusCode != http.StatusOK {
 		fatalf("mark verifier ready: status %d", response.StatusCode)
 	}
+}
+
+func getState(ctx context.Context, addr string) state {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+"/v1/state", nil)
+	if err != nil {
+		fatal("get state", err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		fatal("get state", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		fatalf("get state: status %d", response.StatusCode)
+	}
+	var current state
+	if err := json.NewDecoder(response.Body).Decode(&current); err != nil {
+		fatal("decode state", err)
+	}
+	return current
 }
 
 func getSignals(ctx context.Context, addr string) restSnapshot {
@@ -428,6 +436,17 @@ func validateSignalPayload(raw json.RawMessage) {
 			}
 		}
 	}
+}
+
+// expiredAt reports whether a cursor shows a signal that is past its expiry on
+// the stand's clock. REST hides such a signal at once, while the withdrawal that
+// moves the cursor follows a moment later.
+func expiredAt(ctx context.Context, addr string, cursor int64, expected expectation) bool {
+	if cursor < 1 || cursor > int64(len(expected.Changes)) {
+		return false
+	}
+	change := expected.Changes[cursor-1]
+	return change.Type == "signal.upsert.v1" && getState(ctx, addr).ClockMS > change.ExpiresAtMS
 }
 
 func assertRESTSnapshot(snapshot restSnapshot, expected expectation) {
