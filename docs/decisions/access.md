@@ -1,6 +1,6 @@
 # Registration, sessions, API keys and grants (stage 9)
 
-Status: accepted and implemented for epic #35 (tasks #36, #37, #38) after the architect and critic design review; the review outcome is at the end.
+Status: accepted and implemented for epic #35 (tasks #36, #37, #38) after a design review; the review outcome is at the end.
 
 ## Scope
 
@@ -84,7 +84,7 @@ RFC 9106 second recommended option: `m = 64 MiB, t = 3, p = 4`, 16-byte salt, 32
 ## Compatibility
 
 - `api` already receives `database.env` in Compose and already goes unready without PostgreSQL; it now opens a pgx pool (`MaxConns 8`) plus one connection for the stream sweep. Since stage 10 it also opens a log pool (`MaxConns 4`, `plan_cache_mode=force_custom_plan`, `statement_timeout=5s`) for the long lists, `GET /v1/history`, `GET /v1/deliveries` and `GET /v1/admin/deliveries`, so these reads cannot starve credential checks; they share its 4 connections with each other: up to 13 server connections per API replica, which `max_connections` must cover. An asset-only history filter has no index of its own; with few assets each covers a large share of the events, and the statement timeout caps the worst case. Credential checks run under a 1 s timeout and every other database operation, transactions included, under 2 s.
-- Follow-up (least privilege, spec §6): the engine and notifier share the `arb_app` role with `api`, so they could read password hashes and write grants. A dedicated access role belongs to the deployment hardening stage.
+- Follow-up (least privilege): the engine shares the `arb_app` role with `api`, so it could read password hashes and write grants. The notifier has its own role, `arb_notifier`, since migration 00007; it cannot read password hashes or write grants. A role for each service is planned (#65, #72).
 - No authentication bypass exists. The stage 6 lifecycle harness seeds a user with the `api` grant and a key through `internal/access` and sends it as a bearer.
 - The contract (`docs/contracts/v1/README.md`, `openapi.yaml`) records the auth, key, settings and admin paths, the cookie name `__Host-arb_session`, the 5 s revocation bound and close codes 4401/1011.
 
@@ -105,7 +105,7 @@ A disposable PostgreSQL, Redis and NATS stack; the real engine plus two `api` re
 
 ## Review outcome
 
-Architect and critic both returned REVISE; all findings are adopted:
+All findings are adopted:
 
 | Finding | Resolution |
 | --- | --- |

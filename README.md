@@ -1,16 +1,33 @@
 # ArbAnalytics
 
-ArbAnalytics is a planned platform for analyzing cross-exchange spot arbitrage in cryptocurrency markets.
+ArbAnalytics analyzes cross-exchange spot arbitrage in cryptocurrency markets. It rebuilds order books, checks that they are fresh, and calculates for given trade sizes whether buying on one exchange and selling on another would leave a profit after fees. A signal states its assumptions and expires; it is withdrawn when the opportunity ends or a book becomes stale.
 
-The platform will collect market data, check its freshness, and estimate arbitrage opportunities for a given trade size using available liquidity and costs. Each signal will include the underlying data, assumptions, and calculation limits. Stale signals will be withdrawn.
+Signals are available in a web workspace, over REST and WebSocket, and as Telegram alerts.
 
-Planned access channels are a web interface, REST API, WebSocket API, and Telegram. The REST and WebSocket contract is in [docs/contracts/v1](docs/contracts/v1/README.md); integration examples are in [docs/api](docs/api/README.md).
+The platform provides analytics only. It does not execute trades, manage funds, or store exchange trading credentials. Estimates do not guarantee execution or returns.
 
-Every topology file (`deploy/topology/*.json`) names each preset's `fee_source` and `reviewed_on` date, and all its markets share one quote asset. Topology files are decoded strictly, so a file and the binaries that read it are rolled out, and rolled back, together.
+**Current state.** The four services, the web workspace and the operator tools work together in a local stack. They run on synthetic (generated) market data: no exchange is connected yet. A production deployment does not exist yet either; [what is missing](docs/architecture/deployment.md#what-is-missing) lists the gaps.
+
+## Start here
+
+All documentation starts at [docs/README.md](docs/README.md), with a reading path for developers, operators, API integrators and users.
+
+To see signals in a browser without containers or a login, install Go and Node.js in the versions named in [docs/build.md](docs/build.md) and run these commands from the repository root:
+
+```sh
+(cd frontend && npm ci && npm run build)
+go run ./cmd/slice-stand -pace 60 -delay-start 15s
+```
+
+Open `http://127.0.0.1:8901` within 15 seconds. The stand replays a recorded case through the real engine, API handler and web page. Stop it with Ctrl+C.
+
+The [developer guide](docs/guides/developer.md) continues from here, and the [operator guide](docs/guides/operator.md) starts the whole system.
+
+## Topology and targets
+
+A topology file lists the markets and presets that a deployment compares. Every topology file (`deploy/topology/*.json`) names each preset's `fee_source` and `reviewed_on` date, and all its markets share one quote asset. Topology files are decoded strictly, so a file and the binaries that read it are rolled out, and rolled back, together.
 
 Load, latency and recovery targets, and what a test on one machine can prove about them, are in [docs/operations/targets.md](docs/operations/targets.md); [docs/operations/load-runs.md](docs/operations/load-runs.md) explains `make qa-load`, which measures them.
-
-The project is in the design phase. The platform provides analytics only. It does not execute trades, manage funds, or store exchange trading credentials. Estimates do not guarantee execution or returns.
 
 ## Local CI
 
