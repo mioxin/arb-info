@@ -5,7 +5,7 @@
 
 ## Context
 
-All services used the role `arb_app`, which can read and write almost every table. The notifier talks to an outside service and needs only a few tables.
+All services used the role `arb_app`, which could read and write almost every table. The notifier talks to an outside service and needs only a few tables.
 
 ## Options considered
 

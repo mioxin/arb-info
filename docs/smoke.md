@@ -25,7 +25,9 @@ specify `service`, `image` (the full `sha256:` image ID from `images.txt`),
 `package`, `advisory`, `version` (installed), `rationale` (why the affected code
 is not applicable to this deployment), and `recheck_on` (`YYYY-MM-DD`, UTC).
 Match the package, advisory and version exactly as shown by Trivy. The entry
-stops applying on the recheck date itself or if any key field changes. Do not
+stops applying on the recheck date itself or if any key field changes. From
+seven days before that date a passing run prints a warning, which GitHub shows
+on the pull request; the warning does not fail the run. Do not
 use wildcards, exceptions for a whole image, or the absence of an upstream fix
 as a substitute for an applicability review.
 

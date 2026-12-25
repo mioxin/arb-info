@@ -26,7 +26,7 @@ The engine and the API shared the role `arb_app`, which could read and write alm
 - Good: no extra service that can fail, and transactions stay simple.
 - Good: a service that was taken over reaches only its own tables.
 - Bad: every new table needs an owner and grants, or the test fails.
-- Bad: the rights do not separate one engine from another. An engine that was taken over can still set the epoch and the session of any partition.
+- Bad: the rights do not separate one engine from another. An engine that was taken over can still set the epoch and the session of any partition and choose the owner of a partition that has no row yet.
 - Bad: services still share one database and its schema, so a change of a table can affect two of them.
 
 ## Evidence
