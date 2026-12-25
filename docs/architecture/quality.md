@@ -117,7 +117,7 @@ Known gaps:
 
 - The engine, `market-data` and the notifier have endpoints without a login (`/v1/partitions`, `/v1/archive/status`, `/status`). They must not be public.
 - NATS, Redis and VictoriaMetrics accept everyone on the private network. NATS permissions are planned (#90).
-- SeaweedFS checks credentials only on the S3 port. Its master, filer and volume servers (ports 9333, 8888, 9340 and their gRPC ports) accept everyone on the private network, and the archive can be read there.
+- SeaweedFS checks credentials only on the S3 port 8333. Its other ports are open to everyone on the private network: master 9333 and 19333, filer 8888 and 18888, volume server 9340 and 19340, S3 gRPC 18333. Without credentials the archive can be read, changed and deleted there. A network rule is planned with the Helm charts (#88).
 - An API key with the scope `settings` can read signal data in delivery texts.
 
 ## Testability
