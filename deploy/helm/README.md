@@ -145,14 +145,17 @@ The nodes can always connect, because Kubernetes checks the pods from there. Wit
 **Check once that your cluster enforces the policies.** This asks a port of SeaweedFS that nobody may reach, from a pod in the namespace `default`:
 
 ```sh
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec s3-0 -- \
+    curl -s -m 5 -o /dev/null http://127.0.0.1:9333/ && echo 'SeaweedFS answers'
 S3_IP=$(kubectl --context "$CONTEXT" --namespace "$NAMESPACE" get pod s3-0 -o jsonpath='{.status.podIP}')
 kubectl --context "$CONTEXT" --namespace default run policy-check --rm -i --restart=Never \
     --image=curlimages/curl:8.17.0 --command -- sh -c "
         curl -sk -m 5 -o /dev/null https://kubernetes.default && echo 'the network works'
-        curl -s -m 5 -o /dev/null http://$S3_IP:9333/ && echo 'THE PORT IS OPEN' || echo 'the port is closed'"
+        curl -s -m 5 -o /dev/null http://$S3_IP:9333/
+        case \$? in 0) echo 'THE PORT IS OPEN' ;; 7|28) echo 'the port is closed' ;; *) echo 'NOT CHECKED' ;; esac"
 ```
 
-The answer must be `the network works` and `the port is closed`.
+The answer must be three lines: `SeaweedFS answers`, `the network works` and `the port is closed`. Any other answer means that the rule was not shown to work.
 
 ## When an installation or upgrade fails
 
