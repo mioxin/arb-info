@@ -22,7 +22,7 @@ The initializer creates credentials under a new private directory in `/tmp` and 
 | Redis | `redis:6379` | Signal projection; deliberately volatile (no RDB/AOF, `noeviction`, tmpfs) so a restart starts a new projection epoch |
 | NATS | `nats:4222`, monitoring `http://nats:8222/healthz?js-enabled-only=true` | JetStream uses the `nats-data` volume |
 | VictoriaMetrics | `http://victoriametrics:8428`, readiness `/health` | Local numeric time series with 30-day retention |
-| SeaweedFS | `http://s3:8333`, region `us-east-1` | S3 path-style access to bucket `arb-archive`; the probe signs a real bucket request. `-master.telemetry=false` stops the usage statistics that SeaweedFS otherwise sends to its developers |
+| SeaweedFS | `http://s3:8333`, region `us-east-1` | S3 path-style access to bucket `arb-archive`; the probe signs a real bucket request. The flags in `compose.yaml` stop the usage statistics for its developers and the parts that S3 does not need. The admin server cannot be switched off and listens on loopback only |
 
 PostgreSQL provisions roles on first initialization. Only the `postgres` container receives the bootstrap superuser credentials (`arb`). Goose uses the separate, non-superuser `arb_migrate` account to create and own the `arb` schema and `public.goose_db_version`. Every service logs in with a role of its own: the engine as `arb_app`, the API as `arb_api`, the notifier as `arb_notifier`; `partitionctl` uses `arb_operator`. `db/privileges.md` lists what each role may do. None can create objects, alter the schema, or read or write the Goose ledger, and a new table is closed to all of them until its migration grants rights. The sessions of `arb_notifier` have timeouts that end a frozen process's statements and transactions after 5 s. Roles added after the initdb bootstrap are created by `provision-roles`, an idempotent superuser step that `migrate` waits for, on fresh and on existing volumes alike; migrations 00007 and 00009 refuse to run without it. PostgreSQL-dependent services wait for `migrate` to complete successfully; use their application probes for ongoing availability.
 
@@ -55,6 +55,39 @@ Before migration 00009 the API and the operator tools logged in as `arb_app`, li
    4. Run `docker compose up -d --wait`. It recreates `postgres` once more, so the API and the notifier lose the database for some seconds.
 
 To roll back, run `docker compose stop api notifier arbitrage-engine`, then `docker compose run --rm migrate down-to 8`, both still from the checkout of the new release: the previous one does not contain migration 00009. Then start the previous release from its own checkout with the same credentials directory; its API reads `database.env`. Migration 00009 then restores the rights of migration 8 exactly. The two roles stay without rights on tables; `DROP OWNED BY arb_api, arb_operator; DROP ROLE arb_api, arb_operator` removes them.
+
+### Upgrade SeaweedFS or VictoriaMetrics
+
+Tested with SeaweedFS 4.55 to 4.59 and VictoriaMetrics v1.157.0 to v1.159.0, there and back. For other versions read the release notes first, above all what they say about a downgrade.
+
+Signals are not affected while the stores are away. The archive and the series keep a hole for that time. Run the commands with the project name of the stack; `arbanalytics` is the default.
+
+1. Stop the stores and copy their volumes to an empty directory:
+
+   ```sh
+   project=arbanalytics
+   backup=$(mktemp -d "$HOME/arb-stores.XXXXXXXX")
+   docker compose -p "$project" stop s3 victoriametrics
+   for volume in archive-data metrics-data; do
+       docker run --rm -v "${project}_$volume:/from:ro" -v "$backup:/to" alpine:3.25.0 \
+           tar -C /from -czf "/to/$volume.tgz" .
+   done
+   ```
+
+2. From the checkout of the new release run `docker compose -p "$project" up -d --wait s3 victoriametrics`.
+3. Replay a time before the upgrade with `l2-replay`, and query a series over the same time. Keep the backup until you are sure that you will not go back.
+
+**To go back,** stop the stores and use the checkout of the previous release.
+
+- **SeaweedFS** 4.55 reads and writes the volume of 4.59. Nothing is lost, and no backup is needed. It logs a warning about `vacuumedMaxFileKey`, which had no effect in the test.
+- **VictoriaMetrics** needs the backup, and **all samples since the backup are lost**. Without the backup v1.157.0 starts and may even look complete, but it depends on its cache for every series that the new version saw first, or saw first in a calendar month. When the cache is gone, these samples cannot be found any more.
+
+  ```sh
+  docker run --rm -v "${project}_metrics-data:/to" -v "$backup:/from:ro" alpine:3.25.0 \
+      sh -c 'find /to -mindepth 1 -delete && tar -C /to -xzf /from/metrics-data.tgz'
+  ```
+
+Then start them with `docker compose -p "$project" up -d --wait s3 victoriametrics`. Never change `-disablePerDayIndex` of VictoriaMetrics on a volume with data: existing series would no longer be found.
 
 ### Migration check
 

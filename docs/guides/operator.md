@@ -202,9 +202,10 @@ The bot must not be used by another program at the same time, because Telegram h
 2. Run `docker compose run --rm migrate`. It also prepares the roles. **An update across migration 00009** needs more: two new logins before it, the API and the notifier stopped, and a new password for `arb_app` after it. Follow [the steps](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009) instead of this list.
 3. Replace **all engines together**. History and projection run inside one of the engines and must understand the events of all others.
 4. Replace the API and the notifier, then `market-data`. Files with new fields must arrive together with the programs that know them.
-5. Check the table [above](#is-it-healthy).
+5. If the image of SeaweedFS or VictoriaMetrics changes, back up their volumes first: [the steps](../../deploy/compose/README.md#upgrade-seaweedfs-or-victoriametrics).
+6. Check the table [above](#is-it-healthy).
 
-Going back needs more care, because data may already have the new form. Steps exist for three borders: [before one role per service](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009), [before stage 8](../decisions/partitions.md#rollback-to-a-release-before-stage-8) and [before the notifier](../decisions/notifier.md#rollback).
+Going back needs more care, because data may already have the new form. Steps exist for four borders: [before SeaweedFS 4.59 and VictoriaMetrics v1.159.0](../../deploy/compose/README.md#upgrade-seaweedfs-or-victoriametrics), [before one role per service](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009), [before stage 8](../decisions/partitions.md#rollback-to-a-release-before-stage-8) and [before the notifier](../decisions/notifier.md#rollback).
 
 ## Data that must be kept
 
