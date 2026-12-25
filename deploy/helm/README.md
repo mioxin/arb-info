@@ -1,0 +1,187 @@
+# Helm charts
+
+Two charts install the system on Kubernetes, in one namespace:
+
+| Chart | Contents | Install |
+| --- | --- | --- |
+| `arb-stores` | PostgreSQL, Redis, NATS, VictoriaMetrics, SeaweedFS and the rule that closes the namespace | First |
+| `arb` | The four services, the web page, the ingress, and the jobs that create database roles and tables | Second |
+
+`make qa-k8s` installs both on a throwaway cluster and checks them, see [Checks](#checks). There is no backup yet (#47), and only synthetic market data.
+
+## What the cluster needs
+
+- Kubernetes 1.34 or later. The checks run on 1.36.
+- **A network plugin that enforces NetworkPolicy.** Without one the policies are accepted and do nothing: every pod of the cluster can then read and delete the archive in SeaweedFS and connect to NATS and Redis without a password.
+- Traefik 3 as ingress controller, with an entry point `websecure` for HTTPS. The charts use its resource `Middleware` for the `Content-Security-Policy` of the page.
+- Traefik must see the address of the client. If its Service is reached through the nodes, set `externalTrafficPolicy: Local`. Otherwise all users share one login limit.
+- A storage class for volumes that one node mounts (`ReadWriteOnce`).
+- Memory: the pods request 1.8 GiB and may use up to 4.2 GiB, with two engines and three venues.
+- Images that the nodes can download without a login. The charts have no setting for a registry password.
+
+On your machine: Helm 4, `kubectl`, `jq`, OpenSSL, and Docker for the images.
+
+## Install
+
+Run everything in the root of the repository. Name the cluster in every command, so that nothing reaches another one by accident:
+
+```sh
+CONTEXT=...      # a name from: kubectl config get-contexts
+NAMESPACE=arb
+```
+
+**1. Images.** Build the programs, the page and six images, and push them to your registry:
+
+```sh
+CGO_ENABLED=0 GOOS=linux go build -trimpath -o build/ ./cmd/...
+(cd frontend && npm ci && npm run build)
+for service in api arbitrage-engine market-data notifier; do
+    docker build --build-arg SERVICE=$service --tag REGISTRY/$service:VERSION .
+done
+docker build --tag REGISTRY/frontend:VERSION frontend
+docker build --tag REGISTRY/nats:VERSION deploy/nats
+```
+
+`docker push` prints the digest of each image. The charts accept images by digest only (`REGISTRY/api@sha256:…`), so that an installation cannot change by itself.
+
+**2. Namespace.** The label makes the cluster refuse pods that could run as root:
+
+```sh
+kubectl --context "$CONTEXT" create namespace "$NAMESPACE"
+kubectl --context "$CONTEXT" label namespace "$NAMESPACE" pod-security.kubernetes.io/enforce=restricted
+```
+
+**3. Secrets.** Create the passwords once and move the directory to a safe place. The database accepts only the passwords it was created with:
+
+```sh
+ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
+deploy/helm/create-secrets.sh "$ARB_LOCAL_ENV_DIR" |
+    kubectl --context "$CONTEXT" --namespace "$NAMESPACE" apply --server-side -f -
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" create secret tls arb-tls --cert tls.crt --key tls.key
+```
+
+| Secret | Read by |
+| --- | --- |
+| `arb-postgres` | PostgreSQL and the job `provision-roles` |
+| `arb-migrate` | The job `migrate` |
+| `arb-engine`, `arb-api`, `arb-notifier` | The service of that name |
+| `arb-s3` | SeaweedFS and `market-data` |
+| The TLS certificate | Traefik |
+
+`create-secrets.sh` only prints. The login in `operator.env` stays out of the cluster on purpose.
+
+**4. Values.** Write the values that `values-staging.yaml` leaves open into two files of your own, `my-stores.yaml` and `my-arb.yaml`. They hold no secrets.
+
+**5. Charts:**
+
+```sh
+helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" upgrade --install arb-stores deploy/helm/arb-stores \
+    -f deploy/helm/arb-stores/values-staging.yaml -f my-stores.yaml --wait --timeout 5m
+helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" upgrade --install arb deploy/helm/arb \
+    -f deploy/helm/arb/values-staging.yaml -f my-arb.yaml \
+    --set-file topology=TOPOLOGY.json --set-file partitions=PARTITIONS.json \
+    --set-file feeds.binance=FEEDS-BINANCE.json --set-file feeds.okx=FEEDS-OKX.json \
+    --wait --timeout 5m
+```
+
+Always pass `--wait`: without it Helm reports success before the pods run. [Files](../../docs/reference/files.md) describes the JSON files.
+
+Some services may restart once in the first seconds. A cluster allows the connections of a new pod only after a moment, and a service that cannot reach NATS at its start ends and is started again.
+
+**6. First admin.** `accessctl` runs on your machine and reaches the database through `kubectl`:
+
+```sh
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" port-forward pod/postgres-0 15432:5432 &
+POSTGRES_DSN=$(sed -n 's/^POSTGRES_DSN=//p' "$ARB_LOCAL_ENV_DIR/api.env" | sed 's/@postgres:5432/@127.0.0.1:15432/') \
+    build/accessctl invite -role admin -grants api,bot,channel -ttl 1h
+```
+
+Register with the invitation on the web page. `partitionctl` works the same way with `operator.env`. Stop the port forwarding afterwards.
+
+## Values
+
+The schema of each chart refuses unknown names and missing values.
+
+| `arb-stores` | Default | Meaning |
+| --- | --- | --- |
+| `images.nats` | Required | Your NATS image |
+| `images.postgres`, `redis`, `victoriametrics`, `s3` | As in `compose.yaml` | Published images |
+| `storage.className` | Required | Storage class of all volumes |
+| `storage.postgres`, `nats`, `victoriametrics`, `s3` | 20, 5, 5 and 10 `Gi` | Size of each volume. Kubernetes does not let an upgrade change it |
+
+| `arb` | Default | Meaning |
+| --- | --- | --- |
+| `images.api`, `engine`, `marketData`, `notifier`, `frontend` | Required | Your images |
+| `images.provisionRoles`, `migrate` | As in `compose.yaml` | PostgreSQL client and Goose |
+| `engines` | `engine-a`, `engine-b` | One engine for each name. The partitions file uses the same names |
+| `ingress.host` | Required | Host name of the page and the API |
+| `ingress.tlsSecret` | Required | Secret with the certificate |
+| `ingress.className` | `traefik` | Ingress class |
+| `ingress.controller.namespace`, `podLabels` | `kube-system`, `app.kubernetes.io/name: traefik` | The only pods that may connect to the API and the page |
+| `ingress.podNetwork` | Required | Network of the pods (CIDR). The API believes `X-Forwarded-For` from it |
+| `topology`, `partitions` | Required | JSON files, with `--set-file` |
+| `feeds.<venue>` | At least one | JSON file. Each venue gets its own `market-data` |
+
+## Who may connect
+
+Everything that is not in this table is refused, also from other namespaces. `make qa-k8s` tries every pair.
+
+| Port | Allowed from |
+| --- | --- |
+| PostgreSQL 5432 | engine, API, notifier, `provision-roles`, `migrate` |
+| Redis 6379 | engine, API |
+| NATS 4222 | engine, `market-data`, notifier |
+| NATS 8222 (state) | engine, `market-data`, notifier, API |
+| VictoriaMetrics 8428 | `market-data` |
+| SeaweedFS 8333 (S3) | `market-data` |
+| API and page 8080 | Traefik |
+
+The nodes can always connect, because Kubernetes checks the pods from there. The policies do not limit outgoing connections.
+
+## When an installation or upgrade fails
+
+Helm marks the release as `failed` and changes nothing back. The steps below follow from how Helm works. The checks cover only the first installation so far; upgrade and rollback are still open (#88).
+
+1. See what failed:
+
+   ```sh
+   helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" status arb
+   kubectl --context "$CONTEXT" --namespace "$NAMESPACE" get pods
+   ```
+
+2. **A job failed** (`provision-roles` or `migrate`): the services were not touched and the previous version keeps running. The job stays until the next attempt:
+
+   ```sh
+   kubectl --context "$CONTEXT" --namespace "$NAMESPACE" logs job/migrate --all-containers
+   ```
+
+   Goose runs each migration in its own transaction unless the file says otherwise, so earlier ones of the same upgrade may already be applied.
+3. **A pod does not become ready:** read its log and events with `logs` and `describe pod`. The API and the page keep their old pods until new ones are ready.
+4. Correct the cause and run the same `helm upgrade --install` again.
+5. `helm rollback arb` returns to the previous templates and images. It **never changes the database**. Go back only if the previous version works with the new tables, see the [runbooks](../../docs/operations/runbooks.md).
+
+## Things to know
+
+- **Data survives `helm uninstall`.** The volumes and the Secrets stay. Whoever wants to delete the data deletes the volume claims by hand. Redis has no volume on purpose.
+- **Changed Secrets restart nothing.** Apply them, then restart the deployments that read them. The passwords of the API, the notifier and the operator change in the database when `provision-roles` runs, that is with the next `helm upgrade`. The others were set when the database was created; change them in PostgreSQL as well.
+- **SeaweedFS accepts writes about 15 seconds after a restart.** Its readiness check waits for that. `market-data` tries for 10 seconds to store a segment, so a restart can cost each market one minute of the archive. The next segment records the gap.
+- **`market-data` has a short gap in every update,** because two collectors for one market must never run together.
+- **Telegram is off.** The charts have no setting for a bot token. The notifier evaluates the rules and sends nothing.
+
+## Checks
+
+| Command | What it does |
+| --- | --- |
+| `make helm-check` | Renders both charts with each values file and validates the result. Needs no cluster |
+| `make qa-k8s` | Creates a k3d cluster in Docker, installs the charts, checks them from outside and removes the cluster |
+
+`make qa-k8s` never touches another cluster. It works with its own kubeconfig and refuses every context, server or option that is not its own; `qa/k8s/guard-test.sh` proves that. It checks:
+
+1. the first installation: roles, then migrations, then all pods ready;
+2. a signal in the browser through the ingress, equal to the REST answer, and one stream that lives for 80 seconds;
+3. the login limit counts each client by its own address, and a forged `X-Forwarded-For` does not help;
+4. every connection of the table above, and the refusal of all others;
+5. every service and store stops by itself, and the engines release their partitions. Only the file server of the page is killed; it holds nothing;
+6. nothing ran out of memory, the logs hold no passwords, and nothing is left on the machine.
+
+The vulnerability scan of `make qa-smoke` covers the images that the charts share with Compose. It does not cover the test tools, k3s and its Traefik, or the Traefik of your cluster.

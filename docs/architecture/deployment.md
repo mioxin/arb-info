@@ -1,6 +1,6 @@
 # Deployment
 
-This page describes what can be deployed today: one Docker Compose setup for one machine, for development and acceptance checks. There is no production deployment. What a production one needs is listed [below](#what-is-missing).
+This page describes what can be deployed today: a Docker Compose setup for one machine, and Helm charts for Kubernetes. The charts are checked on a throwaway cluster only; there is no production deployment. What a production one needs is listed [below](#what-is-missing).
 
 ## Compose setup
 
@@ -84,6 +84,53 @@ A service image has no shell. Its health check is the binary itself: `/service r
 
 `deploy/compose/init-credentials.sh` creates random passwords in a private directory outside the checkout and prints its path. Each container gets only the file it needs. The PostgreSQL superuser password reaches only the database and the step that creates the roles. The demo feeds and topology files are mounted read-only.
 
+## Kubernetes setup
+
+[The Helm guide](../../deploy/helm/README.md) has the commands, the values and the list of allowed connections.
+
+```mermaid
+flowchart TB
+    client["Browser, API client"]
+    traefik["Traefik<br/>HTTPS"]
+    subgraph ns["Namespace"]
+        subgraph arb["Chart arb"]
+            jobs["Jobs: provision-roles,<br/>then migrate"]
+            frontend["frontend<br/>2 pods"]
+            api["api<br/>2 pods"]
+            engine["arbitrage-engine<br/>1 pod for each engine"]
+            md["market-data<br/>1 pod for each venue"]
+            notifier["notifier<br/>1 pod"]
+        end
+        subgraph stores["Chart arb-stores"]
+            pg["postgres<br/>volume"]
+            nats["nats<br/>volume"]
+            redis["redis<br/>memory only"]
+            vm["victoriametrics<br/>volume"]
+            s3["s3, SeaweedFS<br/>volume"]
+        end
+    end
+
+    client -->|"HTTPS"| traefik
+    traefik -->|"/v1"| api
+    traefik -->|"everything else"| frontend
+    jobs -->|"before each version"| pg
+    engine --> pg & nats & redis
+    api --> pg & redis
+    notifier --> pg & nats
+    md --> nats & vm & s3
+```
+
+| Topic | Solution |
+| --- | --- |
+| Two charts | The database must be ready before the jobs of the chart `arb` run. A failed upgrade of the services does not touch the stores |
+| Order | Helm runs the two jobs before it changes any service. If one fails, the previous version keeps running |
+| Network | Every connection inside the namespace is refused unless a policy allows it. The cluster must have a network plugin that enforces policies |
+| Pods | No root, no Linux capabilities, a read-only file system, no access to the Kubernetes API |
+| Update | API, page and engines start the new pod first. `market-data` and the notifier stop the old one first |
+| Stop | 60 seconds for an engine, 45 for `market-data`, 30 for the API and the notifier. Compose allows 7 |
+| Restart | Kubernetes restarts a process that ends |
+| Stores | One pod each, without a replica. A lost node means an outage until its volume is available again |
+
 ## Start and stop of a service
 
 | Step | Behaviour |
@@ -93,7 +140,7 @@ A service image has no shell. Its health check is the binary itself: `/service r
 | `SIGTERM` | `/ready` turns to 503. Open HTTP requests get 5 seconds to finish. Then the background work ends, for example sending the last signals and releasing partitions. **It has no overall time limit** |
 | Kill | Compose kills a process 7 seconds after `SIGTERM`. A process killed before it has finished releases nothing |
 
-Compose defines no restart policy. A process that ends stays down until someone starts it.
+The table holds for Compose; Kubernetes gives more time. Compose defines no restart policy. A process that ends stays down until someone starts it.
 
 ## Several replicas
 
@@ -110,8 +157,9 @@ The Compose setup starts one of each. The acceptance checks run several ([covera
 
 | Missing | Consequence today | Plan |
 | --- | --- | --- |
-| Ingress with TLS that joins the page and the API | The page of the Compose setup cannot reach the API. `make qa-channels` puts Traefik in front for its tests | [Web decision](../decisions/web.md#production-ingress-stage-11) |
-| Kubernetes deployment | None | Helm charts (#88), [ADR 0064](../adr/0064-helm-charts.md) |
+| Ingress for the Compose setup | Its page cannot reach the API. `make qa-channels` puts Traefik in front for its tests. The Helm charts have an ingress | None |
+| Tested upgrade and rollback on Kubernetes | Only the first installation is checked | #88, [ADR 0064](../adr/0064-helm-charts.md) |
+| Bot token in the Helm charts | An installation on Kubernetes sends no alerts | None |
 | Backup of PostgreSQL | Data is lost with the volume | #47, [targets](../operations/targets.md#recovery) |
 | NATS logins per service | Everyone on the network may publish | #90 |
 | Real market data | Synthetic feeds only | [Market admission](../market-admission.md). Real prices by snapshots are planned (#96), [ADR 0061](../adr/0061-real-prices-by-snapshots.md) |
