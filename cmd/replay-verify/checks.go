@@ -421,8 +421,12 @@ type exported struct {
 	Timestamps []int64           `json:"timestamps"`
 }
 
-func (c *checker) vmGet(path string, q url.Values) ([]byte, error) {
-	resp, err := http.Get(strings.TrimRight(c.h.env.metricsURL, "/") + path + "?" + q.Encode())
+func (c *checker) vmRequest(method, path string, q url.Values) ([]byte, error) {
+	req, err := http.NewRequestWithContext(c.ctx, method, strings.TrimRight(c.h.env.metricsURL, "/")+path+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -435,7 +439,7 @@ func (c *checker) vmGet(path string, q url.Values) ([]byte, error) {
 }
 
 func (c *checker) export(match string) ([]exported, error) {
-	body, err := c.vmGet("/api/v1/export", url.Values{
+	body, err := c.vmRequest(http.MethodGet, "/api/v1/export", url.Values{
 		"match[]": {match}, "start": {strconv.FormatInt(c.runStart/1000-5, 10)}, "end": {strconv.FormatInt(c.runEnd/1000+5, 10)},
 	})
 	if err != nil {
@@ -455,11 +459,11 @@ func (c *checker) export(match string) ([]exported, error) {
 
 // metricChecks is scenario 10.
 func (c *checker) metricChecks() error {
-	if _, err := c.vmGet("/internal/force_flush", nil); err != nil {
+	if _, err := c.vmRequest(http.MethodPost, "/internal/force_flush", nil); err != nil {
 		return err
 	}
 	time.Sleep(2 * time.Second)
-	body, err := c.vmGet("/api/v1/series", url.Values{
+	body, err := c.vmRequest(http.MethodGet, "/api/v1/series", url.Values{
 		"match[]": {`{__name__=~"arb_l2_.*"}`},
 		"start":   {strconv.FormatInt(c.runStart/1000-5, 10)}, "end": {strconv.FormatInt(c.runEnd/1000+5, 10)},
 	})

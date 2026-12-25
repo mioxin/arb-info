@@ -309,8 +309,9 @@ The channel cannot be changed while it has members, because the bot would lose t
 
 ## Go back to an older version
 
-Written steps exist for three borders. The automatic check covers only the way back over the migrations from 7 on, not a complete procedure. For other versions, read the migrations between the two versions first.
+Written steps exist for four borders. The automatic check covers only the way back over the migrations from 7 on, not a complete procedure. For other versions, read the migrations between the two versions first.
 
+- [Before SeaweedFS 4.59 and VictoriaMetrics v1.159.0](../../deploy/compose/README.md#upgrade-seaweedfs-or-victoriametrics): the series need the backup from before the upgrade. Restore it before you start anything of the older release, also when you follow one of the entries below, because `market-data` starts the older stores too.
 - [Before one role per service](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009): the API and the engine shared a login.
 - [Before stage 8](../decisions/partitions.md#rollback-to-a-release-before-stage-8): ownership of partitions.
 - [Before stage 10](../decisions/notifier.md#rollback): the notifier. Remove the channel members first, otherwise they keep their access.

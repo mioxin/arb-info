@@ -42,9 +42,21 @@ services:
     ports: ["127.0.0.1:${QA_NATS_PORT:?}:4222"]
 
   s3:
-    image: chrislusf/seaweedfs:4.55
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
     cpuset: ${LOAD_SYSTEM_CPUS-}
-    command: ["mini", "-dir=/data", "-master.telemetry=false"]
+    # The same flags as in the root compose.yaml.
+    command:
+      - mini
+      - -dir=/data
+      - -master.telemetry=false
+      - -admin.allowInsecureBind=false
+      - -admin.port.legacy=0
+      - -admin.ui=false
+      - -mq.broker=false
+      - -vector=false
+      - -webdav=false
+      - -s3.port.iceberg=0
+      - -s3.port.lance=0
     environment:
       S3_BUCKET: arb-archive
       AWS_ACCESS_KEY_ID: ${QA_S3_KEY:?}

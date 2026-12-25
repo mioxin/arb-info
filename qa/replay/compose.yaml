@@ -38,7 +38,7 @@ services:
     command: ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", "postgres", "-U", "arb", "-d", "arb", "-f", "/provision-roles.sql"]
 
   migrate:
-    image: ghcr.io/pressly/goose:v3.30.1
+    image: ghcr.io/pressly/goose:v3.30.1@sha256:43daef7c47f1ac9b48caa81edc92909964ce0dfb4fcf428a9dee5462cd86affe
     depends_on:
       postgres: {condition: service_healthy}
       provision-roles: {condition: service_completed_successfully}
@@ -66,8 +66,20 @@ services:
     ports: ["127.0.0.1:${QA_NATS_PORT:?}:4222"]
 
   s3:
-    image: chrislusf/seaweedfs:4.55
-    command: ["mini", "-dir=/data", "-master.telemetry=false"]
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    # The same flags as in the root compose.yaml.
+    command:
+      - mini
+      - -dir=/data
+      - -master.telemetry=false
+      - -admin.allowInsecureBind=false
+      - -admin.port.legacy=0
+      - -admin.ui=false
+      - -mq.broker=false
+      - -vector=false
+      - -webdav=false
+      - -s3.port.iceberg=0
+      - -s3.port.lance=0
     environment:
       S3_BUCKET: arb-archive
       AWS_ACCESS_KEY_ID: ${QA_S3_KEY:?}
@@ -80,7 +92,7 @@ services:
       retries: 120
 
   victoriametrics:
-    image: victoriametrics/victoria-metrics:v1.157.0
+    image: victoriametrics/victoria-metrics:v1.159.0@sha256:96d3d5b7f49e031b9fab57f4972ac792486fa0efa562bcc3b3113dffb6e1ea14
     command: ["-storageDataPath=/victoria-metrics-data", "-retentionPeriod=30d"]
     tmpfs: [/victoria-metrics-data]
     ports: ["127.0.0.1:${QA_VM_PORT:?}:8428"]
