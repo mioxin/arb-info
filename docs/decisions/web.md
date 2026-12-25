@@ -18,7 +18,7 @@ An admin cannot list another user's keys: the API has no such endpoint. Removing
 
 ## Production ingress (stage 11)
 
-The static server cannot set response headers, so the ingress must. It has to send a `Content-Security-Policy` for the static files that allows scripts, styles and connections (including the WebSocket) from the own origin only, with `frame-ancestors 'none'` against clickjacking. Neither header exists in the QA stands.
+The static server cannot set response headers, so the ingress must. It has to send a `Content-Security-Policy` for the static files that allows scripts, styles and connections (including the WebSocket) from the own origin only, with `frame-ancestors 'none'` against clickjacking. The [Helm chart](../../deploy/helm/arb/templates/ingress.yaml) does this with a Traefik `Middleware`, and `make qa-k8s` loads the page under it. The QA stands without Kubernetes send no such header.
 
 ## Verification: `make qa-channels`
 

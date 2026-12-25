@@ -1,0 +1,6 @@
+apiVersion: v2
+name: arb-stores
+description: PostgreSQL, Redis, NATS, VictoriaMetrics and SeaweedFS for ArbAnalytics. Install it before the chart arb.
+type: application
+version: 0.1.0
+kubeVersion: ">=1.34.0-0"

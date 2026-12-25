@@ -131,7 +131,7 @@ Set these on the command line of [`make`](make-targets.md). None is a secret.
 | `PYTHON` | `python3` | Python of `make qa-contracts` |
 | `QA_REPORT` | `build/qa-contracts/report.json` | Report of `make qa-contracts` |
 | `SQLC_IMAGE` | Pinned in the `Makefile` | Image of the SQL code generator |
-| `SMOKE_EVIDENCE`, `LIFECYCLE_EVIDENCE`, `REPLAY_EVIDENCE`, `ACCESS_EVIDENCE`, `COVERAGE_EVIDENCE`, `CHANNELS_EVIDENCE`, `LOAD_EVIDENCE` | `.omo/evidence/qa-<name>` | Parent directory of the results of that run |
+| `SMOKE_EVIDENCE`, `LIFECYCLE_EVIDENCE`, `REPLAY_EVIDENCE`, `ACCESS_EVIDENCE`, `COVERAGE_EVIDENCE`, `CHANNELS_EVIDENCE`, `LOAD_EVIDENCE`, `K8S_EVIDENCE` | `.omo/evidence/qa-<name>` | Parent directory of the results of that run |
 | `SMOKE_REQUIRE_CLEAN` | `0` | `1`: the smoke run refuses a checkout with local changes. CI sets it |
 | `CHANNELS_ONLY` | empty | Scenario numbers, for example `10,13`. Runs only these, without the browser part. Refused when `CI` is set |
 | `LOAD_MODE`, `LOAD_RATE`, `LOAD_PROFILE`, `LOAD_MIN_FREE_GB`, `LOAD_DATA` | See [Load runs](../operations/load-runs.md) | Kind and size of a load run |

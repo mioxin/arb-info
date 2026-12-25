@@ -1,0 +1,27 @@
+# Complete image references. Published images are named by digest. The two
+# below are the same as in compose.yaml; make helm-check compares them.
+images:
+  provisionRoles: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+  migrate: ghcr.io/pressly/goose:v3.30.1@sha256:43daef7c47f1ac9b48caa81edc92909964ce0dfb4fcf428a9dee5462cd86affe
+  # api, engine, marketData, notifier, frontend: required.
+
+# One deployment with one pod for each name. The names are those in the
+# partitions file.
+engines: [engine-a, engine-b]
+
+ingress:
+  # host: required. The page and /v1 share it.
+  # tlsSecret: required. A Secret of type kubernetes.io/tls.
+  # The controller must be Traefik 3: it also sets the Content-Security-Policy.
+  className: traefik
+  # Only these pods may reach the API and the page.
+  controller:
+    namespace: kube-system
+    podLabels: {app.kubernetes.io/name: traefik}
+  # podNetwork: required. The API believes X-Forwarded-For from this network
+  # (CIDR), in which the ingress controller runs.
+
+# JSON files, passed with --set-file:
+#   topology              assets, markets, fees and sizes
+#   partitions            which engine calculates which asset
+#   feeds.<venue>         one market-data deployment for each venue

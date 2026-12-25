@@ -55,6 +55,15 @@ LOAD_MODE ?= functional
 qa-load:
 	bash qa/load/run.sh "$(LOAD_MODE)"
 
+# Lints, renders and validates the charts of deploy/helm. Needs no cluster.
+.PHONY: helm-check
+helm-check:
+	bash qa/k8s/check.sh
+
+.PHONY: qa-k8s
+qa-k8s:
+	bash qa/k8s/run.sh
+
 # Local mirror of the PR workflows: ci-quick between fixes, ci-local before
 # pushing. CI_SKIP="qa-smoke ..." skips steps by name.
 .PHONY: ci-quick

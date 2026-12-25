@@ -1,0 +1,61 @@
+name: Kubernetes
+
+# Only for changes that can affect the installation: the run downloads about
+# ten images from public registries.
+on:
+  pull_request:
+    branches: [dev]
+    paths: &paths
+      - .github/workflows/kubernetes.yml
+      - Dockerfile*
+      - Makefile
+      - cmd/**
+      - deploy/**
+      - frontend/**
+      - go.mod
+      - go.sum
+      - internal/**
+      - migrations/**
+      - qa/channels/browser/**
+      - qa/channels/feeds-*.json
+      - qa/channels/scan.sh
+      - qa/channels/topology.json
+      - qa/k8s/**
+      - qa/ports.sh
+  push:
+    branches: [dev]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kubernetes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Install the charts on a test cluster
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: go1.27.5
+      K8S_EVIDENCE: ${{ github.workspace }}/build/k8s-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.22.1
+          package-manager-cache: false
+      - name: Run the Kubernetes acceptance
+        run: make qa-k8s
+      - name: Retain Kubernetes evidence
+        # A cancelled run may stop before its leak scan.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kubernetes
+          path: build/k8s-evidence
+          if-no-files-found: error

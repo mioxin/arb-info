@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: topology
+data:
+  topology.json: {{ .Values.topology | toJson }}
+  partitions.json: {{ .Values.partitions | toJson }}
+{{- range $venue, $feeds := .Values.feeds }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: feeds-{{ $venue }}
+data:
+  feeds.json: {{ $feeds | toJson }}
+{{- end }}

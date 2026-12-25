@@ -1,0 +1,17 @@
+# Complete image references. Published images are named by digest. Those of the
+# stores are the same as in compose.yaml; make helm-check compares them.
+images:
+  postgres: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+  redis: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+  victoriametrics: victoriametrics/victoria-metrics:v1.159.0@sha256:96d3d5b7f49e031b9fab57f4972ac792486fa0efa562bcc3b3113dffb6e1ea14
+  s3: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+  # nats: required. Built from deploy/nats.
+
+# Volumes keep the size and the class of the first install: Kubernetes refuses
+# to change them in an upgrade.
+storage:
+  # className: required.
+  postgres: 20Gi
+  nats: 5Gi
+  victoriametrics: 5Gi
+  s3: 10Gi
