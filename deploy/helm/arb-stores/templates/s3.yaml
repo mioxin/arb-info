@@ -58,9 +58,10 @@ spec:
               valueFrom: {secretKeyRef: {name: arb-s3, key: {{ . }}}}
             {{- end }}
           ports: [{containerPort: 8333}]
-          # The bucket answers about 10 s before the first write works. The
-          # second request asks the master for a place to write, as a write
-          # does; it refuses until then.
+          # After a restart the bucket answers about 10 s before the first
+          # write works: the master refuses writes while it warms up. During
+          # that time it answers 503 to the question for an unknown volume,
+          # and 404 afterwards. The question changes nothing.
           readinessProbe:
             exec:
               command:
@@ -68,7 +69,7 @@ spec:
                 - -c
                 - |
                   curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -o /dev/null http://127.0.0.1:8333/arb-archive &&
-                  curl -fsS -o /dev/null 'http://127.0.0.1:9333/dir/assign?collection=arb-archive'
+                  [ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:9333/dir/lookup?volumeId=4294967295')" = 404 ]
             periodSeconds: 5
             timeoutSeconds: 3
           resources:
