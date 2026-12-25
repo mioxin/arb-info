@@ -20,7 +20,7 @@ spec:
         checksum/config: {{ $feeds | sha256sum }}
     spec:
       {{- include "arb.pod" $ | nindent 6 }}
-      # The last archive segments have 10 s to reach the store.
+      # The last archive segments have 5 s to reach the store.
       terminationGracePeriodSeconds: 45
       containers:
         - name: market-data

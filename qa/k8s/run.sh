@@ -12,6 +12,8 @@ report=$(mktemp -d "$(realpath "$root")/run.XXXXXXXX")
 # Credentials and the kubeconfig live outside the evidence.
 runtime=$(mktemp -d)
 secrets=$runtime/secrets
+# For a call that forgets cluster.sh: it finds no cluster at all.
+export KUBECONFIG=$runtime/no-cluster
 git rev-parse --verify HEAD > "$report/revision.txt"
 git status --porcelain > "$report/worktree-status.txt"
 
@@ -140,6 +142,8 @@ echo "== cluster =="
 for name in "$K3S_IMAGE" "$K3D_TOOLS_IMAGE" "$PROBE_IMAGE"; do host_image "$name"; done
 api_port='' https_port='' database_port=''
 take_ports api_port https_port database_port
+# Otherwise the clean-up would remove what another run made.
+[[ -z $(docker ps -aq --filter "label=k3d.cluster=$cluster_name") ]] || fail "a cluster $cluster_name exists already"
 created=1
 cluster_create "$api_port" "$https_port" > "$report/create.log" 2>&1
 cluster_import "${images[@]}" > "$report/import.log" 2>&1
@@ -196,10 +200,12 @@ jq -e '[.items[] | select(.kind == "Pod" and .status.phase == "Running") | .stat
     { kubectl -n arb get pods; fail "15 ready pods are expected"; }
 # The cluster allows the connections of a new pod only after a moment. A
 # service that is refused in that moment ends and starts again. No other
-# reason for a restart is accepted, and none after the installation.
-jq -r '.items[] | select(.kind == "Pod") | select(any(.status.containerStatuses[]; .restartCount > 0)) | .metadata.name' \
+# reason is accepted, only one restart, and none after the installation.
+jq -r '.items[] | select(.kind == "Pod") | . as $pod | .status.containerStatuses[] | select(.restartCount > 0)
+    | [$pod.metadata.labels["app.kubernetes.io/name"], .restartCount, $pod.metadata.name] | join(" ")' \
     "$report/install.json" > "$report/restarted.txt"
-while read -r name; do
+while read -r app count name; do
+    [[ $app =~ ^(arbitrage-engine|market-data|notifier)$ && $count == 1 ]] || fail "$name restarted $count times"
     kubectl -n arb logs "$name" --previous < /dev/null > "$report/$name-first.log"
     grep -qE 'no servers available for connection|connection refused' "$report/$name-first.log" ||
         { cat "$report/$name-first.log"; fail "$name restarted for another reason than a refused connection"; }

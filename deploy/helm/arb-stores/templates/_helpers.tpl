@@ -7,6 +7,8 @@ securityContext:
   runAsUser: {{ .user }}
   runAsGroup: {{ .group }}
   fsGroup: {{ .group }}
+  # Not at every start for every file of a large volume.
+  fsGroupChangePolicy: OnRootMismatch
   seccompProfile: {type: RuntimeDefault}
 {{- end }}
 

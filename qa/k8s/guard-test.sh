@@ -75,11 +75,39 @@ both "server on another machine"
 config "$own" k3d-arb-qa-guard "$decoy"
 refused "context flag, kubectl" kubectl get pods --context decoy
 refused "server flag, kubectl" kubectl get pods -s "$decoy"
+refused "attached server flag, kubectl" kubectl get pods "-s$decoy"
 refused "kubeconfig flag, helm" helm list --kubeconfig="$KUBECONFIG"
 refused "context flag, helm" helm list --kube-context decoy
 
-# Deleting the cluster, which does not exist, must leave the caller's file.
-cluster_delete > "$work/out" 2>&1 || true
+# k3d has no option for a kubeconfig, so the environment alone protects the
+# caller's file. A stand-in for the tools prints the environment it gets.
+mkdir "$work/fake"
+printf '#!/bin/sh\nexec env\n' > "$work/fake/k3d"
+chmod +x "$work/fake/k3d"
+cp "$work/fake/k3d" "$work/fake/helm"
+{
+    echo "HOME=$work/state/home"
+    echo "K3D_IMAGE_TOOLS=$K3D_TOOLS_IMAGE"
+    echo "KUBECONFIG=$own"
+    echo "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+    [[ -z ${DOCKER_HOST:-} ]] || echo "DOCKER_HOST=$DOCKER_HOST"
+} | sort > "$work/wanted"
+# only_ours NAME COMMAND... wants exactly the variables of cluster.sh; the
+# shell of the stand-in adds the three that are left out.
+only_ours() {
+    "${@:2}" | grep -vE '^(PWD|SHLVL|_)=' | sort > "$work/environment"
+    if diff "$work/wanted" "$work/environment"; then
+        echo "PASS only our environment: $1"
+    else
+        echo "FAIL the caller's environment reaches $1"
+        failed=1
+    fi
+}
+cluster_init "$work/fake" "$work/state" guard
+only_ours k3d cluster_delete
+only_ours helm chart lint
+cluster_init "$tools" "$work/state" guard
+
 [[ -z $(connections) ]] || { echo "FAIL something connected to the decoy"; failed=1; }
 if sha256sum --check --quiet "$work/before" && [[ $(find "$work/caller" -type f | wc -l) == 2 ]]; then
     echo "PASS the caller's files are unchanged"

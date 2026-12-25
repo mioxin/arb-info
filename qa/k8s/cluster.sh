@@ -6,7 +6,7 @@
 # used: the tools run with an empty environment, a HOME of their own and one
 # kubeconfig file that holds nothing but the test cluster. HOME matters:
 # "k3d cluster delete" edits the default kubeconfig, and kubectl reads
-# preferences from there. guard-test.sh checks all of this without a cluster.
+# preferences from there. guard-test.sh checks this without a cluster.
 
 K3S_IMAGE=rancher/k3s:v1.36.8-k3s1@sha256:be6b5f16c4979560eb7a6450470bff646e84e7c1f00d6cfc473c6c0894b2a834
 K3D_TOOLS_IMAGE=ghcr.io/k3d-io/k3d-tools:5.9.0@sha256:c57abce697e66feeb826922718738fe186b47779312d49d4e51e6fb9b8a6f34d
@@ -32,7 +32,7 @@ check_target() {
     for arg in "$@"; do
         case $arg in
         --) break ;;
-        --context* | --cluster | --cluster=* | --kubeconfig* | --kube-* | --server | --server=* | --user | --user=* | --token* | -s | -s=*)
+        --context* | --cluster | --cluster=* | --kubeconfig* | --kube-* | --server | --server=* | --user | --user=* | --token* | -s*)
             echo "cluster: refused: $arg chooses another target" >&2
             return 1
             ;;

@@ -8,14 +8,20 @@ on:
     paths: &paths
       - .github/workflows/kubernetes.yml
       - Dockerfile*
+      - Makefile
       - cmd/**
       - deploy/**
       - frontend/**
       - go.mod
-      - internal/service/**
+      - go.sum
+      - internal/**
       - migrations/**
       - qa/channels/browser/**
+      - qa/channels/feeds-*.json
+      - qa/channels/scan.sh
+      - qa/channels/topology.json
       - qa/k8s/**
+      - qa/ports.sh
   push:
     branches: [dev]
     paths: *paths
