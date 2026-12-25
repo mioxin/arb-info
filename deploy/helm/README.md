@@ -19,7 +19,7 @@ Two charts install the system on Kubernetes, in one namespace:
 - Memory: the pods request 1.8 GiB and may use up to 4.2 GiB, with two engines and three venues.
 - Images that the nodes can download without a login. The charts have no setting for a registry password.
 
-On your machine: Helm 4, `kubectl`, `jq`, OpenSSL, and Docker for the images.
+On your machine: Helm 4, `kubectl`, `jq` and OpenSSL; for the images also Docker, and Go, Node.js and npm in the versions of [the build guide](../../docs/build.md).
 
 ## Install
 
@@ -51,7 +51,7 @@ kubectl --context "$CONTEXT" create namespace "$NAMESPACE"
 kubectl --context "$CONTEXT" label namespace "$NAMESPACE" pod-security.kubernetes.io/enforce=restricted
 ```
 
-**3. Secrets.** Create the passwords once and move the directory to a safe place. The database accepts only the passwords it was created with:
+**3. Secrets.** Create the passwords once. The database accepts only the passwords it was created with:
 
 ```sh
 ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
@@ -68,9 +68,13 @@ kubectl --context "$CONTEXT" --namespace "$NAMESPACE" create secret tls arb-tls 
 | `arb-s3` | SeaweedFS and `market-data` |
 | The TLS certificate | Traefik |
 
-`create-secrets.sh` only prints. The login in `operator.env` stays out of the cluster on purpose.
+**Keep the directory.** It lies in `/tmp`, where a restart of your machine can delete the only copy. Move it to a safe place and set `ARB_LOCAL_ENV_DIR` to the new path; step 6 needs it.
+
+`create-secrets.sh` only prints. No service gets the login of the operator. **Restrict who may read the Secret `arb-postgres`:** it holds the passwords of the operator and of the superuser, because the job `provision-roles` needs them.
 
 **4. Values.** Write the values that `values-staging.yaml` leaves open into two files of your own, `my-stores.yaml` and `my-arb.yaml`. They hold no secrets.
+
+`ingress.podNetwork` is the range of all pod addresses. Ask whoever runs the cluster, and compare it with the column `IP` of `kubectl --context "$CONTEXT" get pods --all-namespaces -o wide`. If it is wrong, all users share one login limit.
 
 **5. Charts:**
 
@@ -124,7 +128,7 @@ The schema of each chart refuses unknown names and missing values.
 
 ## Who may connect
 
-Everything that is not in this table is refused, also from other namespaces. `make qa-k8s` tries every pair.
+Everything that is not in this table is refused, also from other namespaces. `make qa-k8s` tries every pair inside the namespace, and every port from one pod in another namespace.
 
 | Port | Allowed from |
 | --- | --- |
@@ -136,7 +140,19 @@ Everything that is not in this table is refused, also from other namespaces. `ma
 | SeaweedFS 8333 (S3) | `market-data` |
 | API and page 8080 | Traefik |
 
-The nodes can always connect, because Kubernetes checks the pods from there. The policies do not limit outgoing connections.
+The nodes can always connect, because Kubernetes checks the pods from there. With many network plugins a pod with `hostNetwork` counts as its node, so it can reach SeaweedFS too. The policies do not limit outgoing connections.
+
+**Check once that your cluster enforces the policies.** This asks a port of SeaweedFS that nobody may reach, from a pod in the namespace `default`:
+
+```sh
+S3_IP=$(kubectl --context "$CONTEXT" --namespace "$NAMESPACE" get pod s3-0 -o jsonpath='{.status.podIP}')
+kubectl --context "$CONTEXT" --namespace default run policy-check --rm -i --restart=Never \
+    --image=curlimages/curl:8.17.0 --command -- sh -c "
+        curl -sk -m 5 -o /dev/null https://kubernetes.default && echo 'the network works'
+        curl -s -m 5 -o /dev/null http://$S3_IP:9333/ && echo 'THE PORT IS OPEN' || echo 'the port is closed'"
+```
+
+The answer must be `the network works` and `the port is closed`.
 
 ## When an installation or upgrade fails
 
@@ -165,6 +181,8 @@ Helm marks the release as `failed` and changes nothing back. The steps below fol
 - **Data survives `helm uninstall`.** The volumes and the Secrets stay. Whoever wants to delete the data deletes the volume claims by hand. Redis has no volume on purpose.
 - **Changed Secrets restart nothing.** Apply them, then restart the deployments that read them. The passwords of the API, the notifier and the operator change in the database when `provision-roles` runs, that is with the next `helm upgrade`. The others were set when the database was created; change them in PostgreSQL as well.
 - **SeaweedFS accepts writes about 15 seconds after a restart.** Its readiness check waits for that. `market-data` tries for 10 seconds to store a segment, so a restart can cost each market one minute of the archive. The next segment records the gap.
+- **A full disk of SeaweedFS does not make its pod unready.** It refuses writes, and reading goes on. You see it at `market-data`: warnings `archive interval incomplete`, and `failed` and `last_error` in `/v1/archive/status`. Look at the space with `kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec s3-0 -- df -h /data`.
+- **Groups of files.** On storage where Kubernetes manages the group (`fsGroup`), the first start of a store sets it for all files. The test cluster has no such storage, so this is not tested.
 - **`market-data` has a short gap in every update,** because two collectors for one market must never run together.
 - **Telegram is off.** The charts have no setting for a bot token. The notifier evaluates the rules and sends nothing.
 
@@ -180,8 +198,8 @@ Helm marks the release as `failed` and changes nothing back. The steps below fol
 1. the first installation: roles, then migrations, then all pods ready;
 2. a signal in the browser through the ingress, equal to the REST answer, and one stream that lives for 80 seconds;
 3. the login limit counts each client by its own address, and a forged `X-Forwarded-For` does not help;
-4. every connection of the table above, and the refusal of all others;
+4. every connection of the table above, and the refusal of all others. The check fails when a port of the table was not found or a test pod has no network;
 5. every service and store stops by itself, and the engines release their partitions. Only the file server of the page is killed; it holds nothing;
-6. nothing ran out of memory, the logs hold no passwords, and nothing is left on the machine.
+6. nothing ran out of memory, the logs hold no passwords, and no cluster, container, network or volume is left. The downloaded images and `build/tools` stay.
 
 The vulnerability scan of `make qa-smoke` covers the images that the charts share with Compose. It does not cover the test tools, k3s and its Traefik, or the Traefik of your cluster.

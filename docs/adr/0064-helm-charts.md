@@ -22,7 +22,7 @@ For the tool, the record names no alternative, and the reason was not recorded. 
 - Jobs create the roles and apply the migrations before any service changes. A rollback never changes the database.
 - All connections inside the namespace are refused except the listed ones.
 - Images are named by digest.
-- Secrets are created for each service. They never enter the repository or the values. The operator's database login never enters the cluster.
+- Secrets are created for each service. They never enter the repository or the values. No service gets the operator's database login. Its password is in the Secret `arb-postgres`, next to the superuser's, because the job `provision-roles` sets it.
 - Scripts create and remove a cluster for tests. They use their own access file and refuse any other cluster.
 - `make qa-k8s` checks the installation. Upgrade and rollback follow.
 

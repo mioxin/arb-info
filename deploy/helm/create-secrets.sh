@@ -4,7 +4,8 @@
 # caller chooses one:
 #   deploy/helm/create-secrets.sh DIR |
 #       kubectl --context CONTEXT --namespace NAMESPACE apply --server-side -f -
-# operator.env is left out: no service may have it.
+# operator.env is left out: no service may have it. The passwords of the
+# operator and the superuser are in arb-postgres, for the job that sets them.
 set -euo pipefail
 shopt -s inherit_errexit
 dir=${1:?usage: create-secrets.sh CREDENTIALS_DIR}
