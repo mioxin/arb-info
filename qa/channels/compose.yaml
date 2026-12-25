@@ -5,7 +5,7 @@ name: arb-qa-channels
 
 services:
   postgres:
-    image: postgres:17.12-alpine3.24@sha256:b1a82bbd00d3a590fa07ae000cf6043af30b41589fe4d1bfc758239d5ea610d7
+    image: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_USER: arb
       POSTGRES_DB: arb
@@ -25,7 +25,7 @@ services:
   # Idempotent superuser step before every migration
   # (deploy/compose/provision-roles.sql).
   provision-roles:
-    image: postgres:17.12-alpine3.24@sha256:b1a82bbd00d3a590fa07ae000cf6043af30b41589fe4d1bfc758239d5ea610d7
+    image: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     depends_on:
       postgres: {condition: service_healthy}
     environment:
