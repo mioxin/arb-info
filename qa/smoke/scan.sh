@@ -70,3 +70,10 @@ jq -n --arg today "$(date -u +%F)" \
     --slurpfile go "$report/go-vulnerabilities.jsonl" \
     --slurpfile npm "$report/npm-audit.json" \
     -f "$(dirname "$0")/vulnerability-policy.jq" "$report"/image-*.json
+
+# Exceptions about to end do not fail the run; GitHub shows this line on the
+# pull request.
+jq -r --arg soon "$(date -u -d '+7 days' +%F)" '
+    map(select(.recheck_on <= $soon)) | group_by(.recheck_on)[]
+    | "::warning file=qa/smoke/vulnerability-exceptions.json::\(length) vulnerability exceptions stop applying on \(.[0].recheck_on)"
+' "$(dirname "$0")/vulnerability-exceptions.json"
