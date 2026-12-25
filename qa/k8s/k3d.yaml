@@ -1,0 +1,41 @@
+# The throwaway cluster of make qa-k8s: one node, no k3d load balancer.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+servers: 1
+agents: 0
+files:
+  # ServiceLB hides the address of the client. With "Local" the traffic to the
+  # address of the node goes to Traefik directly and keeps it.
+  - description: Traefik settings
+    destination: k3s-manifests-custom/traefik-config.yaml
+    source: |
+      apiVersion: helm.cattle.io/v1
+      kind: HelmChartConfig
+      metadata:
+        name: traefik
+        namespace: kube-system
+      spec:
+        valuesContent: |-
+          service:
+            spec:
+              externalTrafficPolicy: Local
+    nodeFilters: ["server:*"]
+options:
+  k3d:
+    wait: true
+    timeout: 180s
+    disableLoadbalancer: true
+  k3s:
+    extraArgs:
+      - arg: --disable=metrics-server
+        nodeFilters: ["server:*"]
+      # The node shares the disk of the machine, so percentages of a large,
+      # well-filled disk would evict pods although there is room.
+      - arg: --kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<1%,imagefs.available<1%
+        nodeFilters: ["server:*"]
+  kubeconfig:
+    updateDefaultKubeconfig: false
+    switchCurrentContext: false
+  runtime:
+    # A leak ends a pod here, not the machine.
+    serversMemory: 6g
