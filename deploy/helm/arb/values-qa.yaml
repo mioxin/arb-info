@@ -1,0 +1,5 @@
+# The throwaway cluster of make qa-k8s, which passes the images and the files.
+ingress:
+  host: arb.localhost
+  tlsSecret: arb-tls
+  podNetwork: 10.42.0.0/16

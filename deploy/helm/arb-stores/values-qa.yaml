@@ -1,0 +1,7 @@
+# The throwaway cluster of make qa-k8s, which passes the image of NATS.
+storage:
+  className: local-path
+  postgres: 1Gi
+  nats: 1Gi
+  victoriametrics: 1Gi
+  s3: 1Gi

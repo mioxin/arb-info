@@ -1,0 +1,47 @@
+{{- range $venue, $feeds := .Values.feeds }}
+---
+# One pod for each venue, never two: two collectors of one market would mix
+# their books. Hence "Recreate".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: market-data-{{ $venue }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/name: market-data
+      app.kubernetes.io/instance: {{ $venue }}
+  template:
+    metadata:
+      labels: *labels
+      annotations:
+        checksum/config: {{ $feeds | sha256sum }}
+    spec:
+      {{- include "arb.pod" $ | nindent 6 }}
+      # The last archive segments have 10 s to reach the store.
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: market-data
+          image: {{ $.Values.images.marketData }}
+          {{- include "arb.container" $ | nindent 10 }}
+          env:
+            {{- include "arb.readiness" $ | nindent 12 }}
+            - {name: NATS_URL, value: "nats://nats:4222"}
+            - {name: MARKET_FEEDS, value: /etc/arb/feeds.json}
+            - {name: ARCHIVE_S3_BUCKET, value: arb-archive}
+            - {name: ARCHIVE_S3_ENDPOINT, value: "http://s3:8333"}
+            - {name: AWS_REGION, value: us-east-1}
+            - {name: METRICS_URL, value: "http://victoriametrics:8428"}
+            {{- range list "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" }}
+            - name: {{ . }}
+              valueFrom: {secretKeyRef: {name: arb-s3, key: {{ . }}}}
+            {{- end }}
+          {{- include "arb.probes" $ | nindent 10 }}
+          resources:
+            requests: {cpu: 50m, memory: 48Mi}
+            limits: {memory: 128Mi}
+          volumeMounts: [{name: config, mountPath: /etc/arb, readOnly: true}]
+      volumes: [{name: config, configMap: {name: feeds-{{ $venue }}}}]
+{{- end }}
