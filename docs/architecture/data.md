@@ -328,12 +328,8 @@ Pushed by `market-data` every second. No service reads them.
 | `arb_l2_best_bid`, `arb_l2_best_ask` | same | Best prices |
 | `arb_l2_spread_bps` | same | Spread in hundredths of a percent |
 | `arb_l2_depth_bid_quote`, `arb_l2_depth_ask_quote` | same | Value of the best 10 levels |
-| `arb_archive_segments_total` | `exchange`, `instrument`, `result` (`written`, `failed` or `dropped`) | Archive segments |
-| `arb_archive_incomplete_ms_total` | `exchange`, `instrument` | Time missing in the archive |
-| `arb_market_rejected_records_total` | `exchange`, `instrument` | Records the reducers refused |
-| `arb_metric_samples_dropped_total` | none | Samples lost before the push |
 
-These series exist for people and tools that query VictoriaMetrics. Technical metrics of the other services do not exist yet; the engine writes its counters to the log.
+These series exist for people and tools that query VictoriaMetrics. The metrics of the services themselves, also those of the archive, are at [`/metrics`](../reference/metrics.md) of each service. Nothing collects them yet (#89).
 
 ## Object storage
 

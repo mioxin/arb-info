@@ -12,7 +12,7 @@ Spec §4.3 keeps three kinds of market history:
 
 No venue feed is admitted yet: `docs/decisions/collector.md` leaves the live Binance dial pending permissions. Stage 7 therefore builds the archive, the metric aggregation and replay around a **feed interface**, and drives them with a deterministic **synthetic feed** inside `market-data`. That feed is also the first real book input of `arbitrage-engine` through `market-data` (`book.state.v1.<partition>` on NATS Core, as stage 6 expects). It is off unless `MARKET_FEEDS` is set, so the stage 6 harness keeps its own feeder. Live adapters plug into the same interface when a venue use is granted; plan items 8 and 11 rerun `make qa-replay` for each.
 
-Out of scope: live venue adapters and a Bybit-format checkpoint (stage 8), the services' own Prometheus `/metrics` endpoints (stage 11 operations; `lifecycle.md` is updated to say so), Grafana dashboards.
+Out of scope: live venue adapters and a Bybit-format checkpoint (stage 8), the services' own Prometheus `/metrics` endpoints (added in stage 11, see [Metrics](../reference/metrics.md)), Grafana dashboards.
 
 ```text
 market-data process, one market loop goroutine per feed
@@ -102,7 +102,7 @@ A written segment covering T is still not exact when a manifest opened within 10
 - **Series** (labels only `exchange`, `instrument`; the series count is markets × 6; side is folded into the name to stay inside the spec's label list):
   - `arb_l2_ready` 0/1 every second;
   - only when ready at `t`: `arb_l2_best_bid`, `arb_l2_best_ask`, `arb_l2_spread_bps`, `arb_l2_depth_bid_quote`, `arb_l2_depth_ask_quote` (quote notional of the top 10 levels per side; numeric for charts only, money stays decimal elsewhere). Stale prices are never drawn as live.
-- **Archive counters** in the same import, separate families: `arb_archive_segments_total{exchange,instrument,result}` with `result` ∈ `written|failed|dropped`, `arb_archive_incomplete_ms_total{exchange,instrument}`, `arb_market_rejected_records_total{exchange,instrument}`, `arb_metric_samples_dropped_total`.
+- **Archive counters** were part of the same import until the services got `/metrics` in stage 11. They are served only there now ([Metrics](../reference/metrics.md#market-data)), so that no number exists twice. The `arb_l2_*` series stay a push: a sample has the time of its record and there is one for every second, which a collector that visits at its own times cannot give, and `make qa-replay` compares them with the replayed book.
 - **Flush.** One aggregator posts the batch every second with millisecond timestamps. A failed post drops that batch (counted, logged); nothing accumulates.
 
 ## Synthetic feed

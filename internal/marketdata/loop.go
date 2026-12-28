@@ -52,6 +52,7 @@ type Loop struct {
 	rejected      atomic.Int64
 	published     atomic.Int64
 	reannounced   atomic.Int64
+	lastRecordMS  atomic.Int64 // receive time of the last accepted record
 	nextSample    int64
 	lastState     []byte
 	lastPublishMS int64
@@ -136,6 +137,8 @@ func (l *Loop) handle(line []byte) {
 	if err != nil {
 		l.rejected.Add(1)
 		l.Logger.Warn("record rejected", "market", l.Market.String(), "error", err)
+	} else {
+		l.lastRecordMS.Store(at)
 	}
 	epoch := rec.Epoch
 	if epoch == "" {

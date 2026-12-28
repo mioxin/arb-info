@@ -47,6 +47,7 @@ type API struct {
 	logs    *pgxpool.Pool // signal history and notify deliveries
 	mirror  *projection.Mirror
 	streams *access.Streams
+	server  *api.Server
 	svc     *access.Service
 	notify  *notifyapi.API
 	handler http.Handler
@@ -134,6 +135,7 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 	}
 	svc := access.NewService(pool, access.Config{})
 	streams := access.NewStreams(sweep, access.StreamsConfig{Logger: logger})
+	server := api.NewServer(mirror, resolve, now)
 	handler := access.Handler(access.HTTPConfig{
 		Service: svc, Streams: streams, ClientIP: clientIP,
 		AuthLimit: access.NewLimiter(time.Minute/time.Duration(authPerMinute), authPerMinute),
@@ -146,11 +148,11 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 			return v.PresetVersion, v.RequestedQuote, err
 		},
 		Logger: logger,
-	}, slices.Concat(api.NewServer(mirror, resolve, now).Routes(),
+	}, slices.Concat(server.Routes(),
 		api.ReadRoutes(catalog, api.NewHistory(apidb.New(logs), logger), now), notify.Routes())...)
 	return &API{
 		rdb: rdb, pool: pool, sweep: sweep, logs: logs, mirror: mirror, streams: streams,
-		svc: svc, notify: notify, handler: handler, logger: logger,
+		server: server, svc: svc, notify: notify, handler: handler, logger: logger,
 	}, nil
 }
 

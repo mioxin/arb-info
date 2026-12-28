@@ -30,11 +30,12 @@ const (
 // deliveries end honestly even while nothing sends them. Hourly it prunes
 // what outlived its retention.
 type outbox struct {
-	q      *notifydb.Queries
-	lease  *Lease
-	wake   <-chan struct{}
-	clock  clock
-	logger *slog.Logger
+	q       *notifydb.Queries
+	lease   *Lease
+	wake    <-chan struct{}
+	clock   clock
+	metrics *deliveryMetrics
+	logger  *slog.Logger
 }
 
 func (o *outbox) run(ctx context.Context) error {
@@ -72,6 +73,7 @@ func (o *outbox) sweep(ctx context.Context) error {
 		return err
 	}
 	if stale > 0 {
+		o.metrics.count("unknown", stale)
 		o.logger.Warn("abandoned sends declared unknown", "unknown", stale)
 	}
 	rows, err := o.q.SweepDue(ctx, notifydb.SweepDueParams{
@@ -83,12 +85,13 @@ func (o *outbox) sweep(ctx context.Context) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	counts := map[string]int{}
+	counts := map[string]int64{}
 	for _, r := range rows {
 		counts[r.State]++
 	}
 	attrs := make([]any, 0, 2*len(counts))
 	for state, n := range counts {
+		o.metrics.count(state, n)
 		attrs = append(attrs, state, n)
 	}
 	o.logger.Info("deliveries closed by the sweep", attrs...)

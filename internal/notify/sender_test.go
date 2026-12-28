@@ -59,6 +59,7 @@ func TestSenderSends(t *testing.T) {
 	if got := h.onlyState(t); got != "sent" {
 		t.Fatalf("state %s, want sent", got)
 	}
+	checkEnded(t, h.send.metrics, map[string]float64{"sent": 1})
 	if n := h.count(t, `SELECT count(*) FROM arb.notify_deliveries
 		WHERE telegram_message_id IS NOT NULL AND sent_at IS NOT NULL AND latency_ms >= 0 AND chat_id = $1`, chat); n != 1 {
 		t.Fatal("message ID, sent time, latency or chat not recorded")
@@ -519,6 +520,7 @@ func TestSenderStaleOutcome(t *testing.T) {
 			t.Fatalf("stale outcome wrote %s", got)
 		}
 	}
+	checkEnded(t, h.send.metrics, nil)
 }
 
 // Only a claim older than the send timeout plus the overlap bound becomes
@@ -536,6 +538,7 @@ func TestSenderSweepsAbandonedSends(t *testing.T) {
 	if got := h.onlyState(t); got != "unknown" {
 		t.Fatalf("an abandoned claim stayed %s", got)
 	}
+	checkEnded(t, h.send.metrics, map[string]float64{"unknown": 1})
 }
 
 func TestClassifySend(t *testing.T) {

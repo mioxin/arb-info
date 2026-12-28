@@ -24,6 +24,7 @@ How to read the tables:
 | `S3_BUCKET`, `S3_ENDPOINT` | Bucket name and one absolute HTTP(S) URL, default empty | Adds a signed bucket request to `/ready`. Not needed for the archive, which has [its own variables](#market-data) | Start error `S3_BUCKET and S3_ENDPOINT must be set together`, or `S3_ENDPOINT must be one absolute HTTP(S) URL` |
 | `AWS_REGION` | Text, default empty | Region of the S3 requests. Required with `S3_BUCKET` and with `MARKET_FEEDS` | Start error `AWS_REGION is required for S3 readiness` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Text, **secret** | S3 credentials | Not checked at start. Requests fail later: `/ready` answers 503 for the probe, the archive counts failed segments |
+| `PPROF_ADDR` | Loopback IP address with a port, such as `127.0.0.1:6060`, default empty | Serves [Go profiles](metrics.md#profiles) at this address. Unset: off. For a diagnosis only | Start error `PPROF_ADDR must be a loopback IP address with a port, …`, also for a host name such as `localhost` |
 | `SSL_CERT_FILE` | Path to a PEM bundle | Root certificates for HTTPS. The service images hold none, see [Build](../build.md) | HTTPS requests fail the certificate check |
 
 The AWS SDK reads the credentials and accepts all its usual sources, for example `AWS_SESSION_TOKEN`. The PostgreSQL driver fills parts that a DSN leaves out from the `PG…` variables of PostgreSQL. Write complete DSNs, so that nothing in the environment changes them. The Helm charts set one such variable on purpose: `PGCONNECT_TIMEOUT=3` limits an attempt to connect to 3 seconds, so that a service notices early that PostgreSQL is back.
@@ -39,7 +40,7 @@ Only `market-data` starts with none of these variables. The other services have 
 | `ARCHIVE_S3_ENDPOINT` | URL | With `MARKET_FEEDS` | S3 service of the order-book archive | Unset: `archive: S3 endpoint, region and bucket are required`. Not reachable: the service runs and counts failed segments |
 | `ARCHIVE_S3_BUCKET` | Text | With `MARKET_FEEDS` | Archive bucket. It must exist | As above |
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | See [above](#every-service) | Region: with `MARKET_FEEDS` | Region and credentials of the archive | As above |
-| `METRICS_URL` | Base URL of VictoriaMetrics, default empty | No | Where market series are pushed every second. Unset: no push | Not checked at start. Each failed push logs `metric push failed` and drops its samples |
+| `METRICS_URL` | Base URL of VictoriaMetrics, default empty | No | Where market series are pushed every second. Unset: no push. The [metrics](metrics.md) of the service do not depend on it | Not checked at start. Each failed push logs `metric push failed` and drops its samples |
 | `ARCHIVE_SEGMENT_SECONDS` | Positive integer, default `60` | No | Length of one archive segment | `invalid ARCHIVE_SEGMENT_SECONDS` |
 | `BOOK_REANNOUNCE` | Duration, default `1s`; `0` switches it off, otherwise at least `250ms` | No | How often an unchanged book is published again, so that an engine that has just started gets it | `invalid BOOK_REANNOUNCE: want 0 or a duration of at least 250ms` |
 | `SYNTHETIC_CONTROL_DIR` | Directory | No, tests only | The synthetic feed writes its true book there | Start error when the file cannot be opened |

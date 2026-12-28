@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/mioxin/arb-info/internal/metrics"
 	"github.com/mioxin/arb-info/internal/notify/notifydb"
 	"github.com/mioxin/arb-info/internal/notify/telegram"
 	"github.com/mioxin/arb-info/internal/signals/fenced"
@@ -69,6 +70,7 @@ type sender struct {
 	limits  *limits
 	workers int
 	webURL  string
+	metrics *deliveryMetrics
 	logger  *slog.Logger
 
 	// running mirrors sender_state = 'running' as this process last set
@@ -76,10 +78,10 @@ type sender struct {
 	running atomic.Bool
 }
 
-func newSender(d db, bot telegram.Bot, lease *Lease, c clock, workers int, webBaseURL string, logger *slog.Logger) *sender {
+func newSender(d db, bot telegram.Bot, lease *Lease, c clock, workers int, webBaseURL string, m *deliveryMetrics, logger *slog.Logger) *sender {
 	return &sender{
 		db: d, q: notifydb.New(d), bot: bot, lease: lease, clock: c, limits: newLimits(), workers: workers,
-		webURL: strings.TrimRight(webBaseURL, "/"), logger: logger,
+		webURL: strings.TrimRight(webBaseURL, "/"), metrics: m, logger: logger,
 	}
 }
 
@@ -216,13 +218,14 @@ func (s *sender) attempt(ctx context.Context, c notifydb.DueCandidatesRow) error
 	if row.ExpiresAtMs-s.clock.Now().UnixMilli() < int64(row.MinRemainingMs) {
 		return s.finish(write, cl, outcome{state: "expired"})
 	}
-	text, err := s.message(cl)
-	if err != nil {
-		return errors.Join(err, s.finish(write, cl, outcome{state: "failed", reason: "invalid payload"}))
+	var p alert
+	if err := json.Unmarshal(cl.Payload, &p); err != nil {
+		return errors.Join(fmt.Errorf("delivery %d payload: %w", cl.id, err),
+			s.finish(write, cl, outcome{state: "failed", reason: "invalid payload"}))
 	}
 	call, stop := context.WithTimeout(ctx, telegram.SendTimeout)
 	defer stop()
-	messageID, err := s.bot.SendMessage(call, c.ChatID, text)
+	messageID, err := s.bot.SendMessage(call, c.ChatID, s.message(cl, p))
 	if err != nil {
 		e := telegram.AsError(err)
 		if e.Kind == telegram.RetryAfter {
@@ -236,6 +239,7 @@ func (s *sender) attempt(ctx context.Context, c notifydb.DueCandidatesRow) error
 		}
 		return s.finish(write, cl, o)
 	}
+	s.metrics.delay.Observe(metrics.Delay(p.CalculatedAtMS, s.clock.Now().UnixMilli()))
 	return s.finish(write, cl, outcome{state: "sent", messageID: messageID})
 }
 
@@ -295,9 +299,10 @@ func (s *sender) finish(ctx context.Context, c claim, o outcome) error {
 	if o.refund {
 		refund = 1
 	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	var n int64
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) (err error) {
 		q := s.q.WithTx(tx)
-		n, err := q.FinishDelivery(ctx, notifydb.FinishDeliveryParams{
+		n, err = q.FinishDelivery(ctx, notifydb.FinishDeliveryParams{
 			State: o.state, LastError: pgtype.Text{String: o.reason, Valid: o.reason != ""},
 			NextAttemptAt: timestamptz(next), Refund: refund,
 			MessageID: pgtype.Int8{Int64: o.messageID, Valid: o.state == "sent"},
@@ -321,15 +326,15 @@ func (s *sender) finish(ctx context.Context, c claim, o outcome) error {
 		}
 		return nil
 	})
+	if err == nil {
+		s.metrics.count(o.state, n) // n is 0 for a stale writer
+	}
+	return err
 }
 
 // message is the alert text: plain, always with its validity time, a link
 // to the signal and the delivery reference.
-func (s *sender) message(c claim) (string, error) {
-	var p alert
-	if err := json.Unmarshal(c.Payload, &p); err != nil {
-		return "", fmt.Errorf("delivery %d payload: %w", c.id, err)
-	}
+func (s *sender) message(c claim, p alert) string {
 	utc := func(ms int64) string { return time.UnixMilli(ms).UTC().Format("15:04:05 UTC") }
 	return fmt.Sprintf("%s: buy %s → sell %s\n"+
 		"View %s, %s %s\n"+
@@ -342,5 +347,5 @@ func (s *sender) message(c claim) (string, error) {
 		p.NetProfitQuote, p.QuoteAssetID, p.ReturnPct,
 		utc(p.DataTimeMS), utc(p.CalculatedAtMS), utc(c.ExpiresAtMs),
 		s.webURL, url.PathEscape(p.EpisodeID),
-		c.id), nil
+		c.id)
 }

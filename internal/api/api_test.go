@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/engine"
 	"github.com/mioxin/arb-info/internal/projection"
 )
@@ -245,18 +247,34 @@ func TestNotReadyMirrorRefusesRequests(t *testing.T) {
 	}
 }
 
-type closing struct{}
-
-func (closing) Error() string                 { return "revoked" }
-func (closing) WebSocketClose() (int, string) { return 4401, "access revoked" }
+// checkClosed compares the counted ends of streams: one for reason, none
+// for the others.
+func checkClosed(t *testing.T, srv *Server, reason string) {
+	t.Helper()
+	for _, r := range []string{closedRevoked, closedSlow, closedUnverifiable} {
+		want := 0.0
+		if r == reason {
+			want = 1
+		}
+		if got := testutil.ToFloat64(srv.closed.WithLabelValues(r)); got != want {
+			t.Errorf("%v streams counted as %s, want %v", got, r, want)
+		}
+	}
+}
 
 // A stream whose request context is cancelled with a closing cause ends
 // with that cause's close frame: this is how access revocation reaches an
 // open stream.
 func TestCancelledStreamClosesWithCause(t *testing.T) {
+	t.Run("revoked", func(t *testing.T) { testClosesWithCause(t, access.CloseRevoked, closedRevoked) })
+	t.Run("unverifiable", func(t *testing.T) { testClosesWithCause(t, access.CloseUnverifiable, closedUnverifiable) })
+}
+
+func testClosesWithCause(t *testing.T, code int, reason string) {
 	s := newStand(t, 16)
 	cancels := make(chan context.CancelCauseFunc, 1)
-	inner := NewServer(s.mirror, resolver, func() int64 { return s.now.Load() }).Handler()
+	srv := NewServer(s.mirror, resolver, func() int64 { return s.now.Load() })
+	inner := srv.Handler()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancelCause(r.Context())
 		defer cancel(nil)
@@ -271,11 +289,53 @@ func TestCancelledStreamClosesWithCause(t *testing.T) {
 	if f := readFrame(t, ctx, conn); f.Type != "stream.snapshot.v1" {
 		t.Fatalf("first frame %q", f.Type)
 	}
-	(<-cancels)(closing{})
+	(<-cancels)(&access.StreamClosed{Code: code, Reason: reason})
 	_, _, err := conn.Read(ctx)
-	if got := websocket.CloseStatus(err); got != 4401 {
-		t.Fatalf("close status %d (%v), want 4401", got, err)
+	if got := websocket.CloseStatus(err); int(got) != code {
+		t.Fatalf("close status %d (%v), want %d", got, err, code)
 	}
+	checkClosed(t, srv, reason)
+}
+
+// fullFeed hands out a subscription that has already overflowed its buffer.
+type fullFeed struct {
+	*projection.Mirror
+	sub *projection.Subscription
+}
+
+func (f fullFeed) Subscribe(string, func() int64) (*projection.Subscription, bool) {
+	return f.sub, true
+}
+
+// A stream that fell behind its buffer ends with a policy violation and
+// counts as slow.
+func TestSlowStreamIsClosedAndCounted(t *testing.T) {
+	s := newStand(t, 2)
+	clock := func() int64 { return s.now.Load() }
+	sub, ok := s.mirror.Subscribe(viewA, clock)
+	if !ok {
+		t.Fatal("mirror is not ready")
+	}
+	s.apply(t, upsert("q1", 1, "100", 5000), upsert("q2", 1, "100", 5000), upsert("q3", 1, "100", 5000))
+	waitFor(t, func() bool { f, _ := getSnapshot(t, s.server.URL, ""); return f.Cursor == 3 })
+
+	srv := NewServer(fullFeed{s.mirror, sub}, resolver, clock)
+	server := httptest.NewServer(srv.Handler())
+	t.Cleanup(server.Close)
+	conn := dial(t, server.URL, "")
+	ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
+	defer done()
+	for {
+		_, _, err := conn.Read(ctx)
+		if err == nil {
+			continue // queued before the overflow
+		}
+		if got := websocket.CloseStatus(err); got != websocket.StatusPolicyViolation {
+			t.Fatalf("close status %d (%v), want %d", got, err, websocket.StatusPolicyViolation)
+		}
+		break
+	}
+	checkClosed(t, srv, closedSlow)
 }
 
 // Frames already queued when access is revoked do not cost the close
@@ -299,7 +359,7 @@ func TestRevokedStreamWithQueuedFramesClosesWithCause(t *testing.T) {
 		t.Fatalf("first frame %q", f.Type)
 	}
 	s.apply(t, upsert("q1", 1, "100", 5000), upsert("q2", 1, "100", 5000), upsert("q3", 1, "100", 5000))
-	(<-cancels)(closing{})
+	(<-cancels)(&access.StreamClosed{Code: access.CloseRevoked, Reason: "access revoked"})
 	for {
 		_, _, err := conn.Read(ctx)
 		if err == nil {

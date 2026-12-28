@@ -7,10 +7,10 @@ Compares each signal change with the users' alert rules, sends Telegram messages
 | Inputs | JetStream stream `SIGNALS` (durable consumer `notifier`), rules and bindings in PostgreSQL, Telegram updates |
 | Outputs | Telegram messages and channel membership calls, delivery and membership rows in PostgreSQL |
 | State | PostgreSQL. In memory only the rule cache, rate limits and retry delays |
-| HTTP | `/health`, `/ready`, `GET /status` |
+| HTTP | `/health`, `/ready`, `GET /status`, `GET /metrics` |
 | Settings | [Configuration](../reference/configuration.md#notifier) |
 
-`/status` has no authentication. Keep it off the public ingress.
+`/status` and `/metrics` have no authentication. Keep them off the public ingress.
 
 ## One leader
 

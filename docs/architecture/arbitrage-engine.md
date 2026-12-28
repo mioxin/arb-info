@@ -7,7 +7,7 @@ Compares the books of each asset on every pair of venues, calculates the result 
 | Inputs | Books from NATS Core, topology file, ownership rows in PostgreSQL, refresh requests |
 | Outputs | `signal.upsert.v1`, `signal.withdraw.v1`, `signal.epoch.v1` in JetStream, history in PostgreSQL, projection in Redis |
 | State | Calculation state in memory only. Ownership and history in PostgreSQL |
-| HTTP | `/health`, `/ready`, `GET /v1/partitions` |
+| HTTP | `/health`, `/ready`, `GET /metrics`, `GET /v1/partitions` |
 | Settings | [Configuration](../reference/configuration.md#arbitrage-engine) |
 
 ## Parts of the process
@@ -58,7 +58,7 @@ One goroutine runs all engines of a process, so books can arrive faster than the
 
 - **An invalid book is not skipped.** The first invalid state that waits is kept and applied before the latest one. An episode therefore never continues across an invalid book. A change of the book's epoch alone is not kept.
 - **Markets take turns**, one state each, so a busy market cannot hold up the others.
-- **Two counters are in the log**, every 30 seconds: `merged_books`, states that were replaced before the calculation, and `late_books`, states that were already older than `max_age_ms` when an engine got them.
+- **Two counters are in the log**, every 30 seconds, and in the [metrics](../reference/metrics.md#arbitrage-engine): `merged_books`, states that were replaced before the calculation, and `late_books`, states that were already older than `max_age_ms` when an engine got them.
 
 Merging has two known effects:
 

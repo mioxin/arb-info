@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/mioxin/arb-info/internal/metrics"
 	"github.com/mioxin/arb-info/internal/signals"
 )
 
@@ -22,6 +26,7 @@ type Writer struct {
 
 	epochFenced  atomic.Int64
 	raiseRetries atomic.Int64
+	delay        prometheus.Histogram
 }
 
 // WriterStats counts the writer's epoch-fence activity since it started.
@@ -47,8 +52,16 @@ func NewWriter(store *Redis, refresh func(), logger *slog.Logger) (*Writer, erro
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Writer{store: store, refresh: refresh, logger: logger}, nil
+	return &Writer{store: store, refresh: refresh, logger: logger, delay: prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name: "arb_signal_projection_delay_seconds",
+		Help: "Time from the calculation of a signal until readers can see it in Redis.",
+		// Signals wait here while Redis is away, so the delay can reach minutes.
+		Buckets: slices.Concat(prometheus.DefBuckets, []float64{30, 60, 300}),
+	})}, nil
 }
+
+// Metrics are the writer's collectors.
+func (w *Writer) Metrics() []prometheus.Collector { return []prometheus.Collector{w.delay} }
 
 // Start waits until Redis answers, checks that it is volatile and makes
 // sure the store has an epoch, requesting a refresh if it created one.
@@ -111,6 +124,10 @@ func (w *Writer) Handle(ctx context.Context, ev signals.Event, d signals.Deliver
 		w.logger.Warn("projection epoch raise re-read changed candidates", "stream_seq", d.StreamSeq, "retries", res.Retries)
 	}
 	switch res.Outcome {
+	case Applied:
+		if u := ev.Upsert; u != nil {
+			w.delay.Observe(metrics.Delay(u.Signal.CalculatedAtMS, time.Now().UnixMilli()))
+		}
 	case EpochFenced:
 		w.epochFenced.Add(1)
 		w.logger.Debug("projection message dropped by the epoch fence", "subject", d.Subject, "stream_seq", d.StreamSeq, "epoch", ev.Epoch)

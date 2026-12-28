@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+
 	"github.com/mioxin/arb-info/internal/book"
 	"github.com/mioxin/arb-info/internal/engine"
 	"github.com/mioxin/arb-info/internal/topology"
@@ -216,6 +218,17 @@ func TestWaitingBooks(t *testing.T) {
 	h.run(command{partition: "synthetic_BTC", release: true})
 	serve(0)
 	counters(2, 1)
+
+	// The delay counts each ready state that an engine took, also the late
+	// one: not the merged, invalid and repeated ones, nor those of a released
+	// partition.
+	var delay dto.Metric
+	if err := h.bookDelay.Write(&delay); err != nil {
+		t.Fatal(err)
+	}
+	if got := delay.GetHistogram().GetSampleCount(); got != 6 {
+		t.Fatalf("%d measured delays, want 6", got)
+	}
 }
 
 // TestReannouncedBookIsSkipped checks that an already-applied book state

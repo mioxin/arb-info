@@ -19,7 +19,7 @@ arbitrage-engine process                                              api replic
 └──────────────────────────────────────────────────────────┘
 ```
 
-Out of scope: the book transport from `market-data` (since stage 8 an engine subscribes to `book.state.v1.<partition>` on NATS Core for each partition it serves, see [partitions.md](partitions.md)), the notifier consumer (stage 10), `GET /v1/history` (stage 10), the services' Prometheus metrics endpoints (stage 11 operations; stage 7 pushes only market series and archive counters, see `archive.md`). The plan card placed the projection consumer in `api`. It runs in `arbitrage-engine` instead: the plan starts with one engine process, spec §5.2 warns against sharing state through replicas on one queue, and the refresh becomes an in-process call. API replicas only read. Stage 8 keeps it there: several engine processes own partitions, and exactly one of them holds the consumer role (`__consumers__`, [partitions.md](partitions.md)).
+Out of scope: the book transport from `market-data` (since stage 8 an engine subscribes to `book.state.v1.<partition>` on NATS Core for each partition it serves, see [partitions.md](partitions.md)), the notifier consumer (stage 10), `GET /v1/history` (stage 10), the services' Prometheus metrics endpoints (added in stage 11, see [Metrics](../reference/metrics.md)). The plan card placed the projection consumer in `api`. It runs in `arbitrage-engine` instead: the plan starts with one engine process, spec §5.2 warns against sharing state through replicas on one queue, and the refresh becomes an in-process call. API replicas only read. Stage 8 keeps it there: several engine processes own partitions, and exactly one of them holds the consumer role (`__consumers__`, [partitions.md](partitions.md)).
 
 ## Libraries
 
@@ -104,7 +104,7 @@ The review found and this change fixed:
 - **Acks.** Consumers wait for the server to confirm each ack (`DoubleAck`), so a lost ack does not stall a consumer for the whole `AckWait`.
 - **Stream clients.** Each WebSocket frame write has a timeout, so a client that stops reading cannot pin a handler.
 - **Partitions.** Two assets that map to the same subject partition are rejected when the topology loads.
-- **Visibility.** Until the services export Prometheus metrics (stage 11), the engine logs publisher counters, merged and late book states and both consumers' backlogs every 30 s, at warning level when a backlog exceeds 100 messages.
+- **Visibility.** Besides its [metrics](../reference/metrics.md#arbitrage-engine), the engine logs publisher counters, merged and late book states and both consumers' backlogs every 30 s, at warning level when a backlog exceeds 100 messages.
 
 Known limits, accepted for the demo:
 

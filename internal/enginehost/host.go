@@ -14,8 +14,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/mioxin/arb-info/internal/book"
 	"github.com/mioxin/arb-info/internal/engine"
+	"github.com/mioxin/arb-info/internal/metrics"
 	"github.com/mioxin/arb-info/internal/topology"
 )
 
@@ -50,6 +53,7 @@ type Host struct {
 	logger    *slog.Logger
 
 	lateBooks atomic.Uint64
+	bookDelay prometheus.Histogram
 }
 
 // New builds one engine per topology instance.
@@ -71,6 +75,11 @@ func New(cfg Config) (*Host, error) {
 		commands: make(chan command),
 		done:     make(chan struct{}),
 		logger:   logger,
+		bookDelay: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "arb_engine_book_delay_seconds",
+			Help:    "Time from the receipt of a ready book in market-data until its signals were calculated.",
+			Buckets: prometheus.DefBuckets,
+		}),
 	}
 	ins, err := build(cfg.Instances)
 	if err != nil {
@@ -168,6 +177,17 @@ func (h *Host) MergedBooks() uint64 { return h.input.mergedStates() }
 // max_age_ms when an engine got them, so they gave no signal.
 func (h *Host) LateBooks() uint64 { return h.lateBooks.Load() }
 
+// Metrics are the host's collectors.
+func (h *Host) Metrics() []prometheus.Collector {
+	return []prometheus.Collector{
+		h.bookDelay,
+		metrics.Counter("arb_engine_merged_books_total", "Book states that a newer one replaced before the engines saw them.", nil,
+			func() float64 { return float64(h.MergedBooks()) }),
+		metrics.Counter("arb_engine_late_books_total", "Ready book states older than max_age_ms when an engine got them.", nil,
+			func() float64 { return float64(h.LateBooks()) }),
+	}
+}
+
 // RequestRefresh asks every engine to republish its active signals.
 // Requests coalesce while one is pending.
 func (h *Host) RequestRefresh() {
@@ -223,6 +243,7 @@ func (h *Host) run(c command) {
 
 func (h *Host) apply(st book.State) {
 	late := false
+	var clock func() int64 // set once an engine took the state
 	for i := range h.instances {
 		in := &h.instances[i]
 		if st.BaseAssetID != in.AssetID || !in.venues[st.Venue] {
@@ -238,9 +259,14 @@ func (h *Host) apply(st book.State) {
 			continue
 		}
 		h.emit(in, muts)
+		clock = in.Config.Clock
 	}
 	if late {
 		h.lateBooks.Add(1)
+	}
+	// An invalid state carries the receive time of an older record.
+	if clock != nil && st.Quality == book.QualityReady {
+		h.bookDelay.Observe(metrics.Delay(st.ReceivedAtMS, clock()))
 	}
 }
 
