@@ -115,7 +115,7 @@ flowchart LR
   nats -->|must answer before| not
 ```
 
-- `market-data`, the engine and the notifier end with an error when NATS does not answer at start. The engine also needs PostgreSQL. Let the platform restart them.
+- At start, `market-data`, the engine and the notifier wait up to 10 seconds for each connection to NATS and log `NATS not reachable yet`. The engine has two connections. Then they end with an error. The engine also needs PostgreSQL and does not wait for it. Let the platform restart them.
 - The API starts without its stores and becomes ready when an engine has filled Redis.
 - After the start, every service survives the loss of a store and recovers by itself.
 - To stop, send SIGTERM and wait until the process has ended. The Compose files allow 7 seconds, but [no fixed time is guaranteed](../reference/limits.md#processes). An engine that ends by itself releases its work, and the next one can start at once. After a kill, the consumer role waits until the old process has been silent for about 70 seconds.

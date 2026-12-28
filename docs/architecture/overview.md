@@ -178,7 +178,7 @@ flowchart TB
     notify -->|"sends"| telegram
 ```
 
-`internal/service` is the shared shell of the four services: HTTP server, `/health`, `/ready`, shutdown. `internal/topology` reads the topology file for the engine and the API.
+`internal/service` is the shared shell of the four services: HTTP server, `/health`, `/ready`, shutdown. `internal/natsconn` makes the first connection to NATS and waits while the server is not reachable yet. `internal/topology` reads the topology file for the engine and the API.
 
 ## Where to read next
 

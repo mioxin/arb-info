@@ -25,6 +25,7 @@ import (
 	"github.com/mioxin/arb-info/internal/marketdata/l2"
 	"github.com/mioxin/arb-info/internal/marketdata/synthetic"
 	"github.com/mioxin/arb-info/internal/marketmetrics"
+	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/service"
 	"github.com/mioxin/arb-info/internal/signals"
 )
@@ -141,18 +142,18 @@ func Build(ctx context.Context) (service.App, error) {
 		}
 		opts.SegmentDuration = time.Duration(n) * time.Second
 	}
-	return New(opts)
+	return New(ctx, opts)
 }
 
 // New connects NATS and assembles the loops.
-func New(opts Options) (service.App, error) {
+func New(ctx context.Context, opts Options) (service.App, error) {
 	if opts.NATSURL == "" {
 		return service.App{}, errors.New("marketdata: NATS_URL is required with MARKET_FEEDS")
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	nc, err := nats.Connect(opts.NATSURL, nats.Name("market-data"), nats.MaxReconnects(-1))
+	nc, err := natsconn.Connect(ctx, opts.NATSURL, nats.Name("market-data"), nats.MaxReconnects(-1))
 	if err != nil {
 		return service.App{}, fmt.Errorf("marketdata: connect NATS: %w", err)
 	}

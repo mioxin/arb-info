@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mioxin/arb-info/internal/book"
@@ -279,6 +281,95 @@ func TestUploadFailureIsAnIncompleteIntervalCarriedByTheNextManifest(t *testing.
 	}
 	if len(mfs) > 2 && (mfs[2].Gap || len(mfs[2].Incomplete) != 0) {
 		t.Fatalf("interval carried twice: %+v", mfs[2])
+	}
+}
+
+// TestStoreOutage takes the store away just before a segment closes. A
+// restart of the store must cost nothing. A longer outage loses segments,
+// each recorded as failed: with uploads that take longer than a segment the
+// queue would fill and drop them.
+func TestStoreOutage(t *testing.T) {
+	cases := []struct {
+		name            string
+		segment, outage time.Duration
+		failed          int64
+	}{
+		{name: "restart", segment: time.Minute, outage: 18 * time.Second},
+		{name: "slow restart", segment: time.Minute, outage: 40 * time.Second},
+		{name: "outage", segment: time.Minute, outage: 100 * time.Second, failed: 1},
+		{name: "outage with short segments", segment: 5 * time.Second, outage: 62 * time.Second, failed: 12},
+	}
+	saved := NewBinanceReducer(book.New(book.Config{Epoch: "e1", MaxAgeMS: 1000})).Save()
+	// The shared encoder must not be set up inside a synctest bubble.
+	if _, _, err := encodeSegment(saved, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := NewMemStore()
+				setFail := func(err error) {
+					store.mu.Lock()
+					defer store.mu.Unlock()
+					store.Fail = err
+				}
+				var logs bytes.Buffer
+				w := NewWriter(WriterConfig{Store: store, Market: market, SegmentDuration: c.segment, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+				if w.cfg.UploadBudget >= w.cfg.SegmentDuration {
+					t.Fatalf("budget %v is not below the segment length %v", w.cfg.UploadBudget, w.cfg.SegmentDuration)
+				}
+				w.Start(saved)
+				done := make(chan struct{})
+				go func() { w.Run(t.Context(), time.Second); close(done) }()
+
+				time.Sleep(c.segment)
+				from := w.cfg.NowMS()
+				setFail(errors.New("s3 down"))
+				time.AfterFunc(c.outage, func() { setFail(nil) })
+				const segments = 20
+				for range segments - 1 {
+					w.Rotate(w.cfg.NowMS(), saved)
+					time.Sleep(c.segment)
+				}
+				w.Finish()
+				<-done
+
+				st := w.Status()
+				if st.Failed != c.failed || st.Dropped != 0 || st.Written != segments-c.failed {
+					t.Fatalf("written %d, failed %d, dropped %d, want %d failed and none dropped", st.Written, st.Failed, st.Dropped, c.failed)
+				}
+				// The failed segments and the one that the store came back for.
+				if n := strings.Count(logs.String(), "trying again"); int64(n) != c.failed+1 {
+					t.Fatalf("%d segments logged a first failed attempt, want %d:\n%s", n, c.failed+1, logs.String())
+				}
+				if c.failed == 0 {
+					return
+				}
+				want := []Interval{{from - c.segment.Milliseconds(), from + (c.failed-1)*c.segment.Milliseconds()}}
+				if !reflect.DeepEqual(st.RecentIncomplete, want) {
+					t.Fatalf("incomplete %v, want %v", st.RecentIncomplete, want)
+				}
+			})
+		})
+	}
+}
+
+// The errors of the store are logged and shown in the status.
+func TestStoreErrorsHideCredentials(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "test-key-id")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-key-secret")
+	store, err := NewS3StoreFromConfig(t.Context(), S3Config{Endpoint: "http://user:url-secret@127.0.0.1:1", Region: "r", Bucket: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.Put(t.Context(), "key", []byte("x"))
+	if err == nil {
+		t.Fatal("stored without a server")
+	}
+	for _, secret := range []string{"test-key-id", "test-key-secret", "url-secret"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("the error shows %s: %v", secret, err)
+		}
 	}
 }
 

@@ -70,7 +70,7 @@ Which signal changes history keeps:
 | Segment | 60 s, `ARCHIVE_SEGMENT_SECONDS`, at most 16 MiB before compression |
 | One record | 1 MiB |
 | Segments that wait for upload | 4 per market. When they are full, the segment that has just closed is lost, and its time is recorded as incomplete |
-| Time for one upload | 10 s |
+| Time for one upload, with all its attempts | Three quarters of a segment: 45 s with the default length |
 | Cleaning | Every 5 minutes |
 
 ## Ownership of partitions

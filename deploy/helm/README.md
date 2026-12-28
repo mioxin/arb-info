@@ -90,7 +90,7 @@ helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" upgrade --install arb de
 
 Always pass `--wait`: without it Helm reports success before the pods run. [Files](../../docs/reference/files.md) describes the JSON files.
 
-Some services may restart once in the first seconds. A cluster allows the connections of a new pod only after a moment, and a service that cannot reach NATS at its start ends and is started again.
+A cluster allows the connections of a new pod only after a moment. The services that need NATS at their start wait up to 10 seconds for that and log `NATS not reachable yet`. A restart in the first seconds is therefore a sign of a problem.
 
 **6. First admin.** `accessctl` runs on your machine and reaches the database through `kubectl`:
 
@@ -183,7 +183,8 @@ Helm marks the release as `failed` and changes nothing back. The steps below fol
 
 - **Data survives `helm uninstall`.** The volumes and the Secrets stay. Whoever wants to delete the data deletes the volume claims by hand. Redis has no volume on purpose.
 - **Changed Secrets restart nothing.** Apply them, then restart the deployments that read them. The passwords of the API, the notifier and the operator change in the database when `provision-roles` runs, that is with the next `helm upgrade`. The others were set when the database was created; change them in PostgreSQL as well.
-- **SeaweedFS accepts writes about 15 seconds after a restart.** Its readiness check waits for that. `market-data` tries for 10 seconds to store a segment, so a restart can cost each market one minute of the archive. The next segment records the gap.
+- **SeaweedFS accepts writes about 15 seconds after a restart.** Its readiness check waits for that. `market-data` tries for 45 seconds to store a segment (three quarters of `ARCHIVE_SEGMENT_SECONDS`) and logs `archive upload failed; trying again`. A restart that is shorter than that costs nothing. A longer outage costs the segments that close during it, and the next one that is stored records the gap.
+- **Real feeds need more memory for `market-data`.** During an outage of SeaweedFS a pod keeps up to 96 MiB for each market, and its limit is 128 MiB. The synthetic feeds need far less. See [the archive decision](../../docs/decisions/archive.md#segments-27).
 - **A full disk of SeaweedFS does not make its pod unready.** It refuses writes, and reading goes on. You see it at `market-data`: warnings `archive interval incomplete`, and `failed` and `last_error` in `/v1/archive/status`. Look at the space with `kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec s3-0 -- df -h /data`.
 - **Groups of files.** On storage where Kubernetes manages the group (`fsGroup`), the first start of a store sets it for all files. The test cluster has no such storage, so this is not tested.
 - **`market-data` has a short gap in every update,** because two collectors for one market must never run together.

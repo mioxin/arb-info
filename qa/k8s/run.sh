@@ -198,23 +198,15 @@ newest=$(find migrations -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | tail 
 jq -e '[.items[] | select(.kind == "Pod" and .status.phase == "Running") | .status.containerStatuses[0]]
     | length == 15 and all(.ready)' "$report/install.json" > /dev/null ||
     { kubectl -n arb get pods; fail "15 ready pods are expected"; }
-# The cluster allows the connections of a new pod only after a moment. A
-# service that is refused in that moment ends and starts again. No other
-# reason is accepted, only one restart, and none after the installation.
-jq -r '.items[] | select(.kind == "Pod") | . as $pod | .status.containerStatuses[] | select(.restartCount > 0)
-    | [$pod.metadata.labels["app.kubernetes.io/name"], .restartCount, $pod.metadata.name] | join(" ")' \
-    "$report/install.json" > "$report/restarted.txt"
-while read -r app count name; do
-    [[ $app =~ ^(arbitrage-engine|market-data|notifier)$ && $count == 1 ]] || fail "$name restarted $count times"
-    kubectl -n arb logs "$name" --previous < /dev/null > "$report/$name-first.log"
-    grep -qE 'no servers available for connection|connection refused' "$report/$name-first.log" ||
-        { cat "$report/$name-first.log"; fail "$name restarted for another reason than a refused connection"; }
-    echo "note: $name was refused at its first start and started again"
-done < "$report/restarted.txt"
-# restarts prints the number of restarts in the namespace.
-restarts() { kubectl -n arb get pods -o json | jq '[.items[].status.containerStatuses[]?.restartCount] | add'; }
-installed_restarts=$(restarts)
-pass "1: roles, then migration $version, then 15 ready pods"
+# The cluster allows the connections of a new pod only after a moment. The
+# services wait for that, so nothing may restart, now or later.
+no_restarts() {
+    local restarts
+    restarts=$(kubectl -n arb get pods -o json | jq '[.items[].status.containerStatuses[]?.restartCount] | add')
+    [[ $restarts == 0 ]] || { kubectl -n arb get pods; fail "$restarts restarts, none is accepted"; }
+}
+no_restarts
+pass "1: roles, then migration $version, then 15 ready pods without a restart"
 
 echo "== 2: browser =="
 ( exec_kubectl -n arb port-forward --address 127.0.0.1 pod/postgres-0 "$database_port:5432" ) > "$report/port-forward.log" 2>&1 &
@@ -286,7 +278,7 @@ jq -r '.stats[] | select(.attributes.labels["io.kubernetes.pod.namespace"] == "a
 docker stats --no-stream --format 'node {{.MemUsage}}' "$node" >> "$report/memory.txt"
 cat "$report/memory.txt"
 kubectl -n arb get pods -o json > "$report/pods-before-stop.json"
-[[ $(restarts) == "$installed_restarts" ]] || { kubectl -n arb get pods; fail "a container restarted after the installation"; }
+no_restarts
 
 echo "== 9: clean stop =="
 ( exec_kubectl -n arb get pods --watch -o json ) > "$runtime/watch.json" 2> /dev/null &

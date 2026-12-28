@@ -23,8 +23,9 @@ type WriterConfig struct {
 	SegmentDuration time.Duration
 	Lateness        time.Duration
 	QueueLen        int
-	UploadBudget    time.Duration
-	Logger          *slog.Logger
+	// UploadBudget is the time to store one segment, retries included.
+	UploadBudget time.Duration
+	Logger       *slog.Logger
 	// NowMS is the wall clock, injectable for tests.
 	NowMS func() int64
 }
@@ -93,7 +94,9 @@ func NewWriter(cfg WriterConfig) *Writer {
 		cfg.QueueLen = 4
 	}
 	if cfg.UploadBudget <= 0 {
-		cfg.UploadBudget = 10 * time.Second
+		// 45 s of a minute: a restart of the store takes about 20 s. Always
+		// less than a segment, or the queue would fill during an outage.
+		cfg.UploadBudget = cfg.SegmentDuration * 3 / 4
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -279,9 +282,22 @@ func (w *Writer) upload(ctx context.Context, seg *openSegment) {
 	key := segmentKey(w.cfg.Market, seg.openMS, w.cfg.RunID, seg.index)
 	budget, cancel := context.WithTimeout(ctx, w.cfg.UploadBudget)
 	defer cancel()
-	err = retry(budget, func() error { return w.cfg.Store.Put(budget, key, blob) })
-	if err == nil {
-		err = retry(budget, func() error { return w.cfg.Store.Put(budget, ManifestKey(key), manifest) })
+	// The first failed attempt is logged: the budget is long, and an outage
+	// that ends within it leaves no other trace.
+	logged := false
+	put := func(key string, body []byte) error {
+		return retry(budget, func() error {
+			err := w.cfg.Store.Put(budget, key, body)
+			if err != nil && !logged {
+				logged = true
+				w.cfg.Logger.Warn("archive upload failed; trying again", "market", w.cfg.Market.String(),
+					"index", seg.index, "budget", w.cfg.UploadBudget, "error", err)
+			}
+			return err
+		})
+	}
+	if err = put(key, blob); err == nil {
+		err = put(ManifestKey(key), manifest)
 	}
 	if err != nil {
 		w.fail(seg, err)
