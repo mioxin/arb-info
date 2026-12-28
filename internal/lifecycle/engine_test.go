@@ -1,6 +1,8 @@
 package lifecycle
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -15,6 +17,19 @@ func TestEngineOptionsRetention(t *testing.T) {
 		if err := o.defaults(); err != nil || o.Retention != want {
 			t.Errorf("retention %s becomes %s (%v), want %s", configured, o.Retention, err, want)
 		}
+	}
+}
+
+// NATS never answers here; the end of the process must end the wait.
+func TestNewEngineWaitsForNATS(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err := NewEngine(ctx, EngineOptions{
+		NATSURL: "nats://127.0.0.1:1", PostgresDSN: "postgres://x", RedisURL: "redis://x",
+		Topology: topology.Config{Assets: []topology.Asset{{AssetID: "synthetic:ETH"}}},
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("NewEngine() = %v, want a wait until the context ends", err)
 	}
 }
 

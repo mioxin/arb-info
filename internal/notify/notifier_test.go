@@ -34,6 +34,16 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// NATS never answers here; the end of the process must end the wait.
+func TestNewWaitsForNATS(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	cfg := Config{PostgresDSN: "postgres://127.0.0.1:1/arb", NATSURL: "nats://127.0.0.1:1", AckWait: DefaultAckWait}
+	if _, err := New(ctx, cfg); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("New() = %v, want a wait until the context ends", err)
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	env := func(vars map[string]string) func(string) string {
 		return func(k string) string { return vars[k] }

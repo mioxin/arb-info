@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/notify/notifydb"
 	"github.com/mioxin/arb-info/internal/notify/telegram"
 	"github.com/mioxin/arb-info/internal/service"
@@ -107,7 +108,7 @@ func New(ctx context.Context, cfg Config) (_ *Notifier, err error) {
 	if n.pool, err = openPool(ctx, cfg); err != nil {
 		return nil, err
 	}
-	if n.nc, err = nats.Connect(cfg.NATSURL, nats.Name("arb-notifier"), nats.MaxReconnects(-1)); err != nil {
+	if n.nc, err = natsconn.Connect(ctx, cfg.NATSURL, nats.Name("arb-notifier"), nats.MaxReconnects(-1)); err != nil {
 		return nil, fmt.Errorf("notify: connect NATS: %w", err)
 	}
 	if n.js, err = jetstream.New(n.nc); err != nil {

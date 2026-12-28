@@ -98,6 +98,7 @@ A consumer that notices a missing message, or whose store is new, asks all engin
 
 | Failure | What happens |
 | --- | --- |
+| NATS away at start | The process tries for 10 seconds for each of its two connections, then it ends with an error |
 | PostgreSQL away at start | The process does not start |
 | PostgreSQL lost | Calculation continues for the grace period. History waits and continues where it stopped, as far as the stream still holds the messages |
 | Redis lost | History continues. The projection retries. A restarted Redis is empty: the projection starts with a new epoch and asks for a refresh |

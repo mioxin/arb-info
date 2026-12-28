@@ -24,6 +24,7 @@ import (
 	"github.com/mioxin/arb-info/internal/book"
 	"github.com/mioxin/arb-info/internal/enginehost"
 	"github.com/mioxin/arb-info/internal/history"
+	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/partition"
 	"github.com/mioxin/arb-info/internal/projection"
 	"github.com/mioxin/arb-info/internal/signals"
@@ -193,11 +194,11 @@ func NewEngine(ctx context.Context, opts EngineOptions) (_ *Engine, err error) {
 
 	// The publisher connection drops instead of buffering during an
 	// outage: a late replay would only deliver superseded revisions.
-	if e.pubConn, err = nats.Connect(opts.NATSURL, nats.Name("arbitrage-engine-publisher"),
+	if e.pubConn, err = natsconn.Connect(ctx, opts.NATSURL, nats.Name("arbitrage-engine-publisher"),
 		nats.ReconnectBufSize(-1), nats.MaxReconnects(-1)); err != nil {
 		return nil, fmt.Errorf("lifecycle: connect publisher: %w", err)
 	}
-	if e.subConn, err = nats.Connect(opts.NATSURL, nats.Name("arbitrage-engine"), nats.MaxReconnects(-1)); err != nil {
+	if e.subConn, err = natsconn.Connect(ctx, opts.NATSURL, nats.Name("arbitrage-engine"), nats.MaxReconnects(-1)); err != nil {
 		return nil, fmt.Errorf("lifecycle: connect consumers: %w", err)
 	}
 	if e.refresh, err = signals.NewRefresher(e.subConn, e.running.Load, log); err != nil {
