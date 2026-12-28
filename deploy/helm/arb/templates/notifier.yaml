@@ -1,0 +1,27 @@
+# Without a bot token it evaluates the rules and sends nothing.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notifier
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/name: notifier}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: notifier}
+    spec:
+      {{- include "arb.pod" . | nindent 6 }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: notifier
+          image: {{ .Values.images.notifier }}
+          {{- include "arb.container" . | nindent 10 }}
+          env:
+            {{- include "arb.readiness" . | nindent 12 }}
+            - {name: NATS_URL, value: "nats://nats:4222"}
+            {{- include "arb.dsn" "arb-notifier" | nindent 12 }}
+          {{- include "arb.probes" . | nindent 10 }}
+          resources:
+            requests: {cpu: 50m, memory: 48Mi}
+            limits: {memory: 128Mi}

@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["images", "storage"],
+  "properties": {
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["postgres", "redis", "nats", "victoriametrics", "s3"],
+      "properties": {
+        "postgres": {"$ref": "#/definitions/image"},
+        "redis": {"$ref": "#/definitions/image"},
+        "nats": {"$ref": "#/definitions/image"},
+        "victoriametrics": {"$ref": "#/definitions/image"},
+        "s3": {"$ref": "#/definitions/image"}
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["className", "postgres", "nats", "victoriametrics", "s3"],
+      "properties": {
+        "className": {"type": "string", "minLength": 1},
+        "postgres": {"$ref": "#/definitions/size"},
+        "nats": {"$ref": "#/definitions/size"},
+        "victoriametrics": {"$ref": "#/definitions/size"},
+        "s3": {"$ref": "#/definitions/size"}
+      }
+    }
+  },
+  "definitions": {
+    "image": {
+      "description": "By digest, or a local image of the test cluster",
+      "type": "string",
+      "pattern": "^([^@ ]+@sha256:[0-9a-f]{64}|arb-qa\\.invalid/[a-z-]+:[a-z0-9]+)$"
+    },
+    "size": {"type": "string", "pattern": "^[1-9][0-9]*Gi$"}
+  }
+}

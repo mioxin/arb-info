@@ -1,0 +1,5 @@
+# Open until the target cluster is chosen; the schema refuses an install
+# without them:
+#   storage.className
+#   images.nats
+{}

@@ -1,0 +1,1 @@
+../../../../migrations/bootstrap/roles.sql

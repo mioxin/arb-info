@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Leak scan: scan.sh SECRETS DIR. SECRETS holds "label value" lines. When a
-# file under DIR contains one of the values, as text or in hex (as PostgreSQL
-# logs a bytea), or any platform token, it names the label and the file and
-# deletes the file, so that it is not retained as evidence.
+# file under DIR contains one of the values, as text, in hex (as PostgreSQL
+# logs a bytea) or in base64 (as Kubernetes shows a Secret), or any platform
+# token, it names the label and the file and deletes the file, so that it is
+# not retained as evidence.
 # Exit status: 0 nothing found, 3 found and deleted. Any other status, also an
 # unexpected abort, means that the scan is incomplete.
 set -euo pipefail
@@ -25,6 +26,25 @@ search() {
     done < "$matches"
 }
 
+# base64_forms VALUE prints how VALUE looks inside a longer text in base64: one
+# form for each position in a group of three bytes, without the characters at
+# the ends that depend on its neighbours.
+base64_forms() {
+    local pad text
+    for pad in "" x xx; do
+        text=$(printf '%s%s' "$pad" "$1" | base64 -w 0)
+        case $text in
+        *==) text=${text%???} ;;
+        *=) text=${text%??} ;;
+        esac
+        case $pad in
+        x) text=${text:2} ;;
+        xx) text=${text:3} ;;
+        esac
+        printf '%s\n' "$text"
+    done
+}
+
 count=0
 while read -r label value; do
     if [[ ${#value} -lt 8 ]]; then
@@ -32,7 +52,7 @@ while read -r label value; do
         incomplete=1
         continue
     fi
-    search "$label" -F -f <(printf '%s\n' "$value"; printf '%s' "$value" | od -An -v -tx1 | tr -d ' \n'; echo)
+    search "$label" -F -f <(printf '%s\n' "$value"; printf '%s' "$value" | od -An -v -tx1 | tr -d ' \n'; echo; base64_forms "$value")
     count=$((count + 1))
 done < "$secrets"
 search "platform token" -E -e 'arb[iskt]_[A-Za-z0-9_-]{43}'

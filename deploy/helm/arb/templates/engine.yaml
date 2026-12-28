@@ -1,0 +1,46 @@
+{{- range $engine := .Values.engines }}
+---
+# One pod for each engine. During an update the new process takes over the
+# partitions of the old one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $engine }}
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/name: arbitrage-engine
+      app.kubernetes.io/instance: {{ $engine }}
+  template:
+    metadata:
+      labels: *labels
+      annotations:
+        # A changed file restarts the pod.
+        checksum/config: {{ list $.Values.topology $.Values.partitions | toJson | sha256sum }}
+    spec:
+      {{- include "arb.pod" $ | nindent 6 }}
+      # An engine that is killed does not release its partitions.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: arbitrage-engine
+          image: {{ $.Values.images.engine }}
+          {{- include "arb.container" $ | nindent 10 }}
+          env:
+            {{- include "arb.readiness" $ | nindent 12 }}
+            - {name: NATS_URL, value: "nats://nats:4222"}
+            - {name: REDIS_URL, value: "redis://redis:6379/0"}
+            - {name: TOPOLOGY_FILE, value: /etc/arb/topology.json}
+            - {name: PARTITIONS_FILE, value: /etc/arb/partitions.json}
+            - {name: ENGINE_INSTANCE, value: {{ $engine }}}
+            {{- include "arb.dsn" "arb-engine" | nindent 12 }}
+          {{- include "arb.probes" $ | nindent 10 }}
+          resources:
+            requests: {cpu: 250m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts: [{name: config, mountPath: /etc/arb, readOnly: true}]
+      volumes: [{name: config, configMap: {name: topology}}]
+{{- end }}

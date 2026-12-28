@@ -1,0 +1,7 @@
+{
+  "consumers": "engine-a",
+  "assets": {
+    "synthetic:BTC": "engine-a",
+    "synthetic:ETH": "engine-b"
+  }
+}

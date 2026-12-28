@@ -135,8 +135,9 @@ quick) steps=(whitespace vet test govulncheck) ;;
 # Cheap checks first; the Docker stacks last, the image build and scan at the end.
 # qa-smoke runs without CI's SMOKE_REQUIRE_CLEAN=1 on purpose: local edits and
 # untracked files would always make a developer tree "dirty".
-full) steps=(tools whitespace actionlint syntax qa-contracts sqlc
-    qa-book qa-pricing qa-lifecycle qa-access qa-replay qa-coverage qa-slice qa-channels qa-load qa-smoke) ;;
+full) steps=(tools whitespace actionlint syntax helm-check qa-contracts sqlc
+    qa-book qa-pricing qa-lifecycle qa-access qa-replay qa-coverage qa-slice qa-channels qa-load
+    qa-k8s qa-smoke) ;;
 *) die "unknown mode $mode; use quick or full" ;;
 esac
 

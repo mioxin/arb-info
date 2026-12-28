@@ -1,0 +1,97 @@
+# Before each install and upgrade: create the roles, then migrate. Helm runs
+# hooks one after another by weight, and a failed one ends the release before
+# any service changes. "helm rollback" does not run them: it never changes the
+# schema.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: database-sql
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+data:
+  provision-roles.sql: |
+{{ .Files.Get "files/provision-roles.sql" | indent 4 }}
+  {{- range $path, $_ := .Files.Glob "files/migrations/*.sql" }}
+  {{ base $path }}: |
+{{ $.Files.Get $path | indent 4 }}
+  {{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: provision-roles
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "1"
+    helm.sh/hook-output-log-policy: hook-failed
+spec:
+  backoffLimit: 0
+  # Shorter than Helm's timeout of 5 minutes, so that no job outlives its
+  # release and meets the job of the next one.
+  activeDeadlineSeconds: 240
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: provision-roles}
+    spec:
+      {{- include "arb.pod" . | nindent 6 }}
+      restartPolicy: Never
+      {{- include "arb.wait-for-postgres" . | nindent 6 }}
+      containers:
+        - name: provision-roles
+          image: {{ .Values.images.provisionRoles }}
+          {{- include "arb.container" . | nindent 10 }}
+          command: [psql, -X, -q, -v, ON_ERROR_STOP=1, -h, postgres, -U, arb, -d, arb, -f, /sql/provision-roles.sql]
+          env:
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: arb-postgres, key: POSTGRES_PASSWORD}}
+            {{- range list "POSTGRES_API_PASSWORD" "POSTGRES_NOTIFIER_PASSWORD" "POSTGRES_OPERATOR_PASSWORD" }}
+            - name: {{ . }}
+              valueFrom: {secretKeyRef: {name: arb-postgres, key: {{ . }}}}
+            {{- end }}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts: [{name: sql, mountPath: /sql, readOnly: true}]
+      volumes: [{name: sql, configMap: {name: database-sql}}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "2"
+    helm.sh/hook-output-log-policy: hook-failed
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 240
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: migrate}
+    spec:
+      {{- include "arb.pod" . | nindent 6 }}
+      restartPolicy: Never
+      {{- include "arb.wait-for-postgres" . | nindent 6 }}
+      containers:
+        - name: migrate
+          image: {{ .Values.images.migrate }}
+          {{- include "arb.container" . | nindent 10 }}
+          args: [up]
+          env:
+            - {name: GOOSE_DRIVER, value: postgres}
+            - {name: GOOSE_MIGRATION_DIR, value: /migrations}
+            - name: GOOSE_DBSTRING
+              valueFrom: {secretKeyRef: {name: arb-migrate, key: GOOSE_DBSTRING}}
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts: [{name: sql, mountPath: /migrations, readOnly: true}]
+      volumes:
+        - name: sql
+          configMap:
+            name: database-sql
+            items:
+              {{- range $path, $_ := .Files.Glob "files/migrations/*.sql" }}
+              - {key: {{ base $path }}, path: {{ base $path }}}
+              {{- end }}

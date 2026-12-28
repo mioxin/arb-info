@@ -46,6 +46,7 @@ Pick the row that describes you and read from left to right.
 | [User guide](guides/user.md) | Web workspace, alerts, channel |
 | [Runbooks](operations/runbooks.md) | What to do when something fails |
 | [Local storage and broker](../deploy/compose/README.md) | The Compose files in detail |
+| [Helm charts](../deploy/helm/README.md) | Installation on Kubernetes |
 | [Targets](operations/targets.md), [load runs](operations/load-runs.md), [capacity](operations/capacity.md) | What is promised, how it is measured, what was measured |
 | [Build](build.md), [smoke check](smoke.md) | Images and the basic check of a running stack |
 

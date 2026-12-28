@@ -1,0 +1,60 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["images", "engines", "ingress", "topology", "partitions", "feeds"],
+  "properties": {
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provisionRoles", "migrate", "api", "engine", "marketData", "notifier", "frontend"],
+      "properties": {
+        "provisionRoles": {"$ref": "#/definitions/image"},
+        "migrate": {"$ref": "#/definitions/image"},
+        "api": {"$ref": "#/definitions/image"},
+        "engine": {"$ref": "#/definitions/image"},
+        "marketData": {"$ref": "#/definitions/image"},
+        "notifier": {"$ref": "#/definitions/image"},
+        "frontend": {"$ref": "#/definitions/image"}
+      }
+    },
+    "engines": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/definitions/name"}},
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "tlsSecret", "className", "controller", "podNetwork"],
+      "properties": {
+        "host": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
+        "tlsSecret": {"$ref": "#/definitions/name"},
+        "className": {"$ref": "#/definitions/name"},
+        "controller": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["namespace", "podLabels"],
+          "properties": {
+            "namespace": {"$ref": "#/definitions/name"},
+            "podLabels": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}}
+          }
+        },
+        "podNetwork": {"type": "string", "pattern": "^[0-9a-f.:]+/[0-9]+$"}
+      }
+    },
+    "topology": {"$ref": "#/definitions/file"},
+    "partitions": {"$ref": "#/definitions/file"},
+    "feeds": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/definitions/name"},
+      "additionalProperties": {"$ref": "#/definitions/file"}
+    }
+  },
+  "definitions": {
+    "image": {
+      "description": "By digest, or a local image of the test cluster",
+      "type": "string",
+      "pattern": "^([^@ ]+@sha256:[0-9a-f]{64}|arb-qa\\.invalid/[a-z-]+:[a-z0-9]+)$"
+    },
+    "name": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"},
+    "file": {"description": "The content of a JSON file", "type": "string", "pattern": "^\\s*\\{"}
+  }
+}

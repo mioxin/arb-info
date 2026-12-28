@@ -1,0 +1,6 @@
+apiVersion: v2
+name: arb
+description: The services and the web page of ArbAnalytics, with the role and migration jobs. Needs the chart arb-stores.
+type: application
+version: 0.1.0
+kubeVersion: ">=1.34.0-0"

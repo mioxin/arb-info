@@ -1,0 +1,6 @@
+# Open until the target cluster is chosen; the schema refuses an install
+# without them:
+#   ingress.host, ingress.tlsSecret, ingress.podNetwork
+#   images.api, images.engine, images.marketData, images.notifier, images.frontend
+# Check as well that ingress.className and ingress.controller fit the cluster.
+{}

@@ -323,4 +323,4 @@ These procedures do not exist yet. Do not improvise them on a system whose data 
 | Procedure | Issue |
 | --- | --- |
 | Backup and restore of PostgreSQL | #47. The [recovery targets](targets.md#recovery) are set |
-| Installation, update and rollback on Kubernetes with Helm | #88 |
+| Tested update and rollback on Kubernetes with Helm | #88. The [Helm guide](../../deploy/helm/README.md#when-an-installation-or-upgrade-fails) says what to do when an upgrade fails |

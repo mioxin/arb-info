@@ -8,6 +8,7 @@ Run `make` from the root of the repository. The variables of each target are in 
 | --- | --- | --- |
 | `make ci-quick` | Whitespace check against `origin/dev`, `go vet`, all unit tests with the race detector, `govulncheck` | Go, `govulncheck` |
 | `make ci-local` | Everything that CI runs on a pull request, one after the other. Stops at the first failure | All tools below |
+| `make helm-check` | Renders the [Helm charts](../../deploy/helm/README.md) with every values file and validates them | Network for the first run, `jq`, `curl`, OpenSSL |
 | `make sqlc` | Generates the Go code for SQL queries from `migrations/` and `db/` | Docker |
 
 Run `ci-quick` between changes and `ci-local` once before a push. Both check the files in the working tree, not the last commit. `make ci-local CI_SKIP="qa-smoke qa-load"` leaves steps out.
@@ -38,13 +39,14 @@ An acceptance run starts the real programs, checks their behaviour from outside 
 | `make qa-coverage` | Four venues, two engines, handover and loss of the database | Docker | `.omo/evidence/qa-coverage/` |
 | `make qa-channels` | Web page and Telegram alerts, against a double of Telegram | Docker, Node, Chrome or Chromium | `.omo/evidence/qa-channels/` |
 | `make qa-load` | A short load run; other modes measure capacity, see [Load runs](../operations/load-runs.md) | Docker, Node, Chrome or Chromium | `.omo/evidence/qa-load/` |
+| `make qa-k8s` | The Helm charts on a throwaway k3d cluster: installation, browser, network policies, orderly stop | Docker, Go, Node, Chrome or Chromium, OpenSSL, network, 6 GB of memory | `.omo/evidence/qa-k8s/` |
 | `make qa-smoke` | Images, the Compose stack, outages, orderly stop, known vulnerabilities | Docker, `govulncheck`, `trivy`, network | `.omo/evidence/qa-smoke/` |
 
 Without a local Chrome or Chromium the browser runs download one. A failed run keeps its results, which hold the logs of every program.
 
 ## CI on GitHub
 
-Each pull request to `dev` starts all workflows. They call the same targets, so a failure can be repeated locally.
+Each pull request to `dev` starts all workflows, except `kubernetes.yml`: it runs only when files change that can affect the installation, and again on `dev` after the merge. They call the same targets, so a failure can be repeated locally.
 
 | Workflow | Job | Target | Stored results |
 | --- | --- | --- | --- |
@@ -60,7 +62,11 @@ Each pull request to `dev` starts all workflows. They call the same targets, so 
 | `stage-9.yml` | Accounts and permissions | `qa-access` | `stage-9-access` |
 | `stage-10.yml` | Web page and Telegram | `qa-channels` | `stage-10-channels` |
 | `stage-11.yml` | Short load run | `qa-load` | `stage-11-load` |
+| `stage-11.yml` | Helm charts | `helm-check` | none |
+| `kubernetes.yml` | Installation on a test cluster | `qa-k8s` | `kubernetes` |
 
 `qa/ci-local.sh` refuses to run when a workflow calls a target that it does not know, so the two cannot drift apart.
+
+`make helm-check` and `make qa-k8s` download fixed versions of Helm, kubectl, k3d, kubeconform and yq into `build/tools/` and check their SHA-256. When a registry limits downloads, `make qa-k8s` prints `RATE LIMIT`; run it again later.
 
 The smoke run fails on a known vulnerability of high or critical severity. An exception needs a written reason and a date of review, see [Smoke test](../smoke.md#vulnerability-policy).
