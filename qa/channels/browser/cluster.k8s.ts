@@ -1,12 +1,14 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { getJSON, signUp } from "./harness";
+import { env, getJSON, record, signUp } from "./harness";
 
 type Signal = { episode_id: string; revision: number };
 
 // The scenarios of make qa-channels cover the page itself. This one shows that
 // the page, the API and its stream work behind the ingress of a cluster.
 test("a signal reaches the browser, and its stream lives on", async ({ browser }) => {
-  const { page, context } = await signUp(browser, "member", "api");
+  const { page, context, username, password } = await signUp(browser, "member", "api");
   const refused: string[] = [];
   page.on("console", (message) => {
     if (message.text().includes("Content Security Policy")) refused.push(message.text());
@@ -42,5 +44,14 @@ test("a signal reaches the browser, and its stream lives on", async ({ browser }
   expect({ opened, closed }).toEqual({ opened: 1, closed: 0 });
   expect(Date.now() - received, "ms since the last frame").toBeLessThan(10_000);
   expect(refused, "the page needs nothing that the policy refuses").toEqual([]);
+
+  // For the later scenarios of run.sh: the login, a key and a saved view that
+  // must outlive every upgrade. The file lies next to the secrets.
+  const saved = await page.request.put("/v1/settings", { data: { preset_version: "fee-low", requested_quote: "500" } });
+  expect(saved.status()).toBe(200);
+  const key = await page.request.post("/v1/keys", { data: { name: "qa", scopes: ["read"] } });
+  expect(key.status()).toBe(201);
+  record("api-key", (await key.json() as { secret: string }).secret);
+  writeFileSync(path.join(path.dirname(env("CHANNELS_SECRETS")), "member.json"), JSON.stringify({ username, password }), { mode: 0o600 });
   await context.close();
 });

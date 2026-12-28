@@ -1,6 +1,6 @@
 # 0064. Deploy to Kubernetes with Helm charts
 
-- Status: Accepted. Installation implemented; upgrade and rollback not tested yet (#88)
+- Status: Accepted, implemented
 - Date: 2026-12-24
 
 ## Context
@@ -24,7 +24,8 @@ For the tool, the record names no alternative, and the reason was not recorded. 
 - Images are named by digest.
 - Secrets are created for each service. They never enter the repository or the values. No service gets the operator's database login. Its password is in the Secret `arb-postgres`, next to the superuser's, because the job `provision-roles` sets it.
 - Scripts create and remove a cluster for tests. They use their own access file and refuse any other cluster.
-- `make qa-k8s` checks the installation. Upgrade and rollback follow.
+- An upgrade replaces the pods whose Secret has changed, because the jobs change passwords while the old pods still run.
+- `make qa-k8s` checks installation, upgrade, rollback, new passwords, and removal with a new installation.
 
 ## Consequences
 
@@ -34,6 +35,7 @@ For the tool, the record names no alternative, and the reason was not recorded. 
 - Bad: the ingress works with Traefik only, because the page needs a `Content-Security-Policy` and the standard Ingress cannot set headers.
 - Bad: each store has one pod. Losing its node is an outage.
 - Bad: templates must be checked for every values file.
+- Bad: Kubernetes does not replace a store pod that never became ready, so a rollback of the stores can need a deleted pod by hand.
 
 ## Evidence
 

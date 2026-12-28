@@ -26,7 +26,7 @@ How to read the tables:
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Text, **secret** | S3 credentials | Not checked at start. Requests fail later: `/ready` answers 503 for the probe, the archive counts failed segments |
 | `SSL_CERT_FILE` | Path to a PEM bundle | Root certificates for HTTPS. The service images hold none, see [Build](../build.md) | HTTPS requests fail the certificate check |
 
-The AWS SDK reads the credentials and accepts all its usual sources, for example `AWS_SESSION_TOKEN`. The PostgreSQL driver fills parts that a DSN leaves out from the `PG…` variables of PostgreSQL. Write complete DSNs, so that nothing in the environment changes them.
+The AWS SDK reads the credentials and accepts all its usual sources, for example `AWS_SESSION_TOKEN`. The PostgreSQL driver fills parts that a DSN leaves out from the `PG…` variables of PostgreSQL. Write complete DSNs, so that nothing in the environment changes them. The Helm charts set one such variable on purpose: `PGCONNECT_TIMEOUT=3` limits an attempt to connect to 3 seconds, so that a service notices early that PostgreSQL is back.
 
 Only `market-data` starts with none of these variables. The other services have required ones.
 

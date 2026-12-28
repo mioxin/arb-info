@@ -21,6 +21,7 @@ spec:
       annotations:
         # A changed file restarts the pod.
         checksum/config: {{ list $.Values.topology $.Values.partitions | toJson | sha256sum }}
+        {{- include "arb.secret-version" (list $ "arb-engine") | nindent 8 }}
     spec:
       {{- include "arb.pod" $ | nindent 6 }}
       # An engine that is killed does not release its partitions.

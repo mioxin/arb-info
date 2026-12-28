@@ -2,7 +2,7 @@
 
 This page explains how to start, stop, watch and change a running system. When something is wrong, go to the [runbooks](../operations/runbooks.md).
 
-**What exists today:** a Compose stack for one machine and [Helm charts](../../deploy/helm/README.md) for Kubernetes, both with synthetic market data. The charts are checked for a first installation only; upgrade and rollback are not tested yet (#88). Not implemented yet: backup and restore (#47), alerting on metrics. [Deployment](../architecture/deployment.md) describes the parts and how they depend on each other.
+**What exists today:** a Compose stack for one machine and [Helm charts](../../deploy/helm/README.md) for Kubernetes, both with synthetic market data. `make qa-k8s` checks installation, upgrade, rollback and removal of the charts on a test cluster. Not implemented yet: backup and restore (#47), alerting on metrics. [Deployment](../architecture/deployment.md) describes the parts and how they depend on each other.
 
 ## Start a local stack
 

@@ -158,7 +158,6 @@ The Compose setup starts one of each. The acceptance checks run several ([covera
 | Missing | Consequence today | Plan |
 | --- | --- | --- |
 | Ingress for the Compose setup | Its page cannot reach the API. `make qa-channels` puts Traefik in front for its tests. The Helm charts have an ingress | None |
-| Tested upgrade and rollback on Kubernetes | Only the first installation is checked | #88, [ADR 0064](../adr/0064-helm-charts.md) |
 | Bot token in the Helm charts | An installation on Kubernetes sends no alerts | None |
 | Backup of PostgreSQL | Data is lost with the volume | #47, [targets](../operations/targets.md#recovery) |
 | NATS logins per service | Everyone on the network may publish | #90 |

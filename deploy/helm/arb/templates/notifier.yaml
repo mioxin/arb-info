@@ -10,6 +10,8 @@ spec:
   template:
     metadata:
       labels: {app.kubernetes.io/name: notifier}
+      annotations:
+        {{- include "arb.secret-version" (list . "arb-notifier") | nindent 8 }}
     spec:
       {{- include "arb.pod" . | nindent 6 }}
       terminationGracePeriodSeconds: 30

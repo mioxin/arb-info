@@ -14,7 +14,7 @@ K3D_TOOLS_IMAGE=ghcr.io/k3d-io/k3d-tools:5.9.0@sha256:c57abce697e66feeb826922718
 # cluster_init TOOLS STATE ID names the cluster and its private directory.
 cluster_init() {
     [[ $3 =~ ^[a-z0-9]{1,16}$ ]] || { echo "cluster: bad ID: $3" >&2; return 1; }
-    cluster_tools=$1 cluster_state=$2 cluster_name=arb-qa-$3
+    cluster_tools=$1 cluster_state=$2 cluster_name=arb-qa-$3 cluster_created=''
     cluster_kubeconfig=$cluster_state/kubeconfig
     mkdir -p "$cluster_state/home"
 }
@@ -56,6 +56,12 @@ exec_kubectl() {
     isolated kubectl --kubeconfig "$cluster_kubeconfig" --context "k3d-$cluster_name" "$@"
 }
 exec_helm() {
+    local arg
+    for arg in "$@"; do
+        case $arg in
+        uninstall | delete | del | un) echo "cluster: refused: only cluster_uninstall removes a release" >&2; exit 1 ;;
+        esac
+    done
     check_target "$@" || exit 1
     isolated helm --kubeconfig "$cluster_kubeconfig" --kube-context "k3d-$cluster_name" "$@"
 }
@@ -75,8 +81,28 @@ cluster_create() {
     (isolated k3d cluster create "$cluster_name" --config qa/k8s/k3d.yaml --image "$K3S_IMAGE" \
         --api-port "127.0.0.1:$1" --port "127.0.0.1:$2:443@server:0:direct") || return
     (umask 077 && isolated k3d kubeconfig get "$cluster_name" > "$cluster_kubeconfig") || return
-    check_target
+    check_target || return
+    cluster_created=$cluster_name
 }
+
+# cluster_uninstall RELEASE is the only way to "helm uninstall". A kubeconfig
+# is only a file, so besides check_target it wants a cluster that this very
+# process created, and behind the address the container of that cluster.
+cluster_uninstall() (
+    refuse() { echo "cluster: refused: uninstall: $*" >&2; exit 1; }
+    [[ $# == 1 && ($1 == arb || $1 == arb-stores) ]] || refuse "only the release arb or arb-stores"
+    [[ $cluster_name =~ ^arb-qa-[a-z0-9]{1,16}$ && $cluster_created == "$cluster_name" ]] ||
+        refuse "this process did not create the cluster"
+    check_target || exit 1
+    server=$(isolated kubectl config view --kubeconfig "$cluster_kubeconfig" -o 'jsonpath={.clusters[0].cluster.server}') || exit 1
+    docker inspect "k3d-$cluster_name-server-0" 2> /dev/null | jq -e --arg name "$cluster_name" --arg server "$server" '
+        .[0] | .Config.Labels["k3d.cluster"] == $name and .Config.Labels["k3d.role"] == "server"
+        and .State.Running
+        and any(.NetworkSettings.Ports["6443/tcp"][]?; "https://\(.HostIp):\(.HostPort)" == $server)
+    ' > /dev/null || refuse "$server is not the container of $cluster_name"
+    isolated helm --kubeconfig "$cluster_kubeconfig" --kube-context "k3d-$cluster_name" \
+        uninstall "$1" --namespace arb --wait --timeout 3m
+)
 
 # cluster_import IMAGE... copies local images into the cluster.
 cluster_import() { (isolated k3d image import --mode direct --cluster "$cluster_name" "$@"); }
