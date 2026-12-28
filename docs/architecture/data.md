@@ -169,14 +169,14 @@ erDiagram
     users ||--o| user_settings : "saves"
     users {
         uuid user_id PK
-        text username UK
+        text username "unique"
         text password_hash
         text role
         timestamptz disabled_at
     }
     invitations {
         uuid invitation_id PK
-        bytea token_hash UK
+        bytea token_hash "unique"
         text role
         text_array grants
         uuid created_by FK
@@ -184,13 +184,13 @@ erDiagram
         timestamptz expires_at
     }
     grants {
-        uuid user_id PK, FK
+        uuid user_id PK "also FK"
         text scope PK
         uuid granted_by FK
     }
     sessions {
         uuid session_id PK
-        bytea token_hash UK
+        bytea token_hash "unique"
         uuid user_id FK
         timestamptz expires_at
         timestamptz revoked_at
@@ -198,13 +198,13 @@ erDiagram
     api_keys {
         uuid key_id PK
         uuid user_id FK
-        bytea secret_hash UK
+        bytea secret_hash "unique"
         text_array scopes
         timestamptz revoked_at
         timestamptz last_used_at
     }
     user_settings {
-        uuid user_id PK, FK
+        uuid user_id PK "also FK"
         text preset_version
         text requested_quote
     }
@@ -234,7 +234,7 @@ erDiagram
         timestamptz consumed_at
     }
     telegram_bindings {
-        uuid user_id PK, FK
+        uuid user_id PK "also FK"
         bigint telegram_user_id
         bigint chat_id
         text state
