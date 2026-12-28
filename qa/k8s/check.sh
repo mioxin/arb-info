@@ -23,6 +23,17 @@ die() { echo "helm-check: $*" >&2; exit 1; }
 # quiet COMMAND... shows what the command printed only when it fails: Helm
 # notes every symbolic link of the charts.
 quiet() { "$@" 2> "$work/error" || { cat "$work/error" >&2; return 1; }; }
+# conform ARGUMENTS... checks against the schemas. It tries three times: the
+# schemas come from the network, and one that fails to load fails the check. A
+# real error fails every time; schemas that did load stay in the cache.
+conform() {
+    local try
+    for try in 1 2 3; do
+        "$tools/kubeconform" -strict -kubernetes-version "$kubernetes" -cache build/tools/schemas -schema-location "$schemas" "$@" && return
+        ((try == 3)) || sleep 5
+    done
+    return 1
+}
 json() { "$tools/yq" --output-format=json --indent=0 '.' "$1" | jq -s 'map(select(. != null))' > "$2"; }
 
 # What staging leaves open, with values that only pass the schema.
@@ -58,8 +69,7 @@ for chart in arb-stores arb; do
         quiet chart template "$chart" "deploy/helm/$chart" --kube-version "$kubernetes" --namespace arb \
             -f "$file" "${values[@]}" > "$work/$name.yaml"
         # The kind Middleware belongs to Traefik; make qa-k8s checks it.
-        "$tools/kubeconform" -strict -summary -skip Middleware -kubernetes-version "$kubernetes" -cache build/tools/schemas \
-            -schema-location "$schemas" "$work/$name.yaml"
+        conform -summary -skip Middleware "$work/$name.yaml"
         json "$work/$name.yaml" "$work/$name.json"
         # Settings that every pod needs; the test cluster enforces only some.
         jq -r '
@@ -125,5 +135,5 @@ deploy/helm/create-secrets.sh "$ARB_LOCAL_ENV_DIR" > "$work/secrets.json"
 jq -r '.items[] | .metadata.name + " " + (.data | keys[])' "$work/secrets.json" | sort > "$work/made"
 jq -r '.. | .secretKeyRef? // empty | .name + " " + .key' "$work"/{arb-stores,arb}-qa.json | sort -u > "$work/used"
 diff "$work/made" "$work/used" || die "create-secrets.sh and the charts name different keys"
-"$tools/kubeconform" -strict -kubernetes-version "$kubernetes" -cache build/tools/schemas -schema-location "$schemas" "$work/secrets.json"
+conform "$work/secrets.json"
 echo "PASS create-secrets.sh makes exactly the keys that the charts use"
