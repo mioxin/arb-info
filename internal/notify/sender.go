@@ -327,7 +327,11 @@ func (s *sender) finish(ctx context.Context, c claim, o outcome) error {
 		return nil
 	})
 	if err == nil {
-		s.metrics.count(o.state, n) // n is 0 for a stale writer
+		state := o.state
+		if o.blocked && c.target == targetBot {
+			state = "blocked"
+		}
+		s.metrics.count(state, n) // n is 0 for a stale writer
 	}
 	return err
 }

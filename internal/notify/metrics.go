@@ -14,7 +14,9 @@ import (
 
 // endStates are the ends of a delivery that an operator counts. A
 // superseded or suppressed delivery ended as designed and is left out.
-var endStates = []string{"sent", "failed", "unknown", "expired", "revoked"}
+// "blocked" is a failed delivery to a private chat that is closed to the bot:
+// usually the user blocked it, which is no fault.
+var endStates = []string{"sent", "failed", "blocked", "unknown", "expired", "revoked"}
 
 // deliveryMetrics counts how deliveries end, in the sender and in the
 // outbox sweep of every term of this process.

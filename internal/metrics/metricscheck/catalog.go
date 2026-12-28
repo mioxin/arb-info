@@ -156,7 +156,7 @@ func catalog(exchanges, instruments, partitions []string) Catalog {
 		"arb_notifier_sender_halted":                        {kind: gauge, labels: only(notifier, nil)},
 		"arb_notifier_last_telegram_poll_timestamp_seconds": {kind: gauge, labels: only(notifier, nil), optional: true},
 		"arb_notifier_deliveries_total": {kind: counter, labels: only(notifier,
-			values{"state": {"sent", "failed", "unknown", "expired", "revoked"}})},
+			values{"state": {"sent", "failed", "blocked", "unknown", "expired", "revoked"}})},
 		"arb_notifier_delivery_delay_seconds": {kind: histogram, labels: only(notifier, nil)},
 	}
 }

@@ -8,7 +8,7 @@ Where each piece of data lives, who writes it and who reads it. How long it is k
 | NATS JetStream | The signal events of the last hour | Consumers record a gap and ask for a refresh |
 | Redis | Current signals | Rebuilt from the engines within seconds |
 | PostgreSQL | Accounts, rules, deliveries, history, ownership | **Must be restored from a backup.** Backups are planned (#47) |
-| VictoriaMetrics | Market series | Lost, no service depends on it |
+| VictoriaMetrics | Market series, metrics of the services | Lost, no service depends on it. Alerts are blind meanwhile |
 | S3 | Raw order book updates | Lost, replay is not possible for that time |
 
 ## NATS subjects
@@ -329,7 +329,7 @@ Pushed by `market-data` every second. No service reads them.
 | `arb_l2_spread_bps` | same | Spread in hundredths of a percent |
 | `arb_l2_depth_bid_quote`, `arb_l2_depth_ask_quote` | same | Value of the best 10 levels |
 
-These series exist for people and tools that query VictoriaMetrics. The metrics of the services themselves, also those of the archive, are at [`/metrics`](../reference/metrics.md) of each service. Nothing collects them yet (#89).
+These series exist for people and tools that query VictoriaMetrics. The metrics of the services themselves, also those of the archive, are at [`/metrics`](../reference/metrics.md) of each service. In Compose, VictoriaMetrics collects them every 15 seconds. The Helm charts do not have this yet (#89).
 
 ## Object storage
 

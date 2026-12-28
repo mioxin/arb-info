@@ -107,7 +107,7 @@ Give every engine the same `OWNERSHIP_GRACE` and `CONSUMER_ACK_WAIT`: an engine 
 | `ARB_LOCAL_ENV_DIR` | Directory with the credential files below. Required by every `docker compose` command. `deploy/compose/init-credentials.sh` creates it and prints its path |
 | `TELEGRAM_BOT_USERNAME` | Passed to the API, default empty |
 
-The files in that directory have mode 0600. Each of them holds a **secret**.
+The files in that directory are readable by you only. Each of them holds a **secret**.
 
 | File | Variables | Given to |
 | --- | --- | --- |
@@ -118,6 +118,8 @@ The files in that directory have mode 0600. Each of them holds a **secret**.
 | `notifier.env` | `POSTGRES_DSN` | The notifier, role `arb_notifier` |
 | `operator.env` | `POSTGRES_DSN` | No service. For `partitionctl`, role `arb_operator` |
 | `s3.env` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | The object store and `market-data` |
+| `grafana.env` | `GF_SECURITY_ADMIN_PASSWORD`, `ALERT_WEBHOOK_URL` | Grafana: the password of `admin`, and where alerts go. The address is a placeholder until you [replace it](../guides/operator.md#monitoring) |
+| `probe/api-key` | The key itself, no variable | The probe of the API. Empty until you [create a key](../guides/operator.md#monitoring) |
 
 The Compose files set the rest themselves: `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_INITDB_ARGS`, `POSTGRES_HOST_AUTH_METHOD`, `GOOSE_DRIVER` and `S3_BUCKET` for the containers of others, and the variables above for the services.
 
@@ -132,7 +134,7 @@ Set these on the command line of [`make`](make-targets.md). None is a secret.
 | `PYTHON` | `python3` | Python of `make qa-contracts` |
 | `QA_REPORT` | `build/qa-contracts/report.json` | Report of `make qa-contracts` |
 | `SQLC_IMAGE` | Pinned in the `Makefile` | Image of the SQL code generator |
-| `SMOKE_EVIDENCE`, `LIFECYCLE_EVIDENCE`, `REPLAY_EVIDENCE`, `ACCESS_EVIDENCE`, `COVERAGE_EVIDENCE`, `CHANNELS_EVIDENCE`, `LOAD_EVIDENCE`, `K8S_EVIDENCE` | `.omo/evidence/qa-<name>` | Parent directory of the results of that run |
+| `SMOKE_EVIDENCE`, `LIFECYCLE_EVIDENCE`, `REPLAY_EVIDENCE`, `ACCESS_EVIDENCE`, `COVERAGE_EVIDENCE`, `CHANNELS_EVIDENCE`, `LOAD_EVIDENCE`, `ALERTS_EVIDENCE`, `K8S_EVIDENCE` | `.omo/evidence/qa-<name>` | Parent directory of the results of that run |
 | `SMOKE_REQUIRE_CLEAN` | `0` | `1`: the smoke run refuses a checkout with local changes. CI sets it |
 | `CHANNELS_ONLY` | empty | Scenario numbers, for example `10,13`. Runs only these, without the browser part. Refused when `CI` is set |
 | `LOAD_MODE`, `LOAD_RATE`, `LOAD_PROFILE`, `LOAD_MIN_FREE_GB`, `LOAD_DATA` | See [Load runs](../operations/load-runs.md) | Kind and size of a load run |
@@ -156,6 +158,7 @@ Nobody sets these by hand. They are listed so that a name found in a script can 
 | `CHANNELS_API_URL`, `CHANNELS_TELEGRAM_URL`, `CHANNELS_WEB_URL`, `CHANNELS_SECRETS`, `CHANNELS_REPORT`, `CHANNELS_INSTRUCTIONS`, `CHANNELS_COMPOSE`, `CHANNELS_OKX_PID`, `CHANNELS_CHROMIUM_PATH` | Parts of `make qa-channels` |
 | `LOAD_API_ADDR`, `LOAD_WEB_URL`, `LOAD_PASSWORD`, `LOAD_DISKS`, `LOAD_PINNED`, `LOAD_CHROMIUM_PATH`, `LOAD_DATA_DIR`, `LOAD_SYSTEM_CPUS` | Parts of `make qa-load` |
 | `SLICE_BASE_URL`, `SLICE_CHROMIUM_PATH` | Browser part of `make qa-slice` |
+| `QA_RUNTIME`, `QA_REPORT_DIR`, `QA_USER` | Files, results and user of `make qa-alerts` |
 | `BASE_SHA` | Base commit of the whitespace check in the workflow `stage-1.yml` |
 
 </details>

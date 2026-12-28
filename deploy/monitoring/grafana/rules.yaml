@@ -1,0 +1,399 @@
+# Alert rules. Each one answers a question of the operator and has an entry in
+# docs/operations/runbooks.md. qa/alerts/run.sh causes the fault of every rule.
+#
+# A rule never filters inside its query: the query returns the value, also a
+# healthy one, and the threshold decides. So an empty answer means that the
+# rule cannot see, and Grafana reports DatasourceNoData. When the store does
+# not answer, it reports DatasourceError. Every rule waits (for), so that a
+# restart of the store or a new installation raises no alert.
+#
+# Limits:
+# - Only an answer without any series counts as empty. When one series of
+#   several vanishes, Grafana ends its alert after two evaluations and sends
+#   "resolved", also when the fault is still there.
+# - increase() may not count what a counter already had when the store saw it
+#   for the first time, such as losses in the first seconds of a new process.
+#   Growth during an outage of the store is counted afterwards, tested up to 8
+#   minutes; after a longer one it may not be.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: arb
+    folder: ArbAnalytics
+    interval: 1m
+    rules:
+      # A process that is gone has no address, so it leaves no value behind. The
+      # list below makes a job without any process a 0. It names every job of
+      # scrape.yaml. The rule does not know how many processes a job should have:
+      # when one of several is gone, it stays silent.
+      - uid: service-down
+        title: Service down
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                min by (job) (up{job=~"market-data|arbitrage-engine|api|notifier|api-probe"})
+                or label_set(vector(0), "job", "market-data")
+                or label_set(vector(0), "job", "arbitrage-engine")
+                or label_set(vector(0), "job", "api")
+                or label_set(vector(0), "job", "notifier")
+                or label_set(vector(0), "job", "api-probe")
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+        annotations:
+          summary: "No process of {{ .Labels.job }} answers, or one of them is stuck"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#service-down
+      - uid: service-not-ready
+        title: Service not ready
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                min by (job, check) (arb_readiness_check_up)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+        annotations:
+          summary: "{{ .Labels.job }} is not ready: {{ .Labels.check }}"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#a-service-is-not-ready
+      - uid: api-probe-failed
+        title: API probe failed
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                min(probe_success{job="api-probe"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+        annotations:
+          summary: "An authenticated request for the current signals fails or gets a wrong answer"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#api-probe-failed
+      # Longer than the window, so that one failed request is no alert.
+      - uid: api-errors
+        title: API errors
+        condition: B
+        for: 10m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                (sum(increase(arb_http_request_duration_seconds_count{job="api", code=~"5.."}[5m])) or vector(0))
+                / sum(increase(arb_http_request_duration_seconds_count{job="api"}[5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0.05]}}]
+        annotations:
+          summary: "More than 5 % of the API requests end with a server error"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#api-errors
+      # last_over_time: the age goes on growing when the collector is gone.
+      - uid: venue-silent
+        title: Venue silent
+        condition: B
+        for: 1m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                time() - max by (exchange, instrument) (last_over_time(arb_market_last_record_timestamp_seconds[1d]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [60]}}]
+        annotations:
+          summary: "No record of {{ .Labels.instrument }} from {{ .Labels.exchange }} for over a minute"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#venue-silent
+      # A handover shows none or two owners for a moment. After a crash the
+      # consumer role waits for about 70 s.
+      - uid: partition-owner
+        title: Partition without exactly one owner
+        condition: B
+        for: 3m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                sum by (partition) (arb_partition_serving)
+                or 0 * sum by (partition) (last_over_time(arb_partition_serving[1d]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: ne, params: [1]}}]
+        annotations:
+          summary: "{{ .Labels.partition }} has not exactly one engine"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#an-engine-is-dead
+      # For each engine: one with few books would vanish among those of the rest.
+      - uid: signals-late
+        title: Signals late
+        condition: B
+        for: 5m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                histogram_quantile(0.99, sum by (le, instance) (rate(arb_engine_book_delay_seconds_bucket[5m])))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [1]}}]
+        annotations:
+          summary: "1 % of the order books of the engine at {{ .Labels.instance }} wait for over a second until their signals are calculated"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#the-engine-does-not-keep-up
+      - uid: signals-lost
+        title: Signals lost
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                sum(increase(arb_engine_mutations_total{result=~"dropped|failed"}[10m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+        annotations:
+          summary: "Signal changes were not published, and the history has a gap"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#signals-lost
+      - uid: consumer-backlog
+        title: Consumer backlog
+        condition: B
+        for: 5m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                max by (consumer) (arb_consumer_pending_messages)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [100]}}]
+        annotations:
+          summary: "The consumer {{ .Labels.consumer }} is behind by more than 100 messages"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#consumer-backlog
+      - uid: archive-incomplete
+        title: Archive incomplete
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                sum by (exchange, instrument) (increase(arb_archive_incomplete_seconds_total[10m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+        annotations:
+          summary: "The archive of {{ .Labels.instrument }} from {{ .Labels.exchange }} has a new hole"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#archive-or-metrics-are-not-written
+      # The archive is cleaned every 5 minutes, the history every 10.
+      - uid: old-data-not-deleted
+        title: Old data not deleted
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                sum by (job) (increase({__name__=~"arb_(archive|history)_prune_failures_total"}[1h]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [2]}}]
+        annotations:
+          summary: "{{ .Labels.job }} failed three times within an hour to delete old data"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#old-data-is-not-deleted
+      - uid: notifier-no-leader
+        title: No notifier leads
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                sum(arb_notifier_leader) or vector(0)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+        annotations:
+          summary: "No notifier leads, so nobody gets an alert about a signal"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#no-notifier-leads
+      # Without a bot token there is no such time, and the value is 0.
+      - uid: telegram-silent
+        title: Telegram does not answer
+        condition: B
+        for: 1m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                time() - max(arb_notifier_last_telegram_poll_timestamp_seconds)
+                or 0 * sum(arb_notifier_leader)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [300]}}]
+        annotations:
+          summary: "The notifier got no answer from Telegram for over 5 minutes"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#telegram-does-not-answer
+      # Telegram can answer the poll and still refuse messages. Those that did
+      # not arrive are counted only while none arrives, so one slow chat among
+      # many is no alert. Users who blocked the bot have a state of their own.
+      # A channel in which the bot lost its rights raises no alert: its messages
+      # end as "revoked", as do those of a user who blocked the bot.
+      - uid: messages-not-delivered
+        title: Messages do not arrive
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                sum(increase(arb_notifier_deliveries_total{state=~"failed|unknown|expired"}[10m]))
+                * (sum(increase(arb_notifier_deliveries_total{state="sent"}[10m])) == bool 0)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+        annotations:
+          summary: "In 10 minutes no message reached a user, and {{ $values.A.Value }} failed"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#messages-do-not-arrive

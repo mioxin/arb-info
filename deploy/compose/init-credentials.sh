@@ -24,4 +24,14 @@ dsn arb_notifier "$notifier_password" > "$credentials/notifier.env"
 dsn arb_operator "$operator_password" > "$credentials/operator.env"
 printf 'GOOSE_DBSTRING=postgres://arb_migrate:%s@postgres:5432/arb?sslmode=disable\n' "$migrate_password" > "$credentials/migrate.env"
 printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$access" "$secret" > "$credentials/s3.env"
+# Nobody receives alerts at this address: the operator replaces it.
+{
+    printf 'GF_SECURITY_ADMIN_PASSWORD=%s\n' "$(openssl rand -hex 32)"
+    printf 'ALERT_WEBHOOK_URL=http://alert-receiver.invalid/\n'
+} > "$credentials/grafana.env"
+# The API key of the probe, which exists only after the first login. Another
+# user reads it in the container; the directory above keeps others out.
+mkdir -m 0755 "$credentials/probe"
+: > "$credentials/probe/api-key"
+chmod 0644 "$credentials/probe/api-key"
 printf '%s\n' "$credentials"

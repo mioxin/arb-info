@@ -1,0 +1,27 @@
+# What VictoriaMetrics collects (-promscrape.config), in Compose and on
+# Kubernetes. Every name resolves to one address for each process, also for
+# one that is not ready: a balanced address would show a random replica.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: market-data
+    dns_sd_configs: [{names: [market-data], type: A, port: 8080}]
+  - job_name: arbitrage-engine
+    dns_sd_configs: [{names: [arbitrage-engine], type: A, port: 8080}]
+  - job_name: api
+    # "api" itself is the balanced address of the clients.
+    dns_sd_configs: [{names: [api-pods], type: A, port: 8080}]
+  - job_name: notifier
+    dns_sd_configs: [{names: [notifier], type: A, port: 8080}]
+
+  # blackbox_exporter asks the API for the current signals, with a key, and
+  # checks the answer (blackbox.yaml). It goes through the balanced address,
+  # as a client does.
+  - job_name: api-probe
+    scrape_interval: 30s
+    metrics_path: /probe
+    params:
+      module: [signals]
+      target: ["http://api:8080/v1/signals"]
+    static_configs: [{targets: ["blackbox:9115"]}]

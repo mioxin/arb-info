@@ -12,7 +12,7 @@ Spec §4.3 keeps three kinds of market history:
 
 No venue feed is admitted yet: `docs/decisions/collector.md` leaves the live Binance dial pending permissions. Stage 7 therefore builds the archive, the metric aggregation and replay around a **feed interface**, and drives them with a deterministic **synthetic feed** inside `market-data`. That feed is also the first real book input of `arbitrage-engine` through `market-data` (`book.state.v1.<partition>` on NATS Core, as stage 6 expects). It is off unless `MARKET_FEEDS` is set, so the stage 6 harness keeps its own feeder. Live adapters plug into the same interface when a venue use is granted; plan items 8 and 11 rerun `make qa-replay` for each.
 
-Out of scope: live venue adapters and a Bybit-format checkpoint (stage 8), the services' own Prometheus `/metrics` endpoints (added in stage 11, see [Metrics](../reference/metrics.md)), Grafana dashboards.
+Out of scope: live venue adapters and a Bybit-format checkpoint (stage 8), the services' own Prometheus `/metrics` endpoints (added in stage 11, see [Metrics](../reference/metrics.md)), Grafana dashboards (also stage 11, see [ADR 0011](../adr/0011-victoriametrics-for-market-series.md)).
 
 ```text
 market-data process, one market loop goroutine per feed

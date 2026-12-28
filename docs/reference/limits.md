@@ -36,7 +36,7 @@ How long data is kept:
 | --- | --- | --- |
 | Detailed signal history | PostgreSQL | 7 days. After an update from a version that kept 30 days, the engine deletes what is older |
 | Archive of order books | S3 | 24 hours, plus at most about 7 minutes until the next cleaning |
-| Market series | VictoriaMetrics | 30 days, set by `-retentionPeriod` in `compose.yaml` |
+| Market series and metrics of the services | VictoriaMetrics | 30 days, set by `-retentionPeriod` in `compose.yaml` |
 | Signal messages | NATS stream `SIGNALS` | 1 hour, at most 1 GiB, then the oldest are dropped |
 | Current signals | Redis | Until they expire. Lost at each restart, on purpose |
 | Alert deliveries and gap records of the notifier | PostgreSQL | 30 days |

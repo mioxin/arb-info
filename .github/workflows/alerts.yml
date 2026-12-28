@@ -1,0 +1,58 @@
+name: Alerts
+
+# Only for changes that can affect the alerts: the rules read the metrics of
+# the services, so their code belongs to it.
+on:
+  pull_request:
+    branches: [dev]
+    paths: &paths
+      - .github/workflows/alerts.yml
+      - Dockerfile*
+      - Makefile
+      - cmd/**
+      - compose.yaml
+      - deploy/compose/**
+      - deploy/monitoring/**
+      - deploy/nats/**
+      - go.mod
+      - go.sum
+      - internal/**
+      - migrations/**
+      - qa/alerts/**
+      - qa/channels/feeds-okx.json
+      - qa/channels/scan.sh
+      - qa/channels/topology.json
+      - qa/k8s/partitions.json
+  push:
+    branches: [dev]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alerts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  alerts:
+    name: Fire every alert
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: go1.27.5
+      ALERTS_EVIDENCE: ${{ github.workspace }}/build/alerts-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cause the fault of every alert
+        run: make qa-alerts
+      - name: Retain alert evidence
+        # A cancelled run may stop before its leak scan.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alerts
+          path: build/alerts-evidence
+          if-no-files-found: error

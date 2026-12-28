@@ -2,7 +2,7 @@
 
 This page explains how to start, stop, watch and change a running system. When something is wrong, go to the [runbooks](../operations/runbooks.md).
 
-**What exists today:** a Compose stack for one machine and [Helm charts](../../deploy/helm/README.md) for Kubernetes, both with synthetic market data. `make qa-k8s` checks installation, upgrade, rollback and removal of the charts on a test cluster. Not implemented yet: backup and restore (#47), alerting on metrics. [Deployment](../architecture/deployment.md) describes the parts and how they depend on each other.
+**What exists today:** a Compose stack for one machine and [Helm charts](../../deploy/helm/README.md) for Kubernetes, both with synthetic market data. `make qa-k8s` checks installation, upgrade, rollback and removal of the charts on a test cluster. The Compose stack can have [monitoring](#monitoring) with dashboards and alerts. Not implemented yet: backup and restore (#47), monitoring on Kubernetes (#89). [Deployment](../architecture/deployment.md) describes the parts and how they depend on each other.
 
 ## Start a local stack
 
@@ -164,7 +164,56 @@ A service in Compose shows its ready state in `arb ps`. From inside a container,
 
 **Do not restart a service only because it is not ready.** It reconnects by itself, and a restart helps only when the process has ended or hangs. Use `/health` for restarts and `/ready` for traffic.
 
-The services write logs to standard error. The metrics store holds market series only. The metrics of the services are at `/metrics`, but nothing collects them yet (#89), so their past is lost and no alert is raised.
+The services write logs to standard error. With the monitoring below you need not ask these questions by hand.
+
+## Monitoring
+
+VictoriaMetrics collects the metrics of all services, a probe asks the API for the current signals every 30 seconds, and Grafana shows dashboards and sends alerts. It is a third Compose file for a stack that [runs already](#start-a-local-stack). The Helm charts do not have it yet (#89).
+
+**1. Say where alerts go.** Grafana sends them as JSON with `POST` to one address. Write it into `grafana.env` in your credentials directory, in place of the one that leads nowhere:
+
+```
+ALERT_WEBHOOK_URL=https://…
+```
+
+Without this step, alerts are only visible in Grafana. The address may contain a token, so treat it as a secret.
+
+**2. Give the probe a key.** Create one for it alone, with the scope `read`, by an account that stays. This uses the variables of [steps 6 and 7](#start-a-local-stack):
+
+```sh
+curl -fsS -H "Cookie: $ARB_COOKIE" -H 'Content-Type: application/json' \
+  --data '{"name": "probe", "scopes": ["read"]}' \
+  "$ARB_BASE_URL/v1/keys" | jq -j .secret > "$ARB_LOCAL_ENV_DIR/probe/api-key"
+```
+
+Until then the alert "API probe failed" is right to fire. A new key works without a restart.
+
+**3. Start it:**
+
+```sh
+alias arb='docker compose -f compose.yaml -f deploy/compose/apps.yaml -f deploy/compose/monitoring.yaml'
+arb up -d --wait
+echo "http://$(arb port grafana 3000)"
+```
+
+Open the address on the same machine and log in as `admin`. The password is in `grafana.env`. From another machine use an SSH tunnel. Never publish this port.
+
+A credentials directory from an older version has no `grafana.env` and no key file. Add them once:
+
+```sh
+(umask 077 && printf 'GF_SECURITY_ADMIN_PASSWORD=%s\nALERT_WEBHOOK_URL=http://alert-receiver.invalid/\n' \
+  "$(openssl rand -hex 32)" > "$ARB_LOCAL_ENV_DIR/grafana.env")
+mkdir -m 0755 "$ARB_LOCAL_ENV_DIR/probe"
+install -m 0644 /dev/null "$ARB_LOCAL_ENV_DIR/probe/api-key"
+```
+
+**What to know:**
+
+- Each alert has an entry in the [runbooks](../operations/runbooks.md#alerts). A message about an open alert is repeated every 4 hours, and another one says that it is over.
+- Dashboards and rules are files in `deploy/monitoring/`. Change them there and restart Grafana; the pages cannot be saved. After `arb restart grafana`, silences are gone and open alerts are sent again. A change in `grafana.env` needs `arb up -d grafana` instead.
+- A message comes 3 to 5 minutes after the fault: most alerts wait for 2 minutes, and collecting, checking and sending take 1 to 3 more. Alerts that wait longer, such as "API errors" with 10 minutes, come later.
+- **The loss of one of several processes raises no alert.** If you run two notifiers or APIs and one is gone, "Service down" stays silent, because the other one answers. Look at `arb ps`. A lost engine is still noticed by "Partition without exactly one owner", and a lost `market-data` by "Venue silent".
+- **Nothing watches Grafana.** If it stops, no alert comes. Look at it from time to time, or let another system ask its `/api/health`.
 
 ## More than one process
 

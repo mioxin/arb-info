@@ -55,6 +55,10 @@ LOAD_MODE ?= functional
 qa-load:
 	bash qa/load/run.sh "$(LOAD_MODE)"
 
+.PHONY: qa-alerts
+qa-alerts:
+	bash qa/alerts/run.sh
+
 # Lints, renders and validates the charts of deploy/helm. Needs no cluster.
 .PHONY: helm-check
 helm-check:

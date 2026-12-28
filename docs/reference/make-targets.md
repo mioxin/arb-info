@@ -39,6 +39,7 @@ An acceptance run starts the real programs, checks their behaviour from outside 
 | `make qa-coverage` | Four venues, two engines, handover and loss of the database | Docker | `.omo/evidence/qa-coverage/` |
 | `make qa-channels` | Web page and Telegram alerts, against a double of Telegram | Docker, Node, Chrome or Chromium | `.omo/evidence/qa-channels/` |
 | `make qa-load` | A short load run; other modes measure capacity, see [Load runs](../operations/load-runs.md) | Docker, Node, Chrome or Chromium | `.omo/evidence/qa-load/` |
+| `make qa-alerts` | The [monitoring](../guides/operator.md#monitoring) of the Compose stack: every alert is silent while all is well, fires on its real fault, reaches a webhook and ends; every dashboard panel shows data | Docker, Go, OpenSSL, 4 GB of memory | `.omo/evidence/qa-alerts/` |
 | `make qa-k8s` | The Helm charts on a throwaway k3d cluster: installation, browser, network policies, upgrade, broken migration, rollback, new passwords, new installation, orderly stop | Docker, Go, Node, Chrome or Chromium, OpenSSL, network, 6 GB of memory | `.omo/evidence/qa-k8s/` |
 | `make qa-smoke` | Images, the Compose stack, the metrics of the services, outages, orderly stop, known vulnerabilities | Docker, `govulncheck`, `trivy`, network | `.omo/evidence/qa-smoke/` |
 
@@ -46,7 +47,7 @@ Without a local Chrome or Chromium the browser runs download one. A failed run k
 
 ## CI on GitHub
 
-Each pull request to `dev` starts all workflows, except `kubernetes.yml`: it runs only when files change that can affect the installation, and again on `dev` after the merge. They call the same targets, so a failure can be repeated locally.
+Each pull request to `dev` starts all workflows, except `kubernetes.yml` and `alerts.yml`: they run only when files change that can affect the installation or the alerts, and again on `dev` after the merge. They call the same targets, so a failure can be repeated locally.
 
 | Workflow | Job | Target | Stored results |
 | --- | --- | --- | --- |
@@ -64,6 +65,7 @@ Each pull request to `dev` starts all workflows, except `kubernetes.yml`: it run
 | `stage-11.yml` | Short load run | `qa-load` | `stage-11-load` |
 | `stage-11.yml` | Helm charts | `helm-check` | none |
 | `kubernetes.yml` | Installation on a test cluster | `qa-k8s` | `kubernetes` |
+| `alerts.yml` | Faults that must raise an alert | `qa-alerts` | `alerts` |
 
 `qa/ci-local.sh` refuses to run when a workflow calls a target that it does not know, so the two cannot drift apart.
 
