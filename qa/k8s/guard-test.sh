@@ -106,6 +106,70 @@ only_ours() {
 cluster_init "$work/fake" "$work/state" guard
 only_ours k3d cluster_delete
 only_ours helm chart lint
+
+# Uninstalling. A stand-in for helm notes each call, so nothing can be removed
+# here even if the guard fails.
+ln -s "$tools/kubectl" "$work/fake/kubectl"
+printf '#!/bin/sh\necho "$@" >> %s/helm-calls\n' "$work" > "$work/fake/helm"
+cluster_init "$work/fake" "$work/state" guard
+for name in uninstall delete del un; do
+    refused "helm $name past cluster_uninstall" helm "$name" arb --namespace arb
+done
+# Each case breaks one condition and keeps all others, so that it fails when
+# this condition is missing. container_* describe the one container that the
+# stand-in for docker knows.
+all_right() {
+    cluster_init "$work/fake" "$work/state" guard
+    cluster_created=$cluster_name
+    config "$own" "k3d-$cluster_name" "$decoy"
+    container_name=k3d-$cluster_name-server-0 container_cluster=$cluster_name container_role=server
+    container_running=true container_port=$port
+}
+# shellcheck disable=SC2329 # cluster_uninstall calls it
+docker() {
+    [[ $* == "inspect $container_name" ]] || return 1
+    jq -n --arg cluster "$container_cluster" --arg role "$container_role" --argjson running "$container_running" \
+        --arg port "$container_port" '[{State: {Running: $running}, Config: {Labels: {"k3d.cluster": $cluster, "k3d.role": $role}},
+            NetworkSettings: {Ports: {"6443/tcp": [{HostIp: "127.0.0.1", HostPort: $port}]}}}]'
+}
+all_right
+refused "uninstall, another release" cluster_uninstall traefik
+refused "uninstall, a second argument" cluster_uninstall arb --kube-context=decoy
+cluster_created=''
+refused "uninstall, cluster of another process" cluster_uninstall arb
+all_right
+cluster_name=other cluster_created=other container_name=k3d-other-server-0 container_cluster=other
+config "$own" k3d-other "$decoy"
+refused "uninstall, not a test cluster" cluster_uninstall arb
+all_right
+config "$own" decoy "$decoy"
+refused "uninstall, foreign context" cluster_uninstall arb
+all_right
+container_name=none
+refused "uninstall, no container of the cluster" cluster_uninstall arb
+all_right
+container_cluster=other
+refused "uninstall, container of another cluster" cluster_uninstall arb
+all_right
+container_role=agent
+refused "uninstall, container of another role" cluster_uninstall arb
+all_right
+container_running=false
+refused "uninstall, stopped container" cluster_uninstall arb
+all_right
+container_port=1
+refused "uninstall, container with another address" cluster_uninstall arb
+all_right
+if [[ -e $work/helm-calls ]]; then echo "FAIL a refused uninstall reached helm"; failed=1; fi
+# Only now everything is right.
+cluster_uninstall arb || true
+if [[ $(cat "$work/helm-calls") == "--kubeconfig $own --kube-context k3d-arb-qa-guard uninstall arb --namespace arb"* ]]; then
+    echo "PASS uninstall runs on our own cluster only"
+else
+    echo "FAIL uninstall does not run on our own cluster"
+    failed=1
+fi
+unset -f docker
 cluster_init "$tools" "$work/state" guard
 
 [[ -z $(connections) ]] || { echo "FAIL something connected to the decoy"; failed=1; }

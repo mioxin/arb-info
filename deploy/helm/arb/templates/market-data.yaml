@@ -18,6 +18,7 @@ spec:
       labels: *labels
       annotations:
         checksum/config: {{ $feeds | sha256sum }}
+        {{- include "arb.secret-version" (list $ "arb-s3") | nindent 8 }}
     spec:
       {{- include "arb.pod" $ | nindent 6 }}
       # The last archive segments have 5 s to reach the store.

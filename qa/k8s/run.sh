@@ -4,6 +4,8 @@
 # touched.
 set -euo pipefail
 shopt -s inherit_errexit
+# Numbers with a point, whatever the language of the machine.
+export LC_ALL=C
 cd "$(dirname "$0")/../.."
 
 root=${K8S_EVIDENCE:-.omo/evidence/qa-k8s}
@@ -21,7 +23,10 @@ source qa/ports.sh
 source qa/k8s/cluster.sh
 source qa/k8s/values.sh
 source qa/k8s/policies.sh
+source qa/k8s/observe.sh
+source qa/k8s/lifecycle.sh
 tag=qa$$
+next=${tag}next
 created=0
 pids=()
 clients=()
@@ -52,7 +57,8 @@ cleanup() {
     if ((rc != 0)) && grep -qiE 'toomanyrequests|429 Too Many Requests|pull rate limit' "$report"/*.txt; then
         echo "NOTE: a registry refused a download because of its rate limit; see events.txt. This is no failure of the charts."
     fi
-    for pid in "${pids[@]}"; do kill "$pid"; done 2> /dev/null
+    # Everything in the background, also downloads and the policy check.
+    for pid in $(jobs -p); do kill "$pid"; done 2> /dev/null
     wait
     ((${#clients[@]} == 0)) || docker rm -f "${clients[@]}" > /dev/null
     if ((created)); then
@@ -98,17 +104,18 @@ fail() { echo "FAIL $*"; exit 1; }
 
 # retry NAME COMMAND... tries a download three times.
 retry() {
-    local name=$1 attempt
+    local name=$1 attempt log
+    log=download-${name//[^a-zA-Z0-9.-]/_}.log
     shift
     for attempt in 1 2 3; do
-        "$@" >> "$report/downloads.log" 2>&1 && return 0
-        echo "download of $name failed, attempt $attempt of 3" >> "$report/downloads.log"
+        "$@" >> "$report/$log" 2>&1 && return 0
+        echo "download of $name failed, attempt $attempt of 3" >> "$report/$log"
         ((attempt == 3)) || sleep $((attempt * 15))
     done
-    if tail -n 20 "$report/downloads.log" | grep -qiE 'toomanyrequests|429 Too Many Requests|rate limit'; then
+    if tail -n 20 "$report/$log" | grep -qiE 'toomanyrequests|429 Too Many Requests|rate limit'; then
         echo "RATE LIMIT: the registry refuses $name for now. The charts were not tested."
     else
-        echo "DOWNLOAD FAILED: $name; see downloads.log. The charts were not tested."
+        echo "DOWNLOAD FAILED: $name; see $log. The charts were not tested."
     fi
     return 1
 }
@@ -121,17 +128,19 @@ echo "== build =="
 tools=$(bash qa/k8s/tools.sh)
 cluster_init "$tools" "$runtime/cluster" "$tag"
 services=(api arbitrage-engine market-data notifier)
-CGO_ENABLED=0 go build -trimpath -o build/ "${services[@]/#/./cmd/}" ./cmd/accessctl
+CGO_ENABLED=0 go build -trimpath -o build/ "${services[@]/#/./cmd/}" ./cmd/accessctl ./docs/api/examples/wsclient
 (cd frontend && npm ci --ignore-scripts && npm run build) > "$report/frontend.log" 2>&1
 (cd qa/channels/browser && npm ci --ignore-scripts) > "$report/browser-install.log" 2>&1
 browser_path=$(command -v google-chrome || command -v chromium || true)
 if [[ -z $browser_path ]]; then
     (cd qa/channels/browser && npx playwright install chromium) >> "$report/browser-install.log" 2>&1
 fi
-# image NAME CONTEXT [ARG...] builds a local image.
+# image NAME CONTEXT [ARG...] builds a local image. The second name is the
+# "next version": the same content, but Kubernetes replaces the pods.
 image() {
-    images+=("arb-qa.invalid/$1:$tag")
-    retry "the base of $1, or its build" docker build --quiet --tag "arb-qa.invalid/$1:$tag" "${@:3}" "$2"
+    images+=("arb-qa.invalid/$1:$tag" "arb-qa.invalid/$1:$next")
+    retry "the base of $1, or its build" docker build --quiet --tag "arb-qa.invalid/$1:$tag" \
+        --tag "arb-qa.invalid/$1:$next" "${@:3}" "$2"
 }
 for name in "${services[@]}"; do image "$name" . --build-arg "SERVICE=$name"; done
 image frontend frontend
@@ -151,19 +160,25 @@ pass "cluster k3d-$cluster_name"
 # Before the installation, so that a slow registry does not look like a failed
 # one.
 node=k3d-$cluster_name-server-0
+address=$(docker inspect -f "{{(index .NetworkSettings.Networks \"k3d-$cluster_name\").IPAddress}}" "$node")
 for chart in arb-stores arb; do
     chart_values "$chart" "$tag"
     chart template "$chart" "deploy/helm/$chart" -f "deploy/helm/$chart/values-qa.yaml" "${values[@]}" 2> /dev/null
 done | "$tools/yq" --no-doc '.spec.template.spec.containers[].image' | grep '@sha256:' | sort -u > "$report/pulled-images.txt"
 echo "$PROBE_IMAGE" >> "$report/pulled-images.txt"
+pulls=()
 while read -r name; do
-    retry "$name" docker exec "$node" crictl pull "$name" < /dev/null
+    retry "$name" docker exec "$node" crictl pull "$name" < /dev/null &
+    pulls+=("$!")
 done < "$report/pulled-images.txt"
+for pull in "${pulls[@]}"; do wait "$pull"; done
 pass "images in the cluster"
 
 echo "== 1: first install =="
 (umask 077 && mv "$(deploy/compose/init-credentials.sh)" "$runtime/credentials")
-grep -hE '_PASSWORD=|_KEY=' "$runtime"/credentials/{postgres,s3}.env | sed 's/=/ /' > "$secrets"
+# note_credentials DIR adds the credentials to those the leak scan looks for.
+note_credentials() { grep -hE '_PASSWORD=|_KEY=' "$1"/{postgres,s3}.env | sed 's/=/ /' >> "$secrets"; }
+note_credentials "$runtime/credentials"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=arb.localhost \
     -addext subjectAltName=DNS:arb.localhost -keyout "$runtime/tls.key" -out "$runtime/tls.crt" 2> /dev/null
 # "restricted" refuses every pod that could run as root or gain rights.
@@ -171,44 +186,22 @@ kubectl create namespace arb > /dev/null
 kubectl label namespace arb pod-security.kubernetes.io/enforce=restricted > /dev/null
 deploy/helm/create-secrets.sh "$runtime/credentials" | kubectl -n arb apply --server-side -f - > "$report/secrets.log"
 kubectl -n arb create secret tls arb-tls --cert "$runtime/tls.crt" --key "$runtime/tls.key" >> "$report/secrets.log"
-# install CHART runs the command of deploy/helm/README.md.
-install() {
-    chart_values "$1" "$tag"
-    helm upgrade --install "$1" "deploy/helm/$1" --namespace arb -f "deploy/helm/$1/values-qa.yaml" "${values[@]}" \
-        --wait --timeout 5m > "$report/install-$1.log" 2>&1 || { cat "$report/install-$1.log"; fail "install of $1"; }
-}
-install arb-stores
+since=$(now)
+must install-arb-stores deploy arb-stores "$tag" deploy/helm/arb-stores
 pass "install of arb-stores"
-install arb
+must install-arb deploy arb "$tag" deploy/helm/arb
 pass "install of arb"
 kubectl -n kube-system rollout status deployment/traefik --timeout=120s > /dev/null
-
-kubectl -n arb get jobs,pods -o json > "$report/install.json"
-jq -e '
-    (.items | map(select(.kind == "Job")) | map({key: .metadata.name, value: .status}) | from_entries) as $jobs
-    | $jobs["provision-roles"].succeeded == 1 and $jobs.migrate.succeeded == 1
-    and $jobs["provision-roles"].completionTime <= $jobs.migrate.startTime
-    and all(.items[] | select(.kind == "Pod" and (.metadata.labels["app.kubernetes.io/name"]
-            | IN("api", "arbitrage-engine", "market-data", "notifier", "frontend")));
-        .metadata.creationTimestamp >= $jobs.migrate.completionTime)
-' "$report/install.json" > /dev/null || fail "the jobs did not run in order before the services"
-version=$(sql 'SELECT max(version_id) FROM public.goose_db_version WHERE is_applied')
-newest=$(find migrations -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | tail -n 1 | sed 's/_.*//; s/^0*//')
-[[ $version == "$newest" ]] || fail "the database has version $version, not $newest"
-jq -e '[.items[] | select(.kind == "Pod" and .status.phase == "Running") | .status.containerStatuses[0]]
-    | length == 15 and all(.ready)' "$report/install.json" > /dev/null ||
-    { kubectl -n arb get pods; fail "15 ready pods are expected"; }
-# The cluster allows the connections of a new pod only after a moment. The
-# services wait for that, so nothing may restart, now or later.
-no_restarts() {
-    local restarts
-    restarts=$(kubectl -n arb get pods -o json | jq '[.items[].status.containerStatuses[]?.restartCount] | add')
-    [[ $restarts == 0 ]] || { kubectl -n arb get pods; fail "$restarts restarts, none is accepted"; }
-}
-no_restarts
+version=$(find migrations -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | tail -n 1 | sed 's/_.*//; s/^0*//')
+check_installation "$since" "$tag" "$version"
 pass "1: roles, then migration $version, then 15 ready pods without a restart"
 
-echo "== 2: browser =="
+echo "== 2: browser, 4: network policies =="
+# At the same time, because the browser mostly waits. Only pods come and go
+# meanwhile: a new container on this machine would disturb the browser. The
+# "||" keeps "set -e" out of check_policies, which handles its errors itself.
+{ check_policies > "$report/policies.txt" 2>&1 || exit 1; } &
+policies=$!
 ( exec_kubectl -n arb port-forward --address 127.0.0.1 pod/postgres-0 "$database_port:5432" ) > "$report/port-forward.log" 2>&1 &
 pids+=("$!")
 for _ in {1..50}; do
@@ -226,10 +219,12 @@ api_dsn=$(sed -n 's/^POSTGRES_DSN=//p' "$runtime/credentials/api.env" | sed "s/@
 kill "${pids[@]}"
 pids=()
 pass "2: a signal in the browser, equal to REST; one stream for 80 s"
+wait "$policies" || { cat "$report/policies.txt"; fail "network policies"; }
+tail -n 1 "$report/policies.txt"
+pass "4: only the listed connections work"
 
 echo "== 3: client address =="
 # Two clients in the network of the node, as two machines would be.
-address=$(docker inspect -f "{{(index .NetworkSettings.Networks \"k3d-$cluster_name\").IPAddress}}" "$node")
 for name in a b; do
     clients+=("$cluster_name-client-$name")
     docker run -d --name "$cluster_name-client-$name" --network "k3d-$cluster_name" "$PROBE_IMAGE" sleep 600 > /dev/null
@@ -264,11 +259,6 @@ docker rm -f "${clients[@]}" > /dev/null
 clients=()
 pass "3: client A is refused, client B is not, a forged header does not help"
 
-echo "== 4: network policies =="
-check_policies > "$report/policies.txt" 2>&1 || { cat "$report/policies.txt"; fail "network policies"; }
-tail -n 1 "$report/policies.txt"
-pass "4: only the listed connections work"
-
 # Memory and restarts under the load of three venues, before the stop.
 docker exec "$node" crictl stats -o json > "$runtime/stats.json"
 jq -r '.stats[] | select(.attributes.labels["io.kubernetes.pod.namespace"] == "arb" and .memory.workingSetBytes.value)
@@ -279,6 +269,26 @@ docker stats --no-stream --format 'node {{.MemUsage}}' "$node" >> "$report/memor
 cat "$report/memory.txt"
 kubectl -n arb get pods -o json > "$report/pods-before-stop.json"
 no_restarts
+
+echo "== 5: upgrade =="
+upgrade_with_a_migration
+pass "5: both jobs ran, no request failed twice, the data is the same"
+echo "== 6: broken migration =="
+broken_migration
+pass "6: Helm shows the error, the services go on, the corrected upgrade works"
+echo "== 7: rollbacks =="
+roll_back_the_services
+pass "7a: the previous services on the newer database"
+migrate_down
+pass "7b: the database back at version $version"
+roll_back_a_store
+pass "7c: PostgreSQL back after an upgrade to a missing image"
+echo "== 10: new passwords =="
+change_the_passwords
+pass "10: only the new passwords and the new archive key work, the archive is complete"
+echo "== 8: uninstall, install again =="
+reinstall
+pass "8: the volumes stayed, the account and the data are the same"
 
 echo "== 9: clean stop =="
 ( exec_kubectl -n arb get pods --watch -o json ) > "$runtime/watch.json" 2> /dev/null &

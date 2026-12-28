@@ -11,6 +11,7 @@ on:
       - Makefile
       - cmd/**
       - deploy/**
+      - docs/api/examples/wsclient/**
       - frontend/**
       - go.mod
       - go.sum

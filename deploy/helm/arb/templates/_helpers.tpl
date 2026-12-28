@@ -34,6 +34,20 @@ livenessProbe:
 {{- define "arb.dsn" -}}
 - name: POSTGRES_DSN
   valueFrom: {secretKeyRef: {name: {{ . }}, key: POSTGRES_DSN}}
+# Seconds. While PostgreSQL restarts, packets to it get lost, and an attempt to
+# connect hangs for longer and longer. Without this limit a service needs about
+# as long again to notice that PostgreSQL is back.
+- {name: PGCONNECT_TIMEOUT, value: "3"}
+{{- end }}
+
+{{/* A pod reads its Secret only at its start. With the version of the Secret in
+its template, an upgrade replaces the pods whose Secret has changed. Without
+that, the old pods would keep a password that the job provision-roles has just
+replaced, would not be ready, and "helm upgrade --wait" would wait for them in
+vain. The version is empty in "helm template", which asks no cluster. The
+argument is a list of the root context and the Secret. */}}
+{{- define "arb.secret-version" -}}
+secret-version: {{ dig "metadata" "resourceVersion" "" (lookup "v1" "Secret" (first .).Release.Namespace (last .)) | quote }}
 {{- end }}
 
 {{- define "arb.readiness" -}}

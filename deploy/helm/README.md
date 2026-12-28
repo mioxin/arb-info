@@ -51,7 +51,7 @@ kubectl --context "$CONTEXT" create namespace "$NAMESPACE"
 kubectl --context "$CONTEXT" label namespace "$NAMESPACE" pod-security.kubernetes.io/enforce=restricted
 ```
 
-**3. Secrets.** Create the passwords once. The database accepts only the passwords it was created with:
+**3. Secrets.** Create the passwords once. The database keeps them until you [change them](#change-the-passwords):
 
 ```sh
 ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
@@ -157,9 +157,33 @@ kubectl --context "$CONTEXT" --namespace default run policy-check --rm -i --rest
 
 The answer must be three lines: `SeaweedFS answers`, `the network works` and `the port is closed`. Any other answer means that the rule was not shown to work.
 
+## Upgrade
+
+Build and push the new images, change their digests in your values files, and run the two commands of step 5 again from the checkout of the new version. `arb` first runs its jobs, `provision-roles` and `migrate`, and then replaces the pods.
+
+A migration changes the database while the previous version still runs. If the old services cannot work with the new tables, stop them before the upgrade.
+
+`make qa-k8s` measures how long each part is away on a cluster of one node with little data. Expect more on yours:
+
+| Change | API | Page | Stream of a client | `market-data` | PostgreSQL |
+| --- | --- | --- | --- | --- | --- |
+| Upgrade or rollback of `arb` | 0 | 0 | Reconnects within 1 s | 3 to 4 s | 0 |
+| A migration fails, then the corrected upgrade | 0 | 0 | Reconnects within 1 s | 3 to 4 s | 0 |
+| New passwords, both charts | 0 to 5 s | 0 | Reconnects within 1 s | 3 to 4 s | 0 |
+
+For the API and the page, 0 means that no request failed together with one retry.
+
+**A store that cannot start is away until you act.** Each store has one pod, and Kubernetes stops the old one before it starts the new one. With the commands of step 5, Helm waits 5 minutes before it reports the failure. PostgreSQL is away for all that time, the API answers 503, and after 60 seconds the engines stop calculating. So watch the pods in a second terminal whenever you upgrade `arb-stores`:
+
+```sh
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" get pods --watch
+```
+
+If a store shows `ImagePullBackOff`, `ErrImagePull` or `CrashLoopBackOff`, do not wait for Helm. Press Ctrl-C and [free the store](#free-a-store-that-cannot-start). In the test, where Helm gives up after 20 seconds, PostgreSQL was back 2 to 3 seconds after that, the API another 3 to 5 seconds later, and clients of the stream up to 30 seconds later.
+
 ## When an installation or upgrade fails
 
-Helm marks the release as `failed` and changes nothing back. The steps below follow from how Helm works. The checks cover only the first installation so far; upgrade and rollback are still open (#88).
+Helm marks the release as `failed` and changes nothing back. `make qa-k8s` runs these steps for a broken migration and for a missing PostgreSQL image.
 
 1. See what failed:
 
@@ -176,13 +200,112 @@ Helm marks the release as `failed` and changes nothing back. The steps below fol
 
    Goose runs each migration in its own transaction unless the file says otherwise, so earlier ones of the same upgrade may already be applied.
 3. **A pod does not become ready:** read its log and events with `logs` and `describe pod`. The API and the page keep their old pods until new ones are ready.
-4. Correct the cause and run the same `helm upgrade --install` again.
-5. `helm rollback arb` returns to the previous templates and images. It **never changes the database**. Go back only if the previous version works with the new tables, see the [runbooks](../../docs/operations/runbooks.md).
+4. Correct the cause and run the same `helm upgrade --install` again. If a pod of a store is stuck, [free it](#free-a-store-that-cannot-start) as well.
+5. Or [go back to the previous version](#go-back-to-an-older-version).
+
+**If Helm was interrupted**, look at the status with `helm history`:
+
+- After Ctrl-C it is `failed`. Go on as above.
+- If Helm was killed or the machine lost power, it is `pending-upgrade`. Every upgrade is then refused with `another operation (install/upgrade/rollback) is in progress`. Make sure that nobody else is running Helm, then [roll back](#go-back-to-an-older-version) to the last revision that is `deployed` or `superseded`. After that, upgrades work again.
+
+### Free a store that cannot start
+
+This is for PostgreSQL, NATS, VictoriaMetrics and SeaweedFS. Kubernetes does not replace a StatefulSet pod that never became ready, not even after a correction. You have to delete it. The volume stays.
+
+First give the cluster the right template, in one of two ways:
+
+- **Go back**, without `--wait`, because Helm would wait for the stuck pod:
+
+  ```sh
+  helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" history arb-stores
+  helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" rollback arb-stores REVISION
+  ```
+
+- **Or go forward:** correct the values and run the upgrade of `arb-stores` again. It waits for the stuck pod, so do the next step in a second terminal while it runs.
+
+Then delete the pod:
+
+```sh
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" delete pod postgres-0
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" rollout status statefulset/postgres --timeout=2m
+```
+
+## Go back to an older version
+
+`helm rollback` returns to the templates and images of an earlier revision. It **never changes the database**. Go back only if that version works with the new tables, see the [runbooks](../../docs/operations/runbooks.md#go-back-to-an-older-version).
+
+**Always name the revision.** Without a number Helm takes the one before the current one, even if that one failed. Choose a revision with the status `superseded` or `deployed`:
+
+```sh
+helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" history arb
+helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" rollback arb REVISION --wait --timeout 5m
+```
+
+For `arb-stores` see [Free a store that cannot start](#free-a-store-that-cannot-start). An older store may be unable to read what a newer one wrote. Read [its upgrade notes](../compose/README.md#upgrade-seaweedfs-or-victoriametrics) first.
+
+**To undo migrations as well**, read their undo parts first: they can delete data, and there is no automatic backup (#47). Save the database now. The file holds the accounts of your users with their password hashes, so only you may read it, and it stays out of the checkout. The checks do not cover restoring it:
+
+```sh
+(umask 077 && kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec postgres-0 -- \
+    pg_dump -h /var/run/postgresql -U arb -d arb -Fc > ~/before-migrate-down.dump)
+```
+
+Then choose the order:
+
+- The older version works with the new tables: roll back `arb`, then undo the migrations. The services keep running.
+- It does not: stop the services, undo the migrations, then roll back `arb`, which starts the services again. This stops them, but not Redis:
+
+  ```sh
+  kubectl --context "$CONTEXT" --namespace "$NAMESPACE" get deployments -o name | grep -v /redis |
+      xargs kubectl --context "$CONTEXT" --namespace "$NAMESPACE" scale --replicas=0
+  kubectl --context "$CONTEXT" --namespace "$NAMESPACE" wait pod --for=delete --timeout=90s \
+      -l 'app.kubernetes.io/name in (api,arbitrage-engine,market-data,notifier,frontend)'
+  ```
+
+A rollback runs no jobs, so the last job `migrate` and its SQL are still in the cluster. The following copies the job with another command; `VERSION` is the number of the newest migration to keep, for example `9`. **Every migration above it is undone**, and with a number that is too low that includes the accounts:
+
+```sh
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" get job migrate -o json |
+    jq --arg version VERSION -f deploy/helm/migrate-down.jq |
+    kubectl --context "$CONTEXT" --namespace "$NAMESPACE" create -f -
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" wait --for=condition=complete job/migrate-down --timeout=5m
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" logs job/migrate-down --all-containers
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" delete job migrate-down
+```
+
+If the job fails, `wait` goes on until its 5 minutes are over. Press Ctrl-C and read the log.
+
+Undo the migrations before you run `helm upgrade` with the older chart: that replaces the SQL, and the undo part of the newer migrations is then gone from the cluster.
+
+## Change the passwords
+
+This changes every password of the database and the key of SeaweedFS. Prepare it completely, then run the commands without a pause: from the second one on, services with the old password lose the database, and an engine stops calculating after 60 seconds without it.
+
+```sh
+NEW_ENV_DIR=$(deploy/compose/init-credentials.sh)   # move it to a safe place, as in step 3
+deploy/helm/create-secrets.sh "$NEW_ENV_DIR" |
+    kubectl --context "$CONTEXT" --namespace "$NAMESPACE" apply --server-side -f -
+deploy/helm/password-sql.sh "$NEW_ENV_DIR" |
+    kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec -i postgres-0 -- \
+        psql -X -q -v ON_ERROR_STOP=1 -h /var/run/postgresql -U arb -d arb
+```
+
+Then run the two commands of step 5 with your current values, but **`arb` first and `arb-stores` second**, so that `market-data` can store its last segments with the old key. Join the two commands with `&&`: the new `market-data` already has the new key and tries for 45 seconds to store a segment. If SeaweedFS gets the new key later than that, segments are lost. The upgrade of `arb` sets the passwords of the API, the notifier and the operator, and each upgrade replaces the pods whose Secret changed. `password-sql.sh` sets the other three, which PostgreSQL otherwise reads only when it creates the database. Only the new directory is valid afterwards.
+
+If the upgrade fails, correct the cause and repeat it. Do not go back to the old Secrets: the database already has the new passwords.
+
+## Remove and install again
+
+```sh
+helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" uninstall arb --wait
+helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" uninstall arb-stores --wait
+```
+
+The services go first, so that the engines can release their partitions. The volumes and the Secrets stay, and step 5 brings the system back with the same data. To delete the data, delete the volume claims by hand. Redis has no volume on purpose.
 
 ## Things to know
 
-- **Data survives `helm uninstall`.** The volumes and the Secrets stay. Whoever wants to delete the data deletes the volume claims by hand. Redis has no volume on purpose.
-- **Changed Secrets restart nothing.** Apply them, then restart the deployments that read them. The passwords of the API, the notifier and the operator change in the database when `provision-roles` runs, that is with the next `helm upgrade`. The others were set when the database was created; change them in PostgreSQL as well.
+- **A changed Secret acts at the next `helm upgrade`,** which replaces the pods that read it. PostgreSQL itself does not restart. See [Change the passwords](#change-the-passwords). This needs `helm upgrade`: a tool that applies the output of `helm template` cannot see the Secrets, so restart those pods yourself.
 - **SeaweedFS accepts writes about 15 seconds after a restart.** Its readiness check waits for that. `market-data` tries for 45 seconds to store a segment (three quarters of `ARCHIVE_SEGMENT_SECONDS`) and logs `archive upload failed; trying again`. A restart that is shorter than that costs nothing. A longer outage costs the segments that close during it, and the next one that is stored records the gap.
 - **Real feeds need more memory for `market-data`.** During an outage of SeaweedFS a pod keeps up to 96 MiB for each market, and its limit is 128 MiB. The synthetic feeds need far less. See [the archive decision](../../docs/decisions/archive.md#segments-27).
 - **A full disk of SeaweedFS does not make its pod unready.** It refuses writes, and reading goes on. You see it at `market-data`: warnings `archive interval incomplete`, and `failed` and `last_error` in `/v1/archive/status`. Look at the space with `kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec s3-0 -- df -h /data`.
@@ -203,7 +326,12 @@ Helm marks the release as `failed` and changes nothing back. The steps below fol
 2. a signal in the browser through the ingress, equal to the REST answer, and one stream that lives for 80 seconds;
 3. the login limit counts each client by its own address, and a forged `X-Forwarded-For` does not help;
 4. every connection of the table above, and the refusal of all others. The check fails when a port of the table was not found or a test pod has no network;
-5. every service and store stops by itself, and the engines release their partitions. Only the file server of the page is killed; it holds nothing;
-6. nothing ran out of memory, the logs hold no passwords, and no cluster, container, network or volume is left. The downloaded images and `build/tools` stay.
+5. an upgrade with a new migration under constant requests: both jobs ran, no request failed twice, the stream came back, the engines started a new epoch, and accounts, history, archive and series are the same;
+6. a broken migration: Helm shows its error, no pod is replaced, and the same command works after the correction;
+7. the ways back: the previous services on the newer database, the undone migrations, and PostgreSQL after an upgrade to a missing image;
+8. removal and a new installation: the volumes, the data and the login of step 2 are the same;
+9. every service and store stops by itself, and the engines release their partitions. Only the file server of the page is killed; it holds nothing;
+10. new passwords and a new archive key under constant requests: the old ones are refused and the archive has no gap. This runs before step 8;
+11. nothing ran out of memory, the logs hold no passwords, and no cluster, container, network or volume is left. The downloaded images and `build/tools` stay.
 
 The vulnerability scan of `make qa-smoke` covers the images that the charts share with Compose. It does not cover the test tools, k3s and its Traefik, or the Traefik of your cluster.

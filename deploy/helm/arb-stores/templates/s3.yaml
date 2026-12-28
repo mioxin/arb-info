@@ -31,6 +31,10 @@ spec:
   template:
     metadata:
       labels: {app.kubernetes.io/name: s3}
+      annotations:
+        # An upgrade restarts the pod when its key has changed. Empty in "helm
+        # template", which asks no cluster.
+        secret-version: {{ dig "metadata" "resourceVersion" "" (lookup "v1" "Secret" .Release.Namespace "arb-s3") | quote }}
     spec:
       {{- include "arb-stores.pod" (dict "user" 65532 "group" 65532) | nindent 6 }}
       terminationGracePeriodSeconds: 60

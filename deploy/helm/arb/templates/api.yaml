@@ -36,6 +36,7 @@ spec:
       labels: {app.kubernetes.io/name: api}
       annotations:
         checksum/config: {{ .Values.topology | sha256sum }}
+        {{- include "arb.secret-version" (list . "arb-api") | nindent 8 }}
     spec:
       {{- include "arb.pod" . | nindent 6 }}
       terminationGracePeriodSeconds: 30
