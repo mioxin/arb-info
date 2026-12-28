@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/projection"
@@ -38,13 +39,31 @@ type Server struct {
 	feed    Feed
 	resolve Resolver
 	now     func() int64
+	closed  *prometheus.CounterVec
 }
+
+// Why the server ended a stream; other ends are the client's or a shutdown.
+const (
+	closedSlow         = "slow"
+	closedRevoked      = "revoked"
+	closedUnverifiable = "unverifiable"
+)
 
 // NewServer binds the feed, the view resolver and the clock that decides
 // signal expiry.
 func NewServer(feed Feed, resolve Resolver, now func() int64) *Server {
-	return &Server{feed: feed, resolve: resolve, now: now}
+	s := &Server{feed: feed, resolve: resolve, now: now, closed: prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "arb_api_streams_closed_total",
+		Help: "Streams that the server ended: the client was too slow, its access was revoked, or its access could not be checked.",
+	}, []string{"reason"})}
+	for _, reason := range []string{closedSlow, closedRevoked, closedUnverifiable} {
+		s.closed.WithLabelValues(reason)
+	}
+	return s
 }
+
+// Metrics are the server's collectors.
+func (s *Server) Metrics() []prometheus.Collector { return []prometheus.Collector{s.closed} }
 
 // Routes are the snapshot and stream endpoints behind the access checks.
 func (s *Server) Routes() []access.Route {
@@ -132,24 +151,29 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 		case <-peer.Done():
 			return
 		case <-ctx.Done():
-			closeWithCause(ctx, conn)
+			s.closeWithCause(ctx, conn)
 			return
 		case frame, ok := <-sub.Frames():
 			if !ok {
+				s.closed.WithLabelValues(closedSlow).Inc()
 				conn.Close(websocket.StatusPolicyViolation, "subscriber too slow")
 				return
 			}
 			// select picks at random among ready cases: a revoked stream
 			// gets no further frame.
 			if ctx.Err() != nil {
-				closeWithCause(ctx, conn)
+				s.closeWithCause(ctx, conn)
 				return
 			}
 			// A client that stops reading must not pin the handler.
 			wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 			err := conn.Write(wctx, websocket.MessageText, frame)
+			timedOut := wctx.Err() != nil
 			cancel()
 			if err != nil {
+				if timedOut {
+					s.closed.WithLabelValues(closedSlow).Inc()
+				}
 				conn.Close(websocket.StatusInternalError, "write failed")
 				return
 			}
@@ -160,10 +184,15 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 // closeWithCause ends a stream whose request context is done with the
 // close frame its cause carries (access revoked); other causes just drop
 // the connection.
-func closeWithCause(ctx context.Context, conn *websocket.Conn) {
+func (s *Server) closeWithCause(ctx context.Context, conn *websocket.Conn) {
 	var closing interface{ WebSocketClose() (int, string) }
 	if errors.As(context.Cause(ctx), &closing) {
 		code, reason := closing.WebSocketClose()
+		if code == access.CloseRevoked {
+			s.closed.WithLabelValues(closedRevoked).Inc()
+		} else {
+			s.closed.WithLabelValues(closedUnverifiable).Inc()
+		}
 		conn.Close(websocket.StatusCode(code), reason)
 	}
 }

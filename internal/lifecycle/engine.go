@@ -18,12 +18,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/mioxin/arb-info/internal/book"
 	"github.com/mioxin/arb-info/internal/enginehost"
 	"github.com/mioxin/arb-info/internal/history"
+	"github.com/mioxin/arb-info/internal/metrics"
 	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/partition"
 	"github.com/mioxin/arb-info/internal/projection"
@@ -164,6 +166,9 @@ type Engine struct {
 
 	refresh *signals.Refresher
 
+	pending       *prometheus.GaugeVec // set by reportConsumers
+	pruneFailures prometheus.Counter
+
 	lossMu     sync.Mutex
 	losses     chan signals.LossInterval
 	lossClosed bool
@@ -178,6 +183,11 @@ func NewEngine(ctx context.Context, opts EngineOptions) (_ *Engine, err error) {
 	e := &Engine{
 		opts: opts, losses: make(chan signals.LossInterval, 64),
 		assets: map[string]string{}, books: map[string]*nats.Subscription{},
+		pending: prometheus.NewGaugeVec(metrics.ConsumerPendingOpts, []string{"consumer"}),
+		pruneFailures: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "arb_history_prune_failures_total",
+			Help: "Failed attempts to delete signal history past its retention.",
+		}),
 	}
 	defer func() {
 		if err != nil {
@@ -631,14 +641,15 @@ func (e *Engine) pruneHistory(ctx context.Context) {
 		case <-t.C:
 			n, err := e.history.Prune(ctx, time.Now().Add(-e.opts.Retention), 1000)
 			if err != nil && ctx.Err() == nil {
+				e.pruneFailures.Inc()
 				e.opts.Logger.Warn("history prune failed", "deleted", n, "error", err)
 			}
 		}
 	}
 }
 
-// report logs the engine-side counters until stage 7 exports them as
-// metrics.
+// report logs the engine-side counters, which are also metrics: the load
+// runs read them from the log (cmd/load-verify).
 func (e *Engine) report(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -653,26 +664,26 @@ func (e *Engine) report(ctx context.Context, every time.Duration) {
 	}
 }
 
-// reportConsumers logs the consumer backlogs while this process holds the
-// consumer role. A projection backlog delays every signal and can make
-// them expire before they are served.
+// reportConsumers logs the consumer backlogs and keeps them for the
+// metrics while this process holds the consumer role. A projection backlog
+// delays every signal and can make them expire before they are served.
 func (e *Engine) reportConsumers(ctx context.Context, runs []consumerRun, every time.Duration) {
+	// Without the role, or without an answer, there is no series: an old
+	// number would look healthy.
+	defer e.pending.Reset()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
 		var attrs []any
 		backlog := false
 		for _, c := range runs {
 			info, err := c.cons.Info(ctx)
 			if err != nil {
+				e.pending.DeleteLabelValues(c.name)
 				attrs = append(attrs, c.name+"_pending", "unknown")
 				continue
 			}
+			e.pending.WithLabelValues(c.name).Set(float64(info.NumPending))
 			attrs = append(attrs, c.name+"_pending", info.NumPending)
 			backlog = backlog || info.NumPending > 100
 		}
@@ -680,6 +691,11 @@ func (e *Engine) reportConsumers(ctx context.Context, runs []consumerRun, every 
 			e.opts.Logger.Warn("consumer backlog", attrs...)
 		} else {
 			e.opts.Logger.Info("consumers", attrs...)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
 	}
 }

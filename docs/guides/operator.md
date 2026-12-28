@@ -158,12 +158,13 @@ flowchart LR
 | Is the archive written? | `/v1/archive/status` of `market-data`: `written` grows, `failed` and `dropped` do not |
 | Are alerts sent? | `/status` of the notifier: `role` `leader` on exactly one, `sender_state` `running`, `consumer_pending` near 0, `oldest_due_age_ms` small |
 | Are books complete? | Series `arb_l2_ready` in VictoriaMetrics: 1 for each market |
+| What do the numbers say? | `/metrics` of each service. [What to watch](../reference/metrics.md#what-to-watch) lists the useful expressions |
 
 A service in Compose shows its ready state in `arb ps`. From inside a container, `/service ready` asks the same.
 
 **Do not restart a service only because it is not ready.** It reconnects by itself, and a restart helps only when the process has ended or hangs. Use `/health` for restarts and `/ready` for traffic.
 
-The services write logs to standard error. The metrics store holds market series and archive counters only; counters of the engine appear in its log.
+The services write logs to standard error. The metrics store holds market series only. The metrics of the services are at `/metrics`, but nothing collects them yet (#89), so their past is lost and no alert is raised.
 
 ## More than one process
 

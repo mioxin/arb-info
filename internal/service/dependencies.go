@@ -10,8 +10,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jackc/pgx/v5"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/mioxin/arb-info/internal/metrics"
 )
 
 type checkFunc func(context.Context) error
@@ -19,6 +23,21 @@ type checkFunc func(context.Context) error
 type dependencies struct {
 	checks []checkFunc
 	redis  *redis.Client
+	// up is the last result of each check by name.
+	up *prometheus.GaugeVec
+}
+
+// check adds a readiness check. Its results are kept for the metrics,
+// except when the caller gave up on it: that says nothing about the
+// dependency.
+func (d *dependencies) check(name string, f checkFunc) {
+	d.checks = append(d.checks, func(ctx context.Context) error {
+		err := f(ctx)
+		if err == nil || !errors.Is(ctx.Err(), context.Canceled) {
+			d.up.WithLabelValues(name).Set(metrics.Bool(err == nil))
+		}
+		return err
+	})
 }
 
 func configuredDependencies(ctx context.Context) (dependencies, error) {
@@ -26,10 +45,17 @@ func configuredDependencies(ctx context.Context) (dependencies, error) {
 	if err != nil {
 		return dependencies{}, err
 	}
-	deps := dependencies{}
-	for _, endpoint := range endpoints {
-		deps.checks = append(deps.checks, func(ctx context.Context) error {
-			return probe(ctx, endpoint, client)
+	deps := dependencies{up: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "arb_readiness_check_up",
+		Help: "1 when the check passed at the last request of /ready.",
+	}, []string{"check"})}
+	if len(endpoints) > 0 {
+		deps.check("http", func(ctx context.Context) error {
+			g, ctx := errgroup.WithContext(ctx)
+			for _, endpoint := range endpoints {
+				g.Go(func() error { return probe(ctx, endpoint, client) })
+			}
+			return g.Wait()
 		})
 	}
 	if dsn := os.Getenv("POSTGRES_DSN"); dsn != "" {
@@ -37,7 +63,7 @@ func configuredDependencies(ctx context.Context) (dependencies, error) {
 		if err != nil {
 			return dependencies{}, errors.New("invalid POSTGRES_DSN")
 		}
-		deps.checks = append(deps.checks, func(ctx context.Context) error {
+		deps.check("postgres", func(ctx context.Context) error {
 			return pingPostgres(ctx, cfg)
 		})
 	}
@@ -75,7 +101,7 @@ func configuredDependencies(ctx context.Context) (dependencies, error) {
 			options.BaseEndpoint = aws.String(endpoints[0])
 			options.UsePathStyle = true
 		})
-		deps.checks = append(deps.checks, func(ctx context.Context) error {
+		deps.check("s3", func(ctx context.Context) error {
 			_, err := s3Client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)})
 			if err != nil {
 				return fmt.Errorf("head s3 bucket: %w", err)
@@ -98,7 +124,7 @@ func configuredDependencies(ctx context.Context) (dependencies, error) {
 		redisOptions.DisableIdentity = true
 		redisClient := redis.NewClient(redisOptions)
 		deps.redis = redisClient
-		deps.checks = append(deps.checks, func(ctx context.Context) error {
+		deps.check("redis", func(ctx context.Context) error {
 			if err := redisClient.Ping(ctx).Err(); err != nil {
 				return fmt.Errorf("ping redis: %w", err)
 			}

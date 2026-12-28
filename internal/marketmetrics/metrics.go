@@ -2,6 +2,10 @@
 // and pushes them to VictoriaMetrics. Samples are taken by the market loop
 // on the record clock; aggregation, formatting and I/O happen here, off the
 // live calculation path. Labels are bounded to exchange and instrument.
+//
+// These series are data, not the health of the process: they carry the time
+// of the record and one value for each second, which a scrape cannot give.
+// Everything about the process is at GET /metrics.
 package marketmetrics
 
 import (
@@ -10,7 +14,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -75,38 +78,27 @@ func notional(levels []book.Level) float64 {
 	return sum
 }
 
-// Counter is a cumulative value pushed with the samples, such as archive
-// segment results; Labels must be bounded.
-type Counter struct {
-	Name   string
-	Labels map[string]string
-	Value  float64
-}
-
 // Aggregator buffers samples from the market loops and pushes them once
 // a second. Offer never blocks; a full buffer drops the sample and counts.
 type Aggregator struct {
-	url      string
-	client   *http.Client
-	samples  chan Sample
-	counters func() []Counter
-	logger   *slog.Logger
-	dropped  atomic.Int64
-	failed   atomic.Int64
+	url     string
+	client  *http.Client
+	samples chan Sample
+	logger  *slog.Logger
+	dropped atomic.Int64
+	failed  atomic.Int64
 }
 
-// NewAggregator posts to baseURL's /api/v1/import/prometheus. counters,
-// when set, is read at every flush.
-func NewAggregator(baseURL string, counters func() []Counter, logger *slog.Logger) *Aggregator {
+// NewAggregator posts to baseURL's /api/v1/import/prometheus.
+func NewAggregator(baseURL string, logger *slog.Logger) *Aggregator {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Aggregator{
-		url:      strings.TrimRight(baseURL, "/") + "/api/v1/import/prometheus",
-		client:   &http.Client{Timeout: 2 * time.Second},
-		samples:  make(chan Sample, 4096),
-		counters: counters,
-		logger:   logger,
+		url:     strings.TrimRight(baseURL, "/") + "/api/v1/import/prometheus",
+		client:  &http.Client{Timeout: 2 * time.Second},
+		samples: make(chan Sample, 4096),
+		logger:  logger,
 	}
 }
 
@@ -154,7 +146,7 @@ func (a *Aggregator) Run(ctx context.Context, interval time.Duration) {
 }
 
 func (a *Aggregator) flush(ctx context.Context, batch []Sample) {
-	body := Format(batch, a.counterValues(), time.Now().UnixMilli())
+	body := Format(batch)
 	if len(body) == 0 {
 		return
 	}
@@ -176,57 +168,25 @@ func (a *Aggregator) flush(ctx context.Context, batch []Sample) {
 	}
 }
 
-func (a *Aggregator) counterValues() []Counter {
-	out := []Counter{{Name: "arb_metric_samples_dropped_total", Value: float64(a.dropped.Load())}}
-	if a.counters != nil {
-		out = append(out, a.counters()...)
-	}
-	return out
-}
-
-// Format renders samples and counters as Prometheus exposition lines with
-// millisecond timestamps; counters are stamped nowMS.
-func Format(samples []Sample, counters []Counter, nowMS int64) []byte {
+// Format renders samples as Prometheus exposition lines with millisecond
+// timestamps.
+func Format(samples []Sample) []byte {
 	var b bytes.Buffer
-	line := func(name string, labels map[string]string, v float64, ms int64) {
-		b.WriteString(name)
-		if len(labels) > 0 {
-			keys := make([]string, 0, len(labels))
-			for k := range labels {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			b.WriteByte('{')
-			for i, k := range keys {
-				if i > 0 {
-					b.WriteByte(',')
-				}
-				fmt.Fprintf(&b, "%s=%s", k, strconv.Quote(labels[k]))
-			}
-			b.WriteByte('}')
-		}
-		fmt.Fprintf(&b, " %s %d\n", strconv.FormatFloat(v, 'g', -1, 64), ms)
-	}
 	for _, s := range samples {
-		l := map[string]string{"exchange": s.Exchange, "instrument": s.Instrument}
-		ready := 0.0
-		if s.Ready {
-			ready = 1
+		line := func(name string, v float64) {
+			fmt.Fprintf(&b, "%s{exchange=%q,instrument=%q} %s %d\n",
+				name, s.Exchange, s.Instrument, strconv.FormatFloat(v, 'g', -1, 64), s.AtMS)
 		}
-		line(SeriesReady, l, ready, s.AtMS)
 		if !s.Ready {
+			line(SeriesReady, 0)
 			continue
 		}
-		line(SeriesBestBid, l, s.BestBid, s.AtMS)
-		line(SeriesBestAsk, l, s.BestAsk, s.AtMS)
-		line(SeriesSpreadBps, l, s.SpreadBps, s.AtMS)
-		line(SeriesDepthBid, l, s.DepthBid, s.AtMS)
-		line(SeriesDepthAsk, l, s.DepthAsk, s.AtMS)
-	}
-	if len(samples) > 0 || len(counters) > 0 {
-		for _, c := range counters {
-			line(c.Name, c.Labels, c.Value, nowMS)
-		}
+		line(SeriesReady, 1)
+		line(SeriesBestBid, s.BestBid)
+		line(SeriesBestAsk, s.BestAsk)
+		line(SeriesSpreadBps, s.SpreadBps)
+		line(SeriesDepthBid, s.DepthBid)
+		line(SeriesDepthAsk, s.DepthAsk)
 	}
 	return b.Bytes()
 }

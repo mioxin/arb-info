@@ -40,7 +40,7 @@ An acceptance run starts the real programs, checks their behaviour from outside 
 | `make qa-channels` | Web page and Telegram alerts, against a double of Telegram | Docker, Node, Chrome or Chromium | `.omo/evidence/qa-channels/` |
 | `make qa-load` | A short load run; other modes measure capacity, see [Load runs](../operations/load-runs.md) | Docker, Node, Chrome or Chromium | `.omo/evidence/qa-load/` |
 | `make qa-k8s` | The Helm charts on a throwaway k3d cluster: installation, browser, network policies, upgrade, broken migration, rollback, new passwords, new installation, orderly stop | Docker, Go, Node, Chrome or Chromium, OpenSSL, network, 6 GB of memory | `.omo/evidence/qa-k8s/` |
-| `make qa-smoke` | Images, the Compose stack, outages, orderly stop, known vulnerabilities | Docker, `govulncheck`, `trivy`, network | `.omo/evidence/qa-smoke/` |
+| `make qa-smoke` | Images, the Compose stack, the metrics of the services, outages, orderly stop, known vulnerabilities | Docker, `govulncheck`, `trivy`, network | `.omo/evidence/qa-smoke/` |
 
 Without a local Chrome or Chromium the browser runs download one. A failed run keeps its results, which hold the logs of every program.
 

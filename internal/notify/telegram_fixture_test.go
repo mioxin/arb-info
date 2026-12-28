@@ -99,7 +99,7 @@ func newTGWith(t *testing.T, f *fixture, transport http.RoundTripper) *tg {
 	h := &tg{fixture: f, fake: fake, clock: newFakeClock(), logs: logs}
 	var stale atomic.Int64
 	h.lease = newLease(time.Now(), time.Hour, &stale, logger)
-	h.send = newSender(f.db, bot, h.lease, h.clock, 6, "https://arb.example", logger)
+	h.send = newSender(f.db, bot, h.lease, h.clock, 6, "https://arb.example", newDeliveryMetrics(), logger)
 	h.members = newMembership(f.db, bot, h.send, logger)
 	h.checks = &checks{send: h.send, members: h.members, clock: h.clock, logger: logger}
 	if _, err := h.send.probe(t.Context()); err != nil {
@@ -124,7 +124,7 @@ func (h *tg) dispatch(t *testing.T) {
 // sweep runs one outbox sweep on the fake clock.
 func (h *tg) sweep(t *testing.T) {
 	t.Helper()
-	o := &outbox{q: notifydb.New(h.db), clock: h.clock, logger: slog.New(slog.NewTextHandler(testWriter{t}, nil))}
+	o := &outbox{q: notifydb.New(h.db), clock: h.clock, metrics: h.send.metrics, logger: slog.New(slog.NewTextHandler(testWriter{t}, nil))}
 	if err := o.sweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}

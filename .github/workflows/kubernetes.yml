@@ -22,6 +22,7 @@ on:
       - qa/channels/scan.sh
       - qa/channels/topology.json
       - qa/k8s/**
+      - qa/metrics.sh
       - qa/ports.sh
   push:
     branches: [dev]

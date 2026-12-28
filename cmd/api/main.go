@@ -35,6 +35,6 @@ func main() {
 		if err != nil {
 			return service.App{}, err
 		}
-		return service.App{Routes: a.Handler(), Ready: a.Ready, Run: a.Run, Close: a.Close}, nil
+		return service.App{Routes: a.Handler(), Ready: a.Ready, Metrics: a.Metrics(), Run: a.Run, Close: a.Close}, nil
 	})
 }

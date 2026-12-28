@@ -15,9 +15,14 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 const probeTimeout = time.Second
+
+// appPrefix is the public surface; everything else is for operators.
+const appPrefix = "/v1/"
 
 var client = &http.Client{
 	Timeout: probeTimeout,
@@ -29,14 +34,18 @@ var client = &http.Client{
 // App is the domain part of a command. Routes are served under /v1/ next
 // to /health and /ready, Status, an operator view of the process, at
 // GET /status outside the public /v1/ surface, Ready adds a readiness
-// condition, Run is the background work (when it returns, the service
-// shuts down), and Close releases the App's resources after shutdown.
+// condition, Metrics are the App's collectors for GET /metrics, also
+// outside the public surface, Run is the background work (when it returns,
+// the service shuts down), and Close releases the App's resources after
+// shutdown.
 type App struct {
 	Routes http.Handler
 	Status http.Handler
 	Ready  func() bool
-	Run    func(ctx context.Context) error
-	Close  func()
+	// Metrics are read at every scrape, so they must answer quickly.
+	Metrics []prometheus.Collector
+	Run     func(ctx context.Context) error
+	Close   func()
 }
 
 // Builder creates the App once the dependency checks are configured.
@@ -73,6 +82,20 @@ func run(name string, build Builder) (err error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if pprofAddr := os.Getenv("PPROF_ADDR"); pprofAddr != "" {
+		listener, err := listenPprof(pprofAddr)
+		if err != nil {
+			return err
+		}
+		profiles := pprofServer()
+		defer profiles.Close()
+		slog.Warn("profiling is on", "service", name, "address", listener.Addr())
+		go func() {
+			if err := profiles.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("profiling stopped", "error", err)
+			}
+		}()
+	}
 	deps, err := configuredDependencies(ctx)
 	if err != nil {
 		return err
@@ -93,7 +116,7 @@ func run(name string, build Builder) (err error) {
 		}
 	}
 	if app.Ready != nil {
-		deps.checks = append(deps.checks, func(context.Context) error {
+		deps.check("application", func(context.Context) error {
 			if !app.Ready() {
 				return errors.New("application not ready")
 			}
@@ -101,11 +124,20 @@ func run(name string, build Builder) (err error) {
 		})
 	}
 
+	requests := newRequestDuration()
+	metrics, err := metricsHandler(append(app.Metrics, requests, deps.up)...)
+	if err != nil {
+		return err
+	}
+	if app.Routes != nil {
+		app.Routes = instrument(requests, app.Routes)
+	}
+
 	readiness := newReadinessDrain()
 	defer readiness.begin()
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           withStatus(routes(readiness, deps, app.Routes), app.Status),
+		Handler:           withEndpoint(withEndpoint(routes(readiness, deps, app.Routes), "/status", app.Status), "/metrics", metrics),
 		ReadHeaderTimeout: 3 * time.Second,
 		WriteTimeout:      3 * time.Second,
 		IdleTimeout:       30 * time.Second,
@@ -179,13 +211,14 @@ func (d *readinessDrain) begin() {
 	d.cancel()
 }
 
-// withStatus serves status, when set, at GET /status next to next.
-func withStatus(next, status http.Handler) http.Handler {
-	if status == nil {
+// withEndpoint serves h, when set, at GET path next to next. The path is
+// outside the public surface.
+func withEndpoint(next http.Handler, path string, h http.Handler) http.Handler {
+	if h == nil {
 		return next
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /status", status)
+	mux.Handle("GET "+path, h)
 	mux.Handle("/", next)
 	return mux
 }
@@ -193,7 +226,7 @@ func withStatus(next, status http.Handler) http.Handler {
 func routes(drain *readinessDrain, deps dependencies, app http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	if app != nil {
-		mux.Handle("/v1/", app)
+		mux.Handle(appPrefix, app)
 	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -243,17 +276,18 @@ func ready(parent context.Context, deps dependencies) bool {
 	for _, check := range deps.checks {
 		go func(check checkFunc) { results <- check(ctx) }(check)
 	}
+	// Every check gets its time, also after one failed: the metric of each
+	// dependency tells which ones are down.
+	ok := true
 	for range deps.checks {
 		select {
 		case err := <-results:
-			if err != nil {
-				return false
-			}
+			ok = ok && err == nil
 		case <-ctx.Done():
 			return false
 		}
 	}
-	return ctx.Err() == nil
+	return ok && ctx.Err() == nil
 }
 
 func probe(ctx context.Context, endpoint string, httpClient *http.Client) error {

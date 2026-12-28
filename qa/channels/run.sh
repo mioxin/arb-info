@@ -25,6 +25,7 @@ git status --porcelain > "$report/worktree-status.txt"
 cp qa/channels/topology.json qa/channels/feeds-*.json "$report/"
 
 source qa/ports.sh
+source qa/metrics.sh
 secret() { openssl rand -hex 16; }
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT
 take_ports QA_WEB_PORT QA_API_PORT QA_FRONTEND_PORT telegram_port
@@ -183,6 +184,9 @@ notifier=$started
 wait_http traefik "" "$web/v1/clock"
 wait_http frontend "" "$web/"
 echo "PASS services"
+curl -fsS --max-time 5 "http://127.0.0.1:$QA_API_PORT/metrics" > "$report/metrics-api.txt"
+metrics_are_closed "$report" "$report/metrics-api.txt" "$web" curl -sk --max-time 5
+echo "PASS the metrics are closed to the public address"
 
 status=0
 if [[ -n $partial ]]; then

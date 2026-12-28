@@ -23,6 +23,7 @@ What each service answers:
 | --- | --- | --- |
 | `/health`, `/ready` | All | No need |
 | `/v1/…` | `api` | Yes, this is the [API](../contracts/v1/README.md) |
+| [`/metrics`](metrics.md) | All | **No.** It has no login |
 | `/v1/partitions` | `arbitrage-engine` | **No.** It has no login |
 | `/v1/archive/status` | `market-data` | **No.** It has no login |
 | `/status` | `notifier` | **No.** It has no login |

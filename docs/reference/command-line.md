@@ -183,3 +183,10 @@ Replays recorded events through the engine, the API handler and the web page in 
 ## Other verifiers
 
 `lifecycle-verify`, `replay-verify`, `access-verify`, `coverage-verify` and `channels-verify` take no flags. Their scripts in `qa/` prepare the containers and pass the settings. Run them through their [make target](make-targets.md).
+
+`metrics-verify` compares `/metrics` of running services with the [list of metrics](metrics.md). `make qa-smoke` calls it. By hand:
+
+```sh
+build/metrics-verify -feeds deploy/feeds/demo.json -topology deploy/topology/demo.json -report /tmp \
+  "api=http://$(docker compose port api 8080)"
+```

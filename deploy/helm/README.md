@@ -324,7 +324,7 @@ The services go first, so that the engines can release their partitions. The vol
 
 1. the first installation: roles, then migrations, then all pods ready;
 2. a signal in the browser through the ingress, equal to the REST answer, and one stream that lives for 80 seconds;
-3. the login limit counts each client by its own address, and a forged `X-Forwarded-For` does not help;
+3. the login limit counts each client by its own address, and a forged `X-Forwarded-For` does not help. The ingress does not show `/metrics` of the API;
 4. every connection of the table above, and the refusal of all others. The check fails when a port of the table was not found or a test pod has no network;
 5. an upgrade with a new migration under constant requests: both jobs ran, no request failed twice, the stream came back, the engines started a new epoch, and accounts, history, archive and series are the same;
 6. a broken migration: Helm shows its error, no pod is replaced, and the same command works after the correction;

@@ -25,7 +25,7 @@ Charts need the best prices, the spread and the depth of every market once a sec
 - Good: a sample equals the replayed book at the same second, which `make qa-replay` checks.
 - Good: an outage of the store does not stop collection.
 - Bad: a failed push leaves a hole in the series.
-- Bad: metrics of the services themselves do not exist yet; no service has a `/metrics` endpoint (#89).
+- Bad: the push serves market series only. The services show their own metrics at [`/metrics`](../reference/metrics.md), and nothing collects them yet (#89).
 
 ## Evidence
 

@@ -7,16 +7,32 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/mioxin/arb-info/internal/notify/notifydb"
 )
 
-// sweep runs one sweep as the outbox loop does.
-func sweep(t *testing.T, f *fixture) {
+// sweep runs one sweep as the outbox loop does and returns what it counted.
+func sweep(t *testing.T, f *fixture) *deliveryMetrics {
 	t.Helper()
-	o := &outbox{q: notifydb.New(f.db), clock: systemClock{}, logger: slog.New(slog.NewTextHandler(testWriter{t}, nil))}
+	m := newDeliveryMetrics()
+	o := &outbox{q: notifydb.New(f.db), clock: systemClock{}, metrics: m, logger: slog.New(slog.NewTextHandler(testWriter{t}, nil))}
 	if err := o.sweep(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	return m
+}
+
+// checkEnded compares the counted ends; a state not in want must be 0.
+func checkEnded(t *testing.T, m *deliveryMetrics, want map[string]float64) {
+	t.Helper()
+	for _, state := range endStates {
+		if got := testutil.ToFloat64(m.ended.WithLabelValues(state)); got != want[state] {
+			t.Errorf("counted %v deliveries as %s, want %v", got, state, want[state])
+		}
+	}
+	if got := testutil.CollectAndCount(m.ended); got != len(endStates) {
+		t.Errorf("%d counted states, want %d", got, len(endStates))
 	}
 }
 
@@ -106,7 +122,7 @@ func TestOutboxSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sweep(t, f)
+	checkEnded(t, sweep(t, f), map[string]float64{"revoked": 2, "expired": 1})
 	for id, want := range map[int64]string{
 		sendable: "pending", superseded: "superseded", revoked: "revoked", sent: "sent",
 		suppressed: "suppressed", otherRoute: "pending", expired: "expired", noRights: "revoked",

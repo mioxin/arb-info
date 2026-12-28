@@ -7,7 +7,7 @@ Serves everything a browser or an API client asks for: accounts, current signals
 | Inputs | HTTP requests, the projection in Redis, topology file |
 | Outputs | JSON and WebSocket frames, rows in PostgreSQL |
 | State | A copy of the projection, open streams and rate limits in memory. Everything else in PostgreSQL |
-| HTTP | `/health`, `/ready` and the `/v1` endpoints of the [contract](../contracts/v1/README.md) |
+| HTTP | `/health`, `/ready`, `GET /metrics` and the `/v1` endpoints of the [contract](../contracts/v1/README.md). Only `/v1` is public |
 | Settings | [Configuration](../reference/configuration.md#api) |
 
 Several replicas can run side by side. The API does not read NATS and never calls Telegram.

@@ -58,6 +58,8 @@ type Notifier struct {
 	stats   Stats
 	logger  *slog.Logger
 
+	deliveries *deliveryMetrics
+
 	// tgConfig and bot are set only with a bot token; poller is the
 	// running term's update receiver, for /status.
 	tgConfig telegram.Config
@@ -82,7 +84,7 @@ func App(ctx context.Context) (service.App, error) {
 	if err != nil {
 		return service.App{}, err
 	}
-	return service.App{Status: n.Status(), Ready: n.Ready, Run: n.Run, Close: n.Close}, nil
+	return service.App{Status: n.Status(), Ready: n.Ready, Metrics: n.Metrics(), Run: n.Run, Close: n.Close}, nil
 }
 
 // New connects PostgreSQL and NATS.
@@ -94,7 +96,7 @@ func New(ctx context.Context, cfg Config) (_ *Notifier, err error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	n := &Notifier{cfg: cfg, logger: logger, wake: make(chan struct{}, 1)}
+	n := &Notifier{cfg: cfg, logger: logger, deliveries: newDeliveryMetrics(), wake: make(chan struct{}, 1)}
 	defer func() {
 		if err != nil {
 			n.Close()
@@ -180,7 +182,7 @@ func (n *Notifier) lead(ctx context.Context, lease *Lease) error {
 	}
 	n.durable.Store(&durable)
 	defer n.durable.Store(nil)
-	box := &outbox{q: notifydb.New(n.pool), lease: lease, clock: systemClock{}, logger: n.logger}
+	box := &outbox{q: notifydb.New(n.pool), lease: lease, clock: systemClock{}, metrics: n.deliveries, logger: n.logger}
 	g, gctx := errgroup.WithContext(ctx)
 	if n.bot == nil {
 		// Without a token nothing is sent: the outbox takes the consumer's
@@ -424,7 +426,7 @@ func (n *Notifier) Close() {
 // halted.
 func (n *Notifier) startTelegram(ctx context.Context, g *errgroup.Group, lease *Lease) error {
 	c := systemClock{}
-	send := newSender(n.pool, n.bot, lease, c, n.cfg.SenderWorkers, n.cfg.WebBaseURL, n.logger)
+	send := newSender(n.pool, n.bot, lease, c, n.cfg.SenderWorkers, n.cfg.WebBaseURL, n.deliveries, n.logger)
 	members := newMembership(n.pool, n.bot, send, n.logger)
 	poll, err := telegram.NewPoller(n.tgConfig, members)
 	if err != nil {

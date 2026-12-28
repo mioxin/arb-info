@@ -30,13 +30,11 @@ func TestFormatEmitsPricesOnlyForReadySeconds(t *testing.T) {
 	out := string(Format([]Sample{
 		{Exchange: "binance", Instrument: "BTC/USDT", AtMS: 2000, Ready: true, BestBid: 99, BestAsk: 101},
 		{Exchange: "binance", Instrument: "BTC/USDT", AtMS: 3000},
-	}, []Counter{{Name: "arb_x_total", Labels: map[string]string{"result": "written"}, Value: 3}}, 3500))
+	}))
 	for _, want := range []string{
 		`arb_l2_ready{exchange="binance",instrument="BTC/USDT"} 1 2000`,
 		`arb_l2_best_bid{exchange="binance",instrument="BTC/USDT"} 99 2000`,
-		`arb_l2_ready{exchange="binance",instrument="BTC/USDT"} 0 3000`,
-		`arb_x_total{result="written"} 3 3500`,
-	} {
+		`arb_l2_ready{exchange="binance",instrument="BTC/USDT"} 0 3000`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in\n%s", want, out)
 		}
@@ -53,7 +51,7 @@ func TestAggregatorPushesAndNeverBlocks(t *testing.T) {
 		got <- string(b)
 	}))
 	defer srv.Close()
-	a := NewAggregator(srv.URL, nil, nil)
+	a := NewAggregator(srv.URL, nil)
 	for range cap(a.samples) + 10 {
 		a.Offer(Sample{Exchange: "binance", Instrument: "BTC/USDT", AtMS: 1000})
 	}

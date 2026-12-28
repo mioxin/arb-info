@@ -65,6 +65,27 @@ if [[ $redis_version != "$expected_redis" ]]; then
 fi
 echo "redis server version: $redis_version ($redis_image)"
 
+# What the services really show must be in the catalog of metrics. Requests
+# that carry an ID, an unknown path or an unknown method come first: none of
+# them may become a label.
+for request in "GET /v1/clock" "GET /v1/signals" "GET /v1/stream" "GET /v1/nobody/7b0c" "BREW /v1/clock" "GET /v1/" \
+    "DELETE /v1/keys/3f1c0a52-8f0e-4d63-9a1c-5b7e2d904411" "PUT /v1/admin/users/someone/grants/read"; do
+    curl --noproxy '*' -s -o /dev/null --max-time 2 -X "${request% *}" "${base[api]}${request#* }"
+done
+expect_http market-data /v1/archive/status 200
+expect_http arbitrage-engine /v1/partitions 200
+targets=()
+for svc in "${services[@]}"; do targets+=("$svc=${base[$svc]}"); done
+# The notifier leads and the engine binds its consumers shortly after they
+# are ready, and only then show all metrics.
+deadline=$((SECONDS+20))
+until problems=$(build/metrics-verify -feeds deploy/feeds/demo.json -topology deploy/topology/demo.json \
+    -report "$report" "${targets[@]}" 2>&1); do
+    (( SECONDS < deadline )) || { printf '%s\n' "$problems" >&2; exit 1; }
+    sleep 1
+done
+printf '%s\n' "$problems"
+
 dc stop postgres
 for svc in arbitrage-engine api notifier; do
     expect_http "$svc" /ready 503

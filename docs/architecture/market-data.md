@@ -7,7 +7,7 @@ Rebuilds the order book of every configured market from its update feed, publish
 | Inputs | Feeds file (`MARKET_FEEDS`). Today every feed is a synthetic generator inside the process |
 | Outputs | `book.state.v1.<partition>` on NATS Core, archive segments in S3, series in VictoriaMetrics |
 | State | In memory only: one book per market. The archive is output, it is not read at start |
-| HTTP | `/health`, `/ready`, `GET /v1/archive/status` |
+| HTTP | `/health`, `/ready`, `GET /metrics`, `GET /v1/archive/status` |
 | Settings | [Configuration](../reference/configuration.md#market-data) |
 
 It uses neither PostgreSQL nor Redis. Without `MARKET_FEEDS` it collects nothing and only answers health checks.
@@ -63,7 +63,7 @@ Segments are kept for 24 hours. `cmd/l2-replay` rebuilds a book at a moment in t
 | VictoriaMetrics unreachable | Samples wait in a buffer of 4096. Failed pushes are dropped and counted |
 | Shutdown | The archive writer has 5 seconds to finish |
 
-An archive or metrics outage does not make the service unready, because signals do not depend on either.
+An archive or metrics outage does not make the service unready, because signals do not depend on either. The counters of both, and the time of the last record of each market, are at [`/metrics`](../reference/metrics.md#market-data). Only the market series are pushed, because each value belongs to the second of its record.
 
 ## Main packages
 

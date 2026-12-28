@@ -8,8 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/mioxin/arb-info/internal/access/accessdb"
+	"github.com/mioxin/arb-info/internal/metrics"
 )
 
 // Close codes sent to a stream whose access ended.
@@ -127,6 +129,17 @@ func (s *Streams) Track(p Principal, cancel context.CancelCauseFunc) (release fu
 			delete(s.perUser, st.user)
 		}
 	}, true
+}
+
+// Metrics are the registry's collectors.
+func (s *Streams) Metrics() []prometheus.Collector {
+	return []prometheus.Collector{
+		metrics.Gauge("arb_api_streams_open", "Open WebSocket streams.", nil, func() float64 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return float64(len(s.open))
+		}),
+	}
 }
 
 // Run sweeps until ctx ends.

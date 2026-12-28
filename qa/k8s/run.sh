@@ -20,6 +20,7 @@ git rev-parse --verify HEAD > "$report/revision.txt"
 git status --porcelain > "$report/worktree-status.txt"
 
 source qa/ports.sh
+source qa/metrics.sh
 source qa/k8s/cluster.sh
 source qa/k8s/values.sh
 source qa/k8s/policies.sh
@@ -255,9 +256,15 @@ done
 [[ $other == 401 ]] || fail "client B gets $other: it shares the limit of client A"
 # The limit allows a new attempt every 12 s, so one of them may get through.
 ((forged >= 3)) || fail "a forged X-Forwarded-For gets past the limit"
+# The ingress of the chart must not lead to the metrics. The API server of
+# the cluster may read them, as it runs on the node.
+kubectl get --raw /api/v1/namespaces/arb/services/api:8080/proxy/metrics > "$report/metrics-api.txt" ||
+    fail "the metrics of the API cannot be read in the cluster"
+metrics_are_closed "$report" "$report/metrics-api.txt" https://arb.localhost docker exec "$cluster_name-client-a" \
+    curl -sk --max-time 10 --connect-to "arb.localhost:443:$address:443" || fail "the metrics are not closed"
 docker rm -f "${clients[@]}" > /dev/null
 clients=()
-pass "3: client A is refused, client B is not, a forged header does not help"
+pass "3: client A is refused, client B is not, a forged header does not help, the metrics are closed"
 
 # Memory and restarts under the load of three venues, before the stop.
 docker exec "$node" crictl stats -o json > "$runtime/stats.json"

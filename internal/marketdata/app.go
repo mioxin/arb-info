@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/mioxin/arb-info/internal/archive"
@@ -25,6 +26,7 @@ import (
 	"github.com/mioxin/arb-info/internal/marketdata/l2"
 	"github.com/mioxin/arb-info/internal/marketdata/synthetic"
 	"github.com/mioxin/arb-info/internal/marketmetrics"
+	"github.com/mioxin/arb-info/internal/metrics"
 	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/service"
 	"github.com/mioxin/arb-info/internal/signals"
@@ -223,11 +225,15 @@ func New(ctx context.Context, opts Options) (service.App, error) {
 		}
 	}
 	if opts.MetricsURL != "" {
-		agg = marketmetrics.NewAggregator(opts.MetricsURL, func() []marketmetrics.Counter { return counters(loops) }, opts.Logger)
+		agg = marketmetrics.NewAggregator(opts.MetricsURL, opts.Logger)
 		for _, l := range loops {
 			l.Offer = agg.Offer
 		}
 	}
+	pruneFailures := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "arb_archive_prune_failures_total",
+		Help: "Failed attempts to delete archive segments past their retention.",
+	})
 	run := func(ctx context.Context) error {
 		g, gctx := errgroup.WithContext(ctx)
 		for _, l := range loops {
@@ -240,6 +246,7 @@ func New(ctx context.Context, opts Options) (service.App, error) {
 		g.Go(func() error {
 			archive.RunPruner(gctx, opts.Store, opts.SegmentDuration, opts.PruneInterval, func(n int, err error) {
 				if err != nil {
+					pruneFailures.Inc()
 					opts.Logger.Warn("archive prune failed", "error", err)
 				} else if n > 0 {
 					opts.Logger.Info("archive pruned", "segments", n)
@@ -272,6 +279,8 @@ func New(ctx context.Context, opts Options) (service.App, error) {
 		// Archive and metric-store outages do not make market-data unready
 		// (spec §4.2, §4.4); they show on /v1/archive/status.
 		Ready: func() bool { return nc.IsConnected() },
+		Metrics: slices.Concat(collectors(loops, agg), metrics.NATS("market-data", nc),
+			[]prometheus.Collector{pruneFailures}),
 		Run:   run,
 		Close: closeAll,
 	}, nil
@@ -282,28 +291,6 @@ func ControlFile(dir, exchange, instrument string) string {
 	m := archive.Market{Exchange: exchange, Instrument: instrument}
 	name := strings.ReplaceAll(strings.Trim(strings.TrimPrefix(m.Prefix(), "l2/"), "/"), "/", "_")
 	return filepath.Join(dir, name+".ndjson")
-}
-
-func counters(loops []*Loop) []marketmetrics.Counter {
-	var out []marketmetrics.Counter
-	for _, l := range loops {
-		s := l.Writer.Status()
-		lbl := func(extra ...string) map[string]string {
-			m := map[string]string{"exchange": l.Market.Exchange, "instrument": l.Market.Instrument}
-			for i := 0; i+1 < len(extra); i += 2 {
-				m[extra[i]] = extra[i+1]
-			}
-			return m
-		}
-		out = append(out,
-			marketmetrics.Counter{Name: "arb_archive_segments_total", Labels: lbl("result", "written"), Value: float64(s.Written)},
-			marketmetrics.Counter{Name: "arb_archive_segments_total", Labels: lbl("result", "failed"), Value: float64(s.Failed)},
-			marketmetrics.Counter{Name: "arb_archive_segments_total", Labels: lbl("result", "dropped"), Value: float64(s.Dropped)},
-			marketmetrics.Counter{Name: "arb_archive_incomplete_ms_total", Labels: lbl(), Value: float64(s.IncompleteMS)},
-			marketmetrics.Counter{Name: "arb_market_rejected_records_total", Labels: lbl(), Value: float64(l.Rejected())},
-		)
-	}
-	return out
 }
 
 // newReducer builds the market's reducer for its archive format.

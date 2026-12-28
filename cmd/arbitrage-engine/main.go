@@ -52,6 +52,6 @@ func main() {
 		if err != nil {
 			return service.App{}, err
 		}
-		return service.App{Routes: eng.Routes(), Ready: eng.Ready, Run: eng.Run, Close: eng.Close}, nil
+		return service.App{Routes: eng.Routes(), Ready: eng.Ready, Metrics: eng.Metrics(), Run: eng.Run, Close: eng.Close}, nil
 	})
 }

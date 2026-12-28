@@ -41,6 +41,8 @@ Commands are for the [local Compose stack](../guides/operator.md#start-a-local-s
 | NATS | All services with a NATS connection, and the API in the Compose stack |
 | S3, VictoriaMetrics | None. Look at the [archive](#archive-or-metrics-are-not-written) |
 
+The service itself also says it: [`arb_readiness_check_up`](../reference/metrics.md#every-service) at `/metrics` is 0 for each check that failed.
+
 **Action.** Repair the store. Do not restart the services: they reconnect by themselves.
 
 **Recovered when** `arb ps` shows every service `healthy` again.
@@ -190,7 +192,7 @@ If messages leave the stream before they were read, the log shows `history strea
 
 **Symptom.** `market-data` stays ready, but logs `archive interval incomplete` or `metric push failed`.
 
-**Check.** `/v1/archive/status`: `failed`, `dropped` and `incomplete_ms` grow, `last_error` names the cause.
+**Check.** `/v1/archive/status`: `failed`, `dropped` and `incomplete_ms` grow, `last_error` names the cause. For the market series, `arb_metric_pushes_failed_total` at `/metrics` grows.
 
 **Action.** Repair S3 or VictoriaMetrics, or the credentials. Signals are not affected. `market-data` tries again with the next data.
 
