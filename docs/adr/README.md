@@ -21,7 +21,7 @@ An architecture decision record (ADR) describes one decision: the problem, the o
 | [0008](0008-go-and-four-services.md) | Write four Go services in one module | 2026-12-01 | Implemented |
 | [0009](0009-nats-core-and-jetstream.md) | Send books over NATS Core and signals over JetStream | 2026-12-01 | Implemented |
 | [0010](0010-postgresql-without-time-series-extension.md) | Use plain PostgreSQL for structured data | 2026-12-01 | Implemented |
-| [0011](0011-victoriametrics-for-market-series.md) | Keep per-second market series in VictoriaMetrics | 2026-12-01 | Implemented for market series |
+| [0011](0011-victoriametrics-for-market-series.md) | Keep per-second market series in VictoriaMetrics | 2026-12-01 | Implemented. On Kubernetes for market series only |
 | [0012](0012-s3-object-storage.md) | Store archive files behind the S3 API | 2026-12-01 | Implemented |
 | [0013](0013-static-react-frontend.md) | Build the web page as static files with React | 2026-12-01 | Implemented |
 | [0014](0014-goose-migrations-with-own-role.md) | Change the schema only by numbered migrations under a separate role | 2026-12-01 | Implemented |

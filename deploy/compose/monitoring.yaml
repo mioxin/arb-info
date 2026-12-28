@@ -1,0 +1,57 @@
+# Monitoring for the stack of compose.yaml and apps.yaml, as a third file:
+# VictoriaMetrics collects the metrics of the services, blackbox_exporter
+# asks the API with a key, Grafana shows dashboards and sends alerts.
+services:
+  victoriametrics:
+    command:
+      - -storageDataPath=/victoria-metrics-data
+      - -retentionPeriod=30d
+      - -promscrape.config=/etc/victoriametrics/scrape.yaml
+    volumes: [./deploy/monitoring/scrape.yaml:/etc/victoriametrics/scrape.yaml:ro]
+    networks: [default, probe]
+
+  api:
+    networks: {default: {aliases: [api-pods]}, probe: {}}
+
+  # It sends the API key to any address that a caller names. So it has no port
+  # on the host, and shares a network only with the store, which calls it, and
+  # the API, which it asks.
+  blackbox:
+    image: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
+    user: "65532:65532"
+    read_only: true
+    command: [--config.file=/etc/blackbox/blackbox.yaml]
+    volumes:
+      - ./deploy/monitoring/blackbox.yaml:/etc/blackbox/blackbox.yaml:ro
+      # The directory, not the file: a new key appears without a restart.
+      - ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/probe:/etc/blackbox/key:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9115/-/healthy"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    networks: [probe]
+
+  # The image has no shell and no program for a health check. Its database is
+  # in memory: everything comes from files, and the password of "admin" is the
+  # one of grafana.env after every start. From 13.2 on, this image has no
+  # data source for Prometheus.
+  grafana:
+    image: grafana/grafana:13.1.13-distroless-slim@sha256:0e2b6562b794b930d681168b2039c94fe797e4de5d0345610c83e0d40fae6144
+    user: "65532:65532"
+    read_only: true
+    tmpfs: ["/var/lib/grafana:uid=65532,gid=65532", /tmp]
+    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/grafana.env
+    ports: ["127.0.0.1::3000"]
+    volumes:
+      - ./deploy/monitoring/grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      - ./deploy/monitoring/grafana/datasource.yaml:/etc/grafana/provisioning/datasources/datasource.yaml:ro
+      - ./deploy/monitoring/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro
+      - ./deploy/monitoring/grafana/notifications.yaml:/etc/grafana/provisioning/alerting/notifications.yaml:ro
+      - ./deploy/monitoring/grafana/rules.yaml:/etc/grafana/provisioning/alerting/rules.yaml:ro
+      - ./deploy/monitoring/dashboards:/etc/grafana/dashboards:ro
+
+networks:
+  # Without a way out, the key cannot leave this machine through the probe.
+  probe:
+    internal: true

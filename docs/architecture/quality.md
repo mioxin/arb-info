@@ -118,6 +118,7 @@ Known gaps:
 - The services have endpoints without a login: `/metrics` in all four, `/v1/partitions` in the engine, `/v1/archive/status` in `market-data` and `/status` in the notifier. They must not be public. `make qa-channels` and `make qa-k8s` check this for `/metrics` of the API.
 - NATS, Redis and VictoriaMetrics accept everyone on the private network of Compose. On Kubernetes only the services that need them can connect. NATS permissions are planned (#90).
 - SeaweedFS checks credentials only on the S3 port 8333. Its other ports are open to everyone on the private network: master 9333 and 19333, filer 8888 and 18888, volume server 9340 and 19340, S3 gRPC 18333. Without credentials the archive can be read, changed and deleted there. This gap is open in the Compose setup. On Kubernetes the [Helm charts](../../deploy/helm/README.md#who-may-connect) close these ports with a network policy, if the cluster enforces policies.
+- VictoriaMetrics accepts everyone on the private network of Compose, also for writing. Someone there could hide an alert.
 - An API key with the scope `settings` can read signal data in delivery texts.
 
 ## Testability

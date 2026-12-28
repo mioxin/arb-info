@@ -1,0 +1,17 @@
+# Where alerts go: one webhook. Its address can hold a token, so it comes from
+# the environment and is treated as a secret.
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: operator
+    receivers:
+      - uid: operator-webhook
+        type: webhook
+        settings: {url: $ALERT_WEBHOOK_URL, httpMethod: POST}
+policies:
+  - orgId: 1
+    receiver: operator
+    group_by: [alertname]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h

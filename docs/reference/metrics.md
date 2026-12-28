@@ -1,12 +1,12 @@
 # Metrics
 
-Each service answers `GET /metrics` on its HTTP port with its metrics in the text format of Prometheus. Nothing in this repository collects them yet: scraping, dashboards and alert rules are planned (#89). To look at them now, ask the port of a service:
+Each service answers `GET /metrics` on its HTTP port with its metrics in the text format of Prometheus. In Compose, [the monitoring](../guides/operator.md#monitoring) collects them every 15 seconds and raises alerts; the Helm charts do not have it yet (#89). To look at them directly, ask the port of a service:
 
 ```sh
 curl -s "http://$(docker compose port arbitrage-engine 8080)/metrics"
 ```
 
-**`/metrics` has no login and must not be public.** The public address of the API is the prefix `/v1/`, and `/metrics` is outside of it. `make qa-channels` and `make qa-k8s` check that the public address does not show it. On Kubernetes the [network policies](../../deploy/helm/README.md#who-may-connect) let only Traefik connect to the API and no pod to the other services, so a collector will need a policy of its own.
+**`/metrics` has no login and must not be public.** The public address of the API is the prefix `/v1/`, and `/metrics` is outside of it. `make qa-channels` and `make qa-k8s` check that the public address does not show it. On Kubernetes the [network policies](../../deploy/helm/README.md#who-may-connect) let only Traefik connect to the API and no pod to the other services, so a collector needs a policy of its own there.
 
 ## Reading the tables
 
@@ -77,10 +77,12 @@ Metrics marked with "leader" come from the leader only. If the leader cannot rea
 | `arb_notifier_oldest_due_age_seconds` | gauge |  | Leader: age of the oldest delivery that waits to be sent, 0 for none |
 | `arb_notifier_sender_halted` | gauge |  | Leader: 1 while Telegram refuses the bot token |
 | `arb_notifier_last_telegram_poll_timestamp_seconds` | gauge |  | Leader with a bot token: last successful answer to the poll for updates |
-| `arb_notifier_deliveries_total` | counter | `state` | Deliveries by their end: `sent`, `failed`, `unknown`, `expired` or `revoked`. Those that ended as designed (`superseded`, `suppressed`) are not counted |
+| `arb_notifier_deliveries_total` | counter | `state` | Deliveries by their end: `sent`, `failed`, `blocked`, `unknown`, `expired` or `revoked`. `blocked` is a failed delivery to a user who blocked the bot or deleted the chat; the delivery itself has the state `failed`. Many at once can mean that the notifier has the token of another bot (not tested). Those that ended as designed (`superseded`, `suppressed`) are not counted |
 | `arb_notifier_delivery_delay_seconds` | histogram |  | Age of a message's content when Telegram accepted it. This is not how long the alert waited, because a waiting alert gets the newest numbers of its signal. For the wait see `arb_notifier_oldest_due_age_seconds` |
 
 ## What to watch
+
+The [alert rules](../../deploy/monitoring/grafana/rules.yaml) watch the most important of these by themselves. The others help to find a cause:
 
 | Question | Expression |
 | --- | --- |
@@ -96,10 +98,12 @@ Metrics marked with "leader" come from the leader only. If the leader cannot rea
 | Is a connection pool too small? | `rate(arb_db_pool_wait_seconds_total[5m])` |
 | Does nobody send alerts? | `sum(arb_notifier_leader) == 0`, `arb_notifier_sender_halted == 1` |
 | Do alerts wait? | `arb_notifier_oldest_due_age_seconds` |
-| Do alerts fail? | `increase(arb_notifier_deliveries_total{state=~"failed\|unknown"}[10m])` |
+| Do alerts fail? | `increase(arb_notifier_deliveries_total{state=~"failed\|unknown\|expired"}[10m])` |
 | Did a process restart? | `changes(process_start_time_seconds[15m]) > 0` |
 
-A process that is down shows nothing at all, so a collector must also watch whether it gets an answer.
+A process that is down shows nothing at all. For this the store records `up` for each address that it asks: 1 for an answer, 0 for none. When a container is gone, its address and its `up` disappear too, so the rule "Service down" names every service. It fires when no process of a service answers, or when one is there but stuck. **It does not fire when one of several processes is gone**, because it does not know how many there should be.
+
+`probe_success` comes from blackbox_exporter. It is 1 when a request to `/v1/signals` with an API key brought the status 200 and a complete snapshot.
 
 ## Profiles
 

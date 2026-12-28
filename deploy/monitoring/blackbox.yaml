@@ -1,0 +1,15 @@
+# The probe of the API: a success is the status 200 and a complete snapshot of
+# signals. An empty list is fine, because there may be no signal right now.
+modules:
+  signals:
+    prober: http
+    timeout: 5s
+    http:
+      preferred_ip_protocol: ip4
+      valid_status_codes: [200]
+      follow_redirects: false
+      # Read again for every probe, so a new key needs no restart.
+      authorization: {credentials_file: /etc/blackbox/key/api-key}
+      body_size_limit: 10MB
+      fail_if_body_json_not_matches_cel: >-
+        body.type == "stream.snapshot.v1" && body.epoch != "" && body.cursor >= 0 && type(body.signals) == list

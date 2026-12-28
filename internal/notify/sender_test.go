@@ -439,6 +439,7 @@ func TestSenderRejected(t *testing.T) {
 		if h.value(t, `SELECT state FROM arb.telegram_bindings WHERE chat_id = $1`, chat) != "blocked" {
 			t.Fatal("binding not blocked")
 		}
+		checkEnded(t, h.send.metrics, map[string]float64{"blocked": 1})
 	})
 	t.Run("private chat gone", func(t *testing.T) {
 		h, chat := oneDelivery(t, 0)
@@ -448,6 +449,7 @@ func TestSenderRejected(t *testing.T) {
 			h.value(t, `SELECT state FROM arb.telegram_bindings WHERE chat_id = $1`, chat) != "blocked" {
 			t.Fatalf("state %s, want failed with the binding blocked", got)
 		}
+		checkEnded(t, h.send.metrics, map[string]float64{"blocked": 1})
 	})
 	t.Run("channel rights", func(t *testing.T) {
 		f := newFixture(t)
@@ -467,6 +469,7 @@ func TestSenderRejected(t *testing.T) {
 			"false rejected: Bad Request: not enough rights to send text messages to the chat" {
 			t.Fatal("lost rights not recorded")
 		}
+		checkEnded(t, h.send.metrics, map[string]float64{"failed": 1})
 	})
 }
 

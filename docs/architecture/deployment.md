@@ -4,7 +4,7 @@ This page describes what can be deployed today: a Docker Compose setup for one m
 
 ## Compose setup
 
-`compose.yaml` holds the stores and the broker. `deploy/compose/apps.yaml` adds the services. The commands are in [the Compose guide](../../deploy/compose/README.md).
+`compose.yaml` holds the stores and the broker. `deploy/compose/apps.yaml` adds the services, and `deploy/compose/monitoring.yaml` the [monitoring](#monitoring). The commands are in [the Compose guide](../../deploy/compose/README.md).
 
 ```mermaid
 flowchart TB
@@ -40,6 +40,28 @@ flowchart TB
 ```
 
 The stores have no port on the host.
+
+### Monitoring
+
+```mermaid
+flowchart LR
+    host["Host<br/>127.0.0.1, random port"]
+    services["market-data, engine,<br/>api, notifier"]
+    vm["victoriametrics"]
+    blackbox["blackbox"]
+    api["api"]
+    grafana["grafana"]
+    webhook["Webhook of the operator"]
+
+    vm -->|"/metrics, every 15 s"| services
+    vm -->|"every 30 s"| blackbox
+    blackbox -->|"/v1/signals with a key"| api
+    grafana -->|"dashboards, rules"| vm
+    host -->|"login as admin"| grafana
+    grafana -->|"alerts"| webhook
+```
+
+`blackbox` would send its API key to any address that a caller names. So it has no port on the host and is not in the common network: it shares the network `probe` with VictoriaMetrics and the API only, and this network has no way out. Grafana keeps nothing. Its settings are the files in `deploy/monitoring/`, so silences and the state of open alerts are lost with a restart. [ADR 0011](../adr/0011-victoriametrics-for-market-series.md) gives the reasons.
 
 ### Order of the start
 
@@ -159,6 +181,7 @@ The Compose setup starts one of each. The acceptance checks run several ([covera
 | --- | --- | --- |
 | Ingress for the Compose setup | Its page cannot reach the API. `make qa-channels` puts Traefik in front for its tests. The Helm charts have an ingress | None |
 | Bot token in the Helm charts | An installation on Kubernetes sends no alerts | None |
+| Monitoring in the Helm charts | Nobody collects the metrics on Kubernetes, and no alert is raised | #89 |
 | Backup of PostgreSQL | Data is lost with the volume | #47, [targets](../operations/targets.md#recovery) |
 | NATS logins per service | Everyone on the network may publish | #90 |
 | Real market data | Synthetic feeds only | [Market admission](../market-admission.md). Real prices by snapshots are planned (#96), [ADR 0061](../adr/0061-real-prices-by-snapshots.md) |

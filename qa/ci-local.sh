@@ -137,7 +137,7 @@ quick) steps=(whitespace vet test govulncheck) ;;
 # untracked files would always make a developer tree "dirty".
 full) steps=(tools whitespace actionlint syntax helm-check qa-contracts sqlc
     qa-book qa-pricing qa-lifecycle qa-access qa-replay qa-coverage qa-slice qa-channels qa-load
-    qa-k8s qa-smoke) ;;
+    qa-alerts qa-k8s qa-smoke) ;;
 *) die "unknown mode $mode; use quick or full" ;;
 esac
 

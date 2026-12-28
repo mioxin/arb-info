@@ -5,7 +5,7 @@ ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
 export ARB_LOCAL_ENV_DIR
 suffix=${ARB_LOCAL_ENV_DIR##*.}
 project="arb-smoke-${suffix,,}"
-compose=(docker compose -p "$project" -f compose.yaml -f deploy/compose/apps.yaml)
+compose=(docker compose -p "$project" -f compose.yaml -f deploy/compose/apps.yaml -f deploy/compose/monitoring.yaml)
 dc() { "${compose[@]}" "$@"; }
 services=(market-data arbitrage-engine api notifier)
 cleanup() {
@@ -15,10 +15,11 @@ cleanup() {
             "$project" "$ARB_LOCAL_ENV_DIR" >&2
         exit "$((rc == 0 ? 1 : rc))"
     fi
-    if ! rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,database,api,notifier,operator,migrate,s3}.env; then
+    if ! rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,database,api,notifier,operator,migrate,s3,grafana}.env \
+        "$ARB_LOCAL_ENV_DIR/probe/api-key"; then
         rc=$((rc == 0 ? 1 : rc))
     fi
-    if ! rmdir -- "$ARB_LOCAL_ENV_DIR"; then
+    if ! rmdir -- "$ARB_LOCAL_ENV_DIR"/probe "$ARB_LOCAL_ENV_DIR"; then
         rc=$((rc == 0 ? 1 : rc))
     fi
     exit "$rc"
@@ -113,6 +114,17 @@ expect_http market-data /health 200
 expect_http api /ready 200
 dc up -d --wait --wait-timeout 120 s3
 expect_http market-data /ready 200
+
+# The store collects from every service and from the probe, with the shipped
+# files. A sample is visible after about 30 seconds.
+jobs='["api","api-probe","arbitrage-engine","market-data","notifier"]'
+deadline=$((SECONDS+120))
+until up=$(dc exec -T victoriametrics wget -qO- 'http://127.0.0.1:8428/api/v1/query?query=min%20by%20(job)%20(up)') &&
+    jq -e --argjson jobs "$jobs" '[.data.result[] | select(.value[1] == "1") | .metric.job] | sort == $jobs' <<< "$up" > /dev/null; do
+    (( SECONDS < deadline )) || { echo "VictoriaMetrics does not collect all of $jobs: $up" >&2; exit 1; }
+    sleep 2
+done
+echo "VictoriaMetrics collects all of $jobs"
 
 dc stop victoriametrics
 expect_http market-data /ready 200

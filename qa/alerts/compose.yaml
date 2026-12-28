@@ -1,0 +1,103 @@
+# What make qa-alerts adds to compose.yaml, apps.yaml and monitoring.yaml.
+# Paths are relative to the root of the repository, but those inside a service
+# that "extends" takes over are not, so they are repeated here.
+services:
+  # The memory limit of the Helm chart.
+  victoriametrics:
+    mem_limit: 384m
+    command:
+      - -storageDataPath=/victoria-metrics-data
+      - -retentionPeriod=30d
+      - -promscrape.config=/etc/victoriametrics/scrape.yaml
+      # A service that is started again is found sooner; the default is 30 s.
+      - -promscrape.dnsSDCheckInterval=5s
+    volumes: ["${QA_RUNTIME:?}/scrape.yaml:/etc/victoriametrics/scrape.yaml:ro"]
+
+  # The store of the fast Grafana at first: it answers, but knows nothing.
+  victoriametrics-empty:
+    extends: {file: compose.yaml, service: victoriametrics}
+    profiles: [empty]
+    command: [-storageDataPath=/tmp/data]
+    volumes: !reset []
+    tmpfs: /tmp
+
+  market-data:
+    environment: &market-data
+      # The archive notices an outage of its store within seconds.
+      ARCHIVE_SEGMENT_SECONDS: "5"
+    volumes: [./qa/alerts/feeds.json:/etc/arb/feeds.json:ro]
+
+  # A venue of its own, so that it can fall silent alone.
+  market-data-okx:
+    extends: {file: deploy/compose/apps.yaml, service: market-data}
+    build: {context: .}
+    environment: *market-data
+    volumes: [./qa/channels/feeds-okx.json:/etc/arb/feeds.json:ro]
+    networks: {default: {aliases: [market-data]}}
+
+  arbitrage-engine:
+    environment: &engine
+      ENGINE_INSTANCE: engine-a
+      PARTITIONS_FILE: /etc/arb/partitions.json
+    volumes: &engine-files
+      - ./qa/channels/topology.json:/etc/arb/topology.json:ro
+      - ./qa/k8s/partitions.json:/etc/arb/partitions.json:ro
+
+  # It calculates ETH, and nobody takes over when it is gone.
+  engine-b:
+    extends: {file: deploy/compose/apps.yaml, service: arbitrage-engine}
+    build: {context: .}
+    environment:
+      <<: *engine
+      ENGINE_INSTANCE: engine-b
+    volumes: *engine-files
+    networks: {default: {aliases: [arbitrage-engine]}}
+
+  api:
+    environment: {TELEGRAM_BOT_USERNAME: qa_bot}
+    volumes: [./qa/channels/topology.json:/etc/arb/topology.json:ro]
+
+  notifier:
+    environment:
+      TELEGRAM_BOT_TOKEN_FILE: /run/bot-token
+      TELEGRAM_API_URL: http://127.0.0.1:18081
+      TELEGRAM_ALLOW_INSECURE_API_URL: "1"
+      WEB_BASE_URL: https://arb.invalid
+    volumes: ["${QA_RUNTIME:?}/bot-token:/run/bot-token:ro"]
+
+  # The notifier accepts another Telegram only on its own loopback address.
+  telegram:
+    image: &busybox prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
+    network_mode: service:notifier
+    entrypoint: [/telegram-fake, -listen, "127.0.0.1:18081"]
+    volumes: [./build/telegram-fake:/telegram-fake:ro]
+    init: true
+
+  # Grafana as it is shipped, and a second one with the same rules on shorter
+  # times (run.sh makes the files). Both send to the receiver.
+  grafana:
+    environment: {ALERT_WEBHOOK_URL: "http://receiver:8080/cgi-bin/alert?shipped"}
+  grafana-fast:
+    extends: {file: deploy/compose/monitoring.yaml, service: grafana}
+    environment:
+      ALERT_WEBHOOK_URL: "http://receiver:8080/cgi-bin/alert?fast"
+      # Grafana sends nothing before it reads the webhook, by default 60 s
+      # after its start.
+      GF_UNIFIED_ALERTING_ALERTMANAGER_CONFIG_POLL_INTERVAL: 5s
+    volumes:
+      - ./deploy/monitoring/grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      - ${QA_RUNTIME:?}/datasource.yaml:/etc/grafana/provisioning/datasources/datasource.yaml:ro
+      - ./deploy/monitoring/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro
+      - ./deploy/monitoring/dashboards:/etc/grafana/dashboards:ro
+      - ${QA_RUNTIME:?}/notifications.yaml:/etc/grafana/provisioning/alerting/notifications.yaml:ro
+      - ${QA_RUNTIME:?}/rules.yaml:/etc/grafana/provisioning/alerting/rules.yaml:ro
+
+  # Writes every message as one line to the evidence.
+  receiver:
+    image: *busybox
+    user: ${QA_USER:?}
+    entrypoint: [httpd, -f, -p, "8080", -h, /www]
+    init: true
+    volumes:
+      - ./qa/alerts/receive.sh:/www/cgi-bin/alert:ro
+      - ${QA_REPORT_DIR:?}:/received

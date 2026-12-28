@@ -27,8 +27,9 @@ cleanup() {
         rm -- "$ARB_LOCAL_ENV_DIR/postgres.env" "$ARB_LOCAL_ENV_DIR/database.env" \
             "$ARB_LOCAL_ENV_DIR/api.env" "$ARB_LOCAL_ENV_DIR/notifier.env" \
             "$ARB_LOCAL_ENV_DIR/operator.env" "$ARB_LOCAL_ENV_DIR/migrate.env" \
-            "$ARB_LOCAL_ENV_DIR/s3.env" &&
-            rmdir -- "$ARB_LOCAL_ENV_DIR" || cleanup_status=$?
+            "$ARB_LOCAL_ENV_DIR/s3.env" "$ARB_LOCAL_ENV_DIR/grafana.env" \
+            "$ARB_LOCAL_ENV_DIR/probe/api-key" &&
+            rmdir -- "$ARB_LOCAL_ENV_DIR/probe" "$ARB_LOCAL_ENV_DIR" || cleanup_status=$?
         if [ "$cleanup_status" -ne 0 ]; then
             printf 'Credential removal failed for project %s (%s, exit %s)\n' \
                 "$project" "$ARB_LOCAL_ENV_DIR" "$cleanup_status" >&2
