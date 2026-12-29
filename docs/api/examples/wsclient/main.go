@@ -9,8 +9,9 @@
 //   - a view change (another preset or size) is a new subscription that
 //     starts from its own snapshot;
 //   - close code 4401 (access revoked) is final; 1011 (access
-//     unverifiable), a dropped connection or a 503 is retried with jittered
-//     exponential backoff;
+//     unverifiable), a dropped connection, a 429 or a 503 is retried with
+//     jittered exponential backoff, which starts after the Retry-After of
+//     the answer;
 //   - filters the server does not offer (here: base asset, minimum net
 //     profit) are applied by the client to the view it receives.
 //
@@ -37,6 +38,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,6 +87,17 @@ var errResnapshot = errors.New("resnapshot")
 
 // errRevoked is final: the key no longer grants access.
 var errRevoked = errors.New("access revoked")
+
+// refusedError is a limit or an outage: the server takes no stream before
+// retryAfter.
+type refusedError struct {
+	status     int
+	retryAfter time.Duration
+}
+
+func (e *refusedError) Error() string {
+	return fmt.Sprintf("HTTP %d, retry after %s", e.status, e.retryAfter)
+}
 
 type client struct {
 	base   *url.URL
@@ -188,6 +201,9 @@ func (c *client) run(ctx context.Context, v view, views <-chan view) error {
 			failures = 0 // a long healthy connection resets the backoff
 		}
 		wait := backoff(failures)
+		if r, ok := errors.AsType[*refusedError](err); ok {
+			wait += r.retryAfter
+		}
 		failures++
 		fmt.Printf("reconnect in %s after: %v\n", wait.Round(time.Millisecond), err)
 		select {
@@ -226,8 +242,18 @@ func (c *client) follow(ctx context.Context, v view) error {
 	header := http.Header{"Authorization": {"Bearer " + c.key}}
 	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
-		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		if resp == nil {
+			return err
+		}
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
 			return fmt.Errorf("%w: HTTP %d", errRevoked, resp.StatusCode)
+		case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+			// Without a usable header the backoff alone decides. A number too
+			// large for an int reads as the largest one, so it waits a minute
+			// like every other long wait.
+			seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+			return &refusedError{status: resp.StatusCode, retryAfter: time.Duration(min(max(0, seconds), 60)) * time.Second}
 		}
 		return err
 	}

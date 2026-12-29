@@ -8,6 +8,8 @@ const accessRevoked = 4401;
 const snapshotTimeout = 10_000;
 // A connection that lived this long proves the server healthy again.
 const healthyAfter = 10_000;
+// The longest Retry-After that is followed. A proxy may send any number.
+const maxWait = 60_000;
 // A connection can die without a close event, and the server sends nothing
 // while the market is quiet. So a live stream is given up when this many
 // clock polls in a row had no answer and no frame arrived for quietAfter.
@@ -151,14 +153,16 @@ export class SignalStream {
     this.publish({ status: "live", signals, problem: null });
   }
 
-  // lost marks the rows as not live and schedules the next attempt, no
-  // earlier than wait milliseconds from now.
+  // lost marks the rows as not live and schedules the next attempt. The
+  // random pause comes after wait, the server's Retry-After, so that clients
+  // that were refused together do not return together.
   private lost(problem: string | null, wait: number) {
     window.clearTimeout(this.timer);
     this.drop();
     if (this.liveSince && performance.now() - this.liveSince > healthyAfter) this.failures = 0;
     this.liveSince = 0;
-    this.timer = window.setTimeout(this.connect, Math.max(wait, backoff(this.failures++)));
+    const pause = Math.min(Math.max(wait, 0), maxWait) + backoff(this.failures++);
+    this.timer = window.setTimeout(this.connect, pause);
     this.publish({ status: "reconnecting", problem });
   }
 
@@ -181,7 +185,7 @@ export class SignalStream {
     }
     if (error.status === 400) this.hooks.onViewRefused();
     const problem = error.status === 429
-      ? "Too many live tables are open for this account. Close one in another tab or program."
+      ? "This account has too many live tables open or sends too many requests. Close one in another tab or program."
       : explain(error);
     this.lost(problem, error.retryAt === null ? 0 : error.retryAt - Date.now());
   }

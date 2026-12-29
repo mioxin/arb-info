@@ -3,6 +3,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -39,6 +42,31 @@ func TestCursorAndEpochRules(t *testing.T) {
 	}
 	if err := c.apply(upsert(8, "e2", "c", 1)); !errors.Is(err, errResnapshot) {
 		t.Fatalf("another epoch must resnapshot: %v", err)
+	}
+}
+
+func TestRefusalTellsWhenToReturn(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		header string
+		want   time.Duration
+	}{{429, "7", 7 * time.Second}, {503, "5", 5 * time.Second}, {503, "", 0},
+		{503, "9999999999", time.Minute}, {503, "99999999999999999999", time.Minute}, {429, "-5", 0}, {429, "soon", 0}} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tc.header != "" {
+				w.Header().Set("Retry-After", tc.header)
+			}
+			w.WriteHeader(tc.status)
+		}))
+		base, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = (&client{base: base}).follow(t.Context(), view{})
+		server.Close()
+		if r, ok := errors.AsType[*refusedError](err); !ok || r.status != tc.status || r.retryAfter != tc.want {
+			t.Errorf("HTTP %d with Retry-After %q: %v", tc.status, tc.header, err)
+		}
 	}
 }
 
