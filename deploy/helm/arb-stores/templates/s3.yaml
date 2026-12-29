@@ -15,7 +15,7 @@ metadata:
   name: s3
 spec:
   podSelector: {matchLabels: {app.kubernetes.io/name: s3}}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: market-data}}}]
       ports: [{port: 8333}]

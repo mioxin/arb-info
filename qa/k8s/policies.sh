@@ -2,9 +2,14 @@
 # Who can connect to what in the namespace arb. Sourced after cluster.sh.
 
 PROBE_IMAGE=curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
-# Every client is the label of a workload. "stranger" is none of them, and
-# "elsewhere" has the label of market-data in another namespace.
-POLICY_CLIENTS=(stranger elsewhere arbitrage-engine market-data api notifier provision-roles migrate frontend grafana blackbox victoriametrics)
+# Every client is the label of a workload, of all that the charts have.
+# "stranger" is none of them, and "elsewhere" has the label of market-data in
+# another namespace, where no policy limits it.
+POLICY_CLIENTS=(stranger elsewhere arbitrage-engine market-data api notifier provision-roles migrate frontend grafana blackbox
+    postgres redis nats victoriametrics s3)
+# An address for documentation (RFC 5737), added to the node. It stands for the
+# internet: it is in none of the private networks.
+PUBLIC_ADDRESS=203.0.113.10
 # The table of deploy/helm/README.md: a port and the clients it accepts. Each
 # of these ports must be found; others that are open must refuse everyone.
 POLICY_TABLE=(
@@ -24,11 +29,12 @@ POLICY_TABLE=(
     "frontend:8080"
     "blackbox:9115 victoriametrics"
     "grafana:3000"
-    # Not ours: it shows that the network of each client works.
-    "cluster-dns:53 ${POLICY_CLIENTS[*]}"
-    # Open to every pod but the only one with a rule for outgoing connections.
-    # All other ports refuse blackbox by themselves, so they do not show it.
-    "cluster-dns:9153 ${POLICY_CLIENTS[*]/blackbox/}"
+    # Not ours, and they accept everyone. So only the rules for the outgoing
+    # connections of a client can refuse it here.
+    "cluster-dns:53 elsewhere arbitrage-engine market-data api notifier provision-roles migrate grafana blackbox victoriametrics"
+    "cluster-dns:9153 elsewhere"
+    "node:6443 elsewhere"
+    "internet:6443 elsewhere grafana"
 )
 
 allowed() {
@@ -91,11 +97,59 @@ connects() {
         wait' probe "$@"
 }
 
+# known_names compares the workloads of the installation, whose jobs have ended
+# by now, with the table. A new or renamed one would otherwise go unchecked.
+known_names() {
+    local name names rc=0
+    names=$(kubectl -n arb get pods -l '!arb-qa/probe' -o json | jq -r '.items[].metadata.labels["app.kubernetes.io/name"]' | sort -u) || return
+    diff <(printf '%s\n' "${POLICY_CLIENTS[@]}" | grep -vxE 'stranger|elsewhere' | sort) - <<< "$names" ||
+        { echo "FAIL POLICY_CLIENTS (<) are not the workloads of the charts (>)"; rc=1; }
+    for name in $(cut -d: -f1 <<< "$1" | sort -u); do
+        printf '%s\n' "${POLICY_TABLE[@]}" | grep -q "^$name:" || { echo "FAIL $name listens, but has no row in POLICY_TABLE"; rc=1; }
+    done
+    return "$rc"
+}
+
+# check_client CLIENT ADDRESS PORT ... compares what a client reaches with the
+# table, prints what is wrong, and uses the array name_of of check_policies.
+check_client() {
+    local client=$1 deadline=$((SECONDS + 30)) answers port address got target want missing failed=0
+    shift
+    # A cluster limits a new pod only after a moment. This port refuses every
+    # client that has rules. From then on there is no exception.
+    if ! allowed "$client" cluster-dns:9153; then
+        while [[ $(connects "$client" "$dns" 9153) != *" no" ]] && ((SECONDS < deadline)); do sleep 1; done
+    fi
+    # The rules of the others learn the address of a new pod with a delay too,
+    # so allowed connections may need a moment. A forbidden one never may.
+    while :; do
+        answers=$(connects "$client" "$@") || return
+        [[ $(wc -l <<< "$answers") == "${#name_of[@]}" ]] || { echo "FAIL $client: no answer for some ports"; return 1; }
+        missing=0
+        while read -r port address got; do
+            target=${name_of["$port $address"]}
+            want=no
+            ! allowed "$client" "$target" || want=yes
+            if [[ $got == yes && $want == no ]]; then
+                echo "FAIL $client reaches $target"
+                failed=1
+            elif [[ $got == no && $want == yes ]]; then
+                missing=1
+                ((SECONDS < deadline)) || { echo "FAIL $client does not reach $target"; failed=1; }
+            fi
+        done <<< "$answers"
+        ((missing && SECONDS < deadline)) || break
+        sleep 1
+    done
+    return "$failed"
+}
+
 # check_policies compares every pair of client and target with the table and
 # prints the wrong ones.
 check_policies() {
-    local client target address list=() answers port got want failed=0 checked=0 deadline row found
+    local client target address dns node list=() answers failed=0 checks=() row found
     local -A name_of=()
+    node=k3d-$cluster_name-server-0
     kubectl create namespace arb-elsewhere > /dev/null || return
     kubectl -n arb-elsewhere wait serviceaccount/default --for=create --timeout=30s > /dev/null || return
     for client in "${POLICY_CLIENTS[@]}"; do
@@ -105,8 +159,11 @@ check_policies() {
         kubectl -n "$(namespace_of "$client")" wait pod "probe-$client" --for='jsonpath={.status.containerStatuses[0].started}=true' --timeout=60s > /dev/null || return
     done
     found=$(targets) || { echo "FAIL the open ports are unknown"; return 1; }
-    address=$(kubectl -n kube-system get service kube-dns -o jsonpath='{.spec.clusterIP}') || return
-    found+=$'\n'"cluster-dns:53 $address"$'\n'"cluster-dns:9153 $address"
+    known_names "$found" || failed=1
+    dns=$(kubectl -n kube-system get service kube-dns -o jsonpath='{.spec.clusterIP}') || return
+    address=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}') || return
+    docker exec "$node" ip address add "$PUBLIC_ADDRESS/32" dev lo || return
+    found+=$'\n'"cluster-dns:53 $dns"$'\n'"cluster-dns:9153 $dns"$'\n'"node:6443 $address"$'\n'"internet:6443 $PUBLIC_ADDRESS"
     for row in "${POLICY_TABLE[@]}"; do
         grep -q "^${row%% *} " <<< "$found" || { echo "FAIL ${row%% *} was not found, so it was not checked"; failed=1; }
     done
@@ -118,7 +175,7 @@ check_policies() {
     # The node may always connect. A port that refuses even the node would
     # make a refusal of a pod prove nothing.
     # shellcheck disable=SC2016 # expanded in the node
-    answers=$(docker exec "k3d-$cluster_name-server-0" sh -c '
+    answers=$(docker exec "$node" sh -c '
         while [ $# -gt 0 ]; do
             (echo | timeout 3 telnet "$1" "$2" 2>&1 | grep -q "Connected to" && echo "$2 $1") &
             shift 2
@@ -128,31 +185,15 @@ check_policies() {
         grep -qxF "$target" <<< "$answers" || { echo "FAIL ${name_of[$target]} does not answer the node"; failed=1; }
     done
     for client in "${POLICY_CLIENTS[@]}"; do
-        # The policy controller learns the address of a new pod with a delay,
-        # so allowed connections may need a moment. A forbidden one never may.
-        deadline=$((SECONDS + 30))
-        while :; do
-            answers=$(connects "$client" "${list[@]}") || return
-            [[ $(wc -l <<< "$answers") == "${#name_of[@]}" ]] || { echo "FAIL $client: no answer for some ports"; return 1; }
-            local missing=0
-            while read -r port address got; do
-                target=${name_of["$port $address"]}
-                want=no
-                ! allowed "$client" "$target" || want=yes
-                if [[ $got == yes && $want == no ]]; then
-                    echo "FAIL $client reaches $target"
-                    failed=1
-                elif [[ $got == no && $want == yes ]]; then
-                    missing=1
-                    ((SECONDS < deadline)) || { echo "FAIL $client does not reach $target"; failed=1; }
-                fi
-            done <<< "$answers"
-            ((missing && SECONDS < deadline)) || break
-            sleep 1
-        done
-        checked=$((checked + ${#name_of[@]}))
+        # Some clients may reach nothing at all, so this shows that their
+        # network works: the node may always connect.
+        address=$(kubectl -n "$(namespace_of "$client")" get pod "probe-$client" -o jsonpath='{.status.podIP}') || return
+        docker exec "$node" ping -c 1 -W 3 "$address" > /dev/null || { echo "FAIL $client has no network"; failed=1; }
+        check_client "$client" "${list[@]}" &
+        checks+=("$!")
     done
+    for client in "${checks[@]}"; do wait "$client" || failed=1; done
     kubectl -n arb delete pod -l arb-qa/probe --wait=true > /dev/null || return
     kubectl delete namespace arb-elsewhere > /dev/null || return
-    ((failed == 0)) && echo "$checked pairs of client and port are as in the table"
+    ((failed == 0)) && echo "$((${#POLICY_CLIENTS[@]} * ${#name_of[@]})) pairs of client and port are as in the table"
 }

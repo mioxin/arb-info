@@ -1,0 +1,28 @@
+# Which connections the pods may open. The first policy refuses all that no
+# other one allows, for every pod of the namespace. It belongs to this chart
+# and not to arb-stores, which is upgraded first: the services of the previous
+# version have no rules of their own and would lose every store.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+{{- $targets := dict
+    "arbitrage-engine" (list "postgres:5432" "redis:6379" "nats:4222" "nats:8222")
+    "api" (list "postgres:5432" "redis:6379" "nats:8222")
+    "market-data" (list "nats:4222" "nats:8222" "s3:8333" "victoriametrics:8428")
+    "notifier" (list "postgres:5432" "nats:4222" "nats:8222") }}
+{{- range $name, $to := $targets }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-egress
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: {{ $name }}}}
+  policyTypes: [Egress]
+  egress:
+    {{- include "arb.egress" (prepend $to $) | nindent 4 }}
+{{- end }}

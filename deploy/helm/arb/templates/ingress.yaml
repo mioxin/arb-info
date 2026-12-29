@@ -1,14 +1,23 @@
-# The file server of the page cannot set headers, so Traefik does. The page
-# loads and connects to its own origin only, and no other site may frame it.
+# The file server of the page cannot set headers, so Traefik does, also for the
+# API. The page loads and connects to its own origin only, and no other site
+# may frame it. make helm-check compares this with qa/channels/traefik.yml.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
+  # The name is older than the other headers. It stays: Helm changes the Ingress
+  # first, and Traefik serves no route whose Middleware does not exist yet.
   name: content-security-policy
 spec:
   headers:
     contentSecurityPolicy: >-
       default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self';
       base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+    contentTypeNosniff: true
+    referrerPolicy: same-origin
+    customResponseHeaders:
+      # Not stsSeconds: with 0 it sends no header, and browsers would go on
+      # remembering the last one.
+      Strict-Transport-Security: max-age={{ int64 .Values.ingress.hstsSeconds }}
 ---
 # One origin for the page and the API: the session cookie and the origin
 # checks depend on it. The internal ports of the other services stay closed.

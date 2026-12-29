@@ -8,6 +8,8 @@
 # same rules with shorter times, which `faster` lists; the faults use it. The
 # collection is faster too.
 set -euo pipefail
+# Numbers with a point, whatever the language of the machine.
+export LC_ALL=C
 cd "$(dirname "$0")/../.."
 
 root=${ALERTS_EVIDENCE:-.omo/evidence/qa-alerts}
@@ -379,8 +381,12 @@ say "one slow engine of two is late"
 
 # "Service down" in every state of a job, also those that the faults below do
 # not make. The numbers are made up, each state at a time of its own.
-down=$(awk '/uid: service-down/ {rule = 1} rule && /refId: B/ {exit} found {print} rule && /expr: \|-/ {found = 1}' \
-    deploy/monitoring/grafana/rules.yaml | xargs -d '\n' | tr -s ' ' | sed 's/^ //; s/ $//')
+# query_of UID prints the query of a rule in one line.
+query_of() {
+    awk -v uid="$1" '$0 ~ "uid: " uid "$" {rule = 1} rule && /refId: B/ {exit} found {print} rule && /expr: \|-/ {found = 1}' \
+        deploy/monitoring/grafana/rules.yaml | xargs -d '\n' | tr -s ' ' | sed 's/^ //; s/ $//'
+}
+down=$(query_of service-down)
 [[ $down == "$(jq -r '.panels[] | select(.title == "Services").targets[0].expr' deploy/monitoring/dashboards/overview.json)" ]] ||
     fail "the panel \"Services\" and the rule \"Service down\" differ"
 # The state, EXPECTED_PROCESSES of each process that answers, "up" of each
@@ -413,8 +419,45 @@ while IFS='|' read -r -u 3 state _ _ want; do
     [[ $got == "$want" ]] || wrong+=" ($state)"
 done 3< "$runtime/states"
 [[ -z $wrong ]] || fail "\"Service down\" is wrong in these states:$wrong"
-dc rm -sf victoriametrics-empty > /dev/null 2>&1
 say "\"Service down\" is right in $row made-up states"
+
+# "Clocks differ" in the same way. The state; for each process how many seconds
+# its clock is ahead of the store, how long it took to answer, and how long ago
+# that was ("-": a version without the metric); whether the rule fires.
+clocks=$(query_of clocks-differ)
+cat > "$runtime/clocks" << 'END'
+one process only|0|0.01|0|no
+one process only, far from the store|300|0.01|0|no
+the same clock everywhere, far from the store|-300 -300 -300|0.01 0.01 0.01|0 0 0|no
+one a little ahead|0 0.4 0|0.01 0.01 0.01|0 0 0|no
+one ahead|0 0.7 0|0.01 0.01 0.01|0 0 0|yes
+one behind|0 -0.7 0|0.01 0.01 0.01|0 0 0|yes
+one behind that is slow to answer|0 -0.7 0|0.01 0.3 0.01|0 0 0|yes
+the same clock, one slow to answer|0 0.9 0|0.01 0.9 0.01|0 0 0|no
+one stopped two minutes ago|0 0 0|0.01 0.01 0.01|0 120 0|no
+an old and a new process during an upgrade|0 - 0|0.01 0.01 0.01|0 0 15|no
+END
+made_up --post-data="$(awk -F '|' -v at="$at" '{
+        n = split($2, ahead, " "); split($3, took, " "); split($4, ago, " ")
+        for (i = 1; i <= n; i++) {
+            t = at - 900 * NR - ago[i]
+            if (ahead[i] != "-") printf "arb_clock_timestamp_seconds{job=\"api\",instance=\"%d\"} %.3f %d000\n", i, t + ahead[i], t
+            printf "scrape_duration_seconds{job=\"api\",instance=\"%d\"} %s %d000\n", i, took[i], t
+        }
+    }' "$runtime/clocks")" http://127.0.0.1:8428/api/v1/import/prometheus
+made_up --post-data= http://127.0.0.1:8428/internal/force_flush
+wrong='' row=0
+while IFS='|' read -r -u 3 state _ _ _ want; do
+    row=$((row + 1))
+    # An empty answer is wrong too: the rule would report that it cannot see.
+    got=$(made_up "http://127.0.0.1:8428/api/v1/query?time=$((at - 900 * row))&query=$(jq -rn --arg q "$clocks" '$q | @uri')" |
+        jq -r '.data.result[] | .value[1] | . + (if tonumber > 0.5 then " yes" else " no" end)')
+    printf '%s|%s|%s\n' "$state" "$want" "$got" >> "$report/clocks-differ.txt"
+    [[ ${got#* } == "$want" ]] || wrong+=" ($state)"
+done 3< "$runtime/clocks"
+[[ -z $wrong ]] || fail "\"Clocks differ\" is wrong in these states:$wrong"
+dc rm -sf victoriametrics-empty > /dev/null 2>&1
+say "\"Clocks differ\" is right in $row made-up states"
 
 # --- the faults; those side by side do not disturb each other
 
@@ -422,9 +465,10 @@ sql() { dc exec -T postgres psql -X -v ON_ERROR_STOP=1 -At -U arb -d arb -c "$1"
 
 # The first group. The key stays wrong until the shipped rule has fired too.
 begin "API probe failed" "{}" "Service down" "{}" "No notifier leads" "{}" "Partition without exactly one owner" "{}" \
-    "Venue silent" "{}" "Archive incomplete" "{}" "Old data not deleted" "{}" "Consumer backlog" "{}"
+    "Venue silent" "{}" "Archive incomplete" "{}" "Old data not deleted" "{}" "Consumer backlog" "{}" "Clocks differ" "{}"
 wrong_key=$since
 probe_key wrong
+dc up -d --no-deps api-behind >> "$report/compose-up.log" 2>&1
 dc stop notifier s3 2> /dev/null
 dc kill engine-b 2> /dev/null
 dc pause market-data-okx 2> /dev/null
@@ -443,6 +487,8 @@ fires "Venue silent" '{"exchange":"okx"}'
 fires "Archive incomplete"
 fires "Old data not deleted" '{"job":"market-data"}'
 fires "Consumer backlog" '{"consumer":"history"}'
+fires "Clocks differ"
+dc rm -sf api-behind > /dev/null 2>&1
 dc start notifier engine-b s3 2> /dev/null
 dc unpause market-data-okx 2> /dev/null
 # It lives in the network of the notifier, which is a new one now.
@@ -537,7 +583,7 @@ docker update --cpus "$(nproc)" "$(dc ps -q arbitrage-engine)" > /dev/null
 dc start postgres 2> /dev/null
 for title in "Service not ready" "API errors" "Signals late" "Signals lost" "API probe failed" \
     "Consumer backlog" "Archive incomplete" "Old data not deleted" "Telegram does not answer" "Messages do not arrive" \
-    "Channel rights lost" "NATS refuses a service"; do
+    "Channel rights lost" "NATS refuses a service" "Clocks differ"; do
     resolves "$title"
 done
 

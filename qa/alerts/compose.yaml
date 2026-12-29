@@ -79,6 +79,15 @@ services:
     volumes: [./build/telegram-fake:/telegram-fake:ro]
     init: true
 
+  # The store takes it for one more process of the API, with a wrong clock.
+  api-behind:
+    image: *busybox
+    profiles: [clock]
+    entrypoint: [nc, -lk, -p, "8080", -e, /clock.sh]
+    volumes: [./qa/alerts/clock.sh:/clock.sh:ro]
+    init: true
+    networks: {default: {aliases: [api-pods]}}
+
   # Grafana as it is shipped, and a second one with the same rules on shorter
   # times (run.sh makes the files). Both send to the receiver.
   grafana:

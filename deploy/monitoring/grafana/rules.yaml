@@ -86,6 +86,37 @@ groups:
         annotations:
           summary: "{{ .Labels.job }} is not ready: {{ .Labels.check }}"
           runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#a-service-is-not-ready
+      # The clock of a process minus that of the store, which stamps each value
+      # with the time at which it began to ask. The answer was made up to
+      # scrape_duration_seconds later, so that time does not count as a
+      # difference. The clock of the store cancels out. A stopped process leaves
+      # a value that is as right as before, and then none.
+      - uid: clocks-differ
+        title: Clocks differ
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                max(arb_clock_timestamp_seconds - timestamp(arb_clock_timestamp_seconds) - scrape_duration_seconds)
+                - min(arb_clock_timestamp_seconds - timestamp(arb_clock_timestamp_seconds))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0.5]}}]
+        annotations:
+          summary: "The clocks of two processes differ by {{ printf \"%.1f\" $values.A.Value }} s or more"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#clocks-differ
       - uid: api-probe-failed
         title: API probe failed
         condition: B

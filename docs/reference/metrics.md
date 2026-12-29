@@ -18,6 +18,7 @@ curl -s "http://$(docker compose port arbitrage-engine 8080)/metrics"
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
+| `arb_clock_timestamp_seconds` | gauge |  | The time of this process when it answered. Minus `timestamp(…)` of the same metric it is the distance to the clock of VictoriaMetrics, plus the time that the answer took. The rule "Clocks differ" compares the processes with each other |
 | `arb_expected_processes` | gauge |  | How many processes of this service should run, from [`EXPECTED_PROCESSES`](configuration.md#every-service). The rule "Service down" compares it with those that answer |
 | `arb_http_request_duration_seconds` | histogram | `code`, `route` | Time to answer a request under `/v1/`. `route` is the pattern, such as `DELETE /v1/keys/{id}`, or `unmatched` for a request that fits no route or was refused before a route was looked up. A stream counts once, with the code 101, when it opens. `/health`, `/ready`, `/status` and `/metrics` are not counted. The notifier has no such routes |
 | `arb_readiness_check_up` | gauge | `check` | 1 when the check passed at the last request of `/ready`. `application` is the service itself, `http` all of `READINESS_URLS` together, then `postgres`, `redis` and `s3` where they are configured. Something must ask `/ready` regularly, as Compose and Kubernetes do. A check fails after 1 s without an answer. A caller that also gives up after 1 s, as in Compose, can leave the old value in place for a few requests; once the value is 0, it stays 0 until the check passes |

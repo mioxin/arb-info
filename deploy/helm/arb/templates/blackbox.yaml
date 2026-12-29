@@ -21,12 +21,7 @@ spec:
     - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: victoriametrics}}}]
       ports: [{port: 9115}]
   egress:
-    - to: [{podSelector: {matchLabels: {app.kubernetes.io/name: api}}}]
-      ports: [{port: 8080}]
-    - to:
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
-          podSelector: {matchLabels: {k8s-app: kube-dns}}
-      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    {{- include "arb.egress" (list . "api:8080") | nindent 4 }}
 ---
 apiVersion: v1
 kind: ConfigMap

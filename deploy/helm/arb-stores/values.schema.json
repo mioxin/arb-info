@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["images", "storage"],
+  "required": ["images", "dns", "storage"],
   "properties": {
     "images": {
       "type": "object",
@@ -16,6 +16,7 @@
         "s3": {"$ref": "#/definitions/image"}
       }
     },
+    "dns": {"type": "array", "minItems": 1, "items": {"type": "object", "minProperties": 1}},
     "storage": {
       "type": "object",
       "additionalProperties": false,

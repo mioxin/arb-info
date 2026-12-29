@@ -5,12 +5,26 @@ http:
   routers:
     api:
       rule: PathPrefix(`/v1`)
+      middlewares: [security-headers]
       service: api
       tls: {}
     web:
       rule: PathPrefix(`/`)
+      middlewares: [security-headers]
       service: web
       tls: {}
+  middlewares:
+    # The same as in deploy/helm/arb/templates/ingress.yaml, which explains
+    # them; make helm-check compares the two.
+    security-headers:
+      headers:
+        contentSecurityPolicy: >-
+          default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self';
+          base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+        contentTypeNosniff: true
+        referrerPolicy: same-origin
+        customResponseHeaders:
+          Strict-Transport-Security: max-age=2592000
   services:
     api:
       loadBalancer:

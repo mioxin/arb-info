@@ -1,5 +1,7 @@
 # Nothing in the namespace accepts connections unless another policy allows
-# it. Probes come from the node, which is always allowed.
+# it. Probes come from the node, which is always allowed. The policy of each
+# store also refuses its outgoing connections; the chart arb does that for all
+# other pods (its egress.yaml says why).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

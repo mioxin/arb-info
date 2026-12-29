@@ -69,6 +69,6 @@ Each pull request to `dev` starts all workflows, except `kubernetes.yml` and `al
 
 `qa/ci-local.sh` refuses to run when a workflow calls a target that it does not know, so the two cannot drift apart.
 
-`make helm-check` and `make qa-k8s` download fixed versions of Helm, kubectl, k3d, kubeconform and yq into `build/tools/` and check their SHA-256. When a registry limits downloads, `make qa-k8s` prints `RATE LIMIT`; run it again later.
+`make helm-check` and `make qa-k8s` download fixed versions of Helm, kubectl, k3d, kubeconform and yq into `build/tools/` and check their SHA-256. When a registry limits downloads, `make qa-k8s` prints `RATE LIMIT`; run it again later. After a run that succeeded it keeps the published images, about 1 GB, outside the checkout: see [`K8S_IMAGE_CACHE`](configuration.md#checks-and-acceptance-runs).
 
 The smoke run fails on a known vulnerability of high or critical severity. An exception needs a written reason and a date of review, see [Smoke test](../smoke.md#vulnerability-policy).

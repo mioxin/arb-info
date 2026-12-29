@@ -1,7 +1,29 @@
 {{- if .Values.monitoring }}
 # Dashboards and alerts, from the files that Compose uses too. It has no
-# Service and no policy, so no pod can connect: people use "kubectl
-# port-forward". It keeps nothing.
+# Service and no rule for incoming connections, so no pod can connect: people
+# use "kubectl port-forward". It keeps nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grafana
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "arb.egress" (list . "victoriametrics:8428") | nindent 4 }}
+    # The receiver of the alerts. The Secret names it, so the chart does not
+    # know its address or port, and a policy cannot hold a host name.
+    {{- $private := list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "169.254.0.0/16" }}
+    {{- if not (contains ":" .Values.ingress.podNetwork) }}
+    {{- $private = append $private .Values.ingress.podNetwork }}
+    {{- end }}
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: {{ concat $private .Values.privateNetworks | uniq | toJson }}}}]
+      ports: [{protocol: TCP}]
+    {{- with .Values.alertReceiver }}
+    - to: [{ipBlock: {cidr: {{ . }}}}]
+      ports: [{protocol: TCP}]
+    {{- end }}
+---
 {{- $settings := (.Files.Glob "files/monitoring/grafana/*").AsConfig }}
 {{- $dashboards := .Files.Glob "files/monitoring/dashboards/*.json" }}
 apiVersion: v1

@@ -72,6 +72,18 @@ helm-check compares it with the replicas. */}}
 - {name: READINESS_URLS, value: "http://nats:8222/healthz?js-enabled-only=true"}
 {{- end }}
 
+{{/* Rules for outgoing connections: the DNS of the cluster, then each target.
+The argument is a list of the root context and the targets, "workload:port". */}}
+{{- define "arb.egress" -}}
+- to: {{ (first .).Values.dns | toJson }}
+  ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+{{- range rest . }}
+{{- $target := splitList ":" . }}
+- to: [{podSelector: {matchLabels: {app.kubernetes.io/name: {{ first $target }}}}}]
+  ports: [{port: {{ last $target }}}]
+{{- end }}
+{{- end }}
+
 {{/* A job has one attempt, and a cluster allows the connections of a new pod
 only after a moment. So the pod first waits until it reaches the database. */}}
 {{- define "arb.wait-for-postgres" -}}

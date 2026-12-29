@@ -19,7 +19,7 @@ engines: [engine-a, engine-b]
 ingress:
   # host: required. The page and /v1 share it.
   # tlsSecret: required. A Secret of type kubernetes.io/tls.
-  # The controller must be Traefik 3: it also sets the Content-Security-Policy.
+  # The controller must be Traefik 3: it also sets the security headers.
   className: traefik
   # Only these pods may reach the API and the page.
   controller:
@@ -27,6 +27,25 @@ ingress:
     podLabels: {app.kubernetes.io/name: traefik}
   # podNetwork: required. The API believes X-Forwarded-For from this network
   # (CIDR), in which the ingress controller runs.
+  # For so many seconds after each visit a browser opens the host over HTTPS
+  # only, and lets nobody continue after a certificate error. 0 makes it forget
+  # that at the next visit.
+  hstsSeconds: 2592000
+
+# Where the pods find the DNS of the cluster: a list of peers as in the rules of
+# a NetworkPolicy. The chart arb-stores has the same setting.
+dns:
+  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+    podSelector: {matchLabels: {k8s-app: kube-dns}}
+
+# Grafana sends the alerts to an address on the internet, so it may connect to
+# every IPv4 address but the private ones and ingress.podNetwork. List here
+# other networks that it must not reach, such as public addresses of your own
+# (CIDR).
+privateNetworks: []
+# The receiver of the alerts, if it has a private address (CIDR, for example
+# 10.1.2.3/32).
+alertReceiver: ""
 
 # JSON files, passed with --set-file:
 #   topology              assets, markets, fees and sizes

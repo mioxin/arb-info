@@ -12,7 +12,7 @@ metadata:
   name: redis
 spec:
   podSelector: {matchLabels: {app.kubernetes.io/name: redis}}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - podSelector:

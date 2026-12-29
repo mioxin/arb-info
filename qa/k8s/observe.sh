@@ -14,6 +14,16 @@ ask() {
         "https://arb.localhost:$https_port$1" || true
 }
 
+# wait_for_answer PATH STATUS SECONDS asks until the status matches the regular
+# expression, for at most so long.
+wait_for_answer() {
+    local deadline=$((SECONDS + $3))
+    until [[ $(ask "$1") =~ ^($2)$ ]]; do
+        ((SECONDS < deadline)) || return 1
+        sleep 0.5
+    done
+}
+
 # requests PATH asks about three times a second, until it is stopped, and
 # prints for each request: time, status, status of the retry or "-".
 requests() {

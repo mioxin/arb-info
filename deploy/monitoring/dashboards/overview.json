@@ -1048,6 +1048,54 @@
         }
       },
       "id": 22
+    },
+    {
+      "type": "timeseries",
+      "title": "Clock of each process",
+      "description": "Seconds ahead of the clock of VictoriaMetrics, including the time that the process took to answer. Only the distance between the lines matters: over 0.5 s signals expire too early or too late.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 64
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "arb_clock_timestamp_seconds - timestamp(arb_clock_timestamp_seconds)",
+          "legendFormat": "{{job}} {{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 23
     }
   ]
 }

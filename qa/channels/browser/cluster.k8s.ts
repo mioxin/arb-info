@@ -36,9 +36,15 @@ test("a signal reaches the browser, and its stream lives on", async ({ browser }
     socket.on("framereceived", () => { received = Date.now(); });
   });
   const document = await page.reload();
-  const policy = await document?.headerValue("content-security-policy");
-  expect(policy).toContain("default-src 'none'");
-  expect(policy).toContain("frame-ancestors 'none'");
+  const answers = { page: await document?.allHeaders(), api: (await page.request.get("/v1/clock")).headers() };
+  for (const [name, headers] of Object.entries(answers)) {
+    expect(headers, name).toMatchObject({
+      "content-security-policy": expect.stringMatching(/default-src 'none';.*frame-ancestors 'none'/),
+      "referrer-policy": "same-origin",
+      "strict-transport-security": "max-age=2592000",
+      "x-content-type-options": "nosniff",
+    });
+  }
   await expect(rows).toHaveCount(4);
   await page.waitForTimeout(80_000);
   expect({ opened, closed }).toEqual({ opened: 1, closed: 0 });

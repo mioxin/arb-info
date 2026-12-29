@@ -13,7 +13,7 @@ Two charts install the system on Kubernetes, in one namespace:
 
 - Kubernetes 1.34 or later. The checks run on 1.36.
 - **A network plugin that enforces NetworkPolicy.** Without one the policies are accepted and do nothing: every pod of the cluster can then read and delete the archive in SeaweedFS and connect to Redis without a password.
-- Traefik 3 as ingress controller, with an entry point `websecure` for HTTPS. The charts use its resource `Middleware` for the `Content-Security-Policy` of the page.
+- Traefik 3 as ingress controller, with an entry point `websecure` for HTTPS. The charts use its resource `Middleware` for the [security headers](../../docs/decisions/web.md#production-ingress-stage-11) of the page and the API.
 - Traefik must see the address of the client. If its Service is reached through the nodes, set `externalTrafficPolicy: Local`. Otherwise all users share one login limit.
 - A storage class for volumes that one node mounts (`ReadWriteOnce`).
 - Memory: the pods request 2 GiB and may use up to 4.8 GiB, with two engines and three venues.
@@ -128,7 +128,7 @@ The probe has the key within about two minutes, without a restart. A new key lat
 kubectl --context "$CONTEXT" --namespace "$NAMESPACE" port-forward deployment/grafana 3000:3000
 ```
 
-**Change the address for alerts:** change `grafana.env`, create the Secrets as above and run the upgrade of `arb` from step 5.
+**Change the address for alerts:** change `grafana.env`, create the Secrets as above and run the upgrade of `arb` from step 5. Grafana reaches public IPv4 addresses only. If the receiver has a private address, set `alertReceiver` as well.
 
 **Without Grafana and the probe:** set `monitoring: false` and run the upgrade of `arb`. No service depends on them. Nobody sends alerts then; VictoriaMetrics goes on collecting.
 
@@ -151,6 +151,7 @@ The schema of each chart refuses unknown names and missing values.
 | --- | --- | --- |
 | `images.nats` | Required | Your NATS image |
 | `images.postgres`, `redis`, `victoriametrics`, `s3` | As in `compose.yaml` | Published images |
+| `dns` | Pods `k8s-app: kube-dns` in `kube-system` | Where the pods find the DNS of the cluster, see [Who may connect](#who-may-connect) |
 | `storage.className` | Required | Storage class of all volumes |
 | `storage.postgres`, `nats`, `victoriametrics`, `s3` | 20, 5, 5 and 10 `Gi` | Size of each volume. Kubernetes does not let an upgrade change it |
 
@@ -165,15 +166,19 @@ The schema of each chart refuses unknown names and missing values.
 | `ingress.tlsSecret` | Required | Secret with the certificate |
 | `ingress.className` | `traefik` | Ingress class |
 | `ingress.controller.namespace`, `podLabels` | `kube-system`, `app.kubernetes.io/name: traefik` | The only pods that may connect to the API and the page |
-| `ingress.podNetwork` | Required | Network of the pods (CIDR). The API believes `X-Forwarded-For` from it |
+| `ingress.podNetwork` | Required | Network of the pods (CIDR). The API believes `X-Forwarded-For` from it, and Grafana may not connect to it |
+| `ingress.hstsSeconds` | 2592000 (30 days) | For so long after a visit a browser opens the host over HTTPS only, and nobody can continue past an invalid certificate. On by default, because the application works over HTTPS only: the Ingress has no route for plain HTTP, and browsers get the session cookie with `Secure`. `0` switches it off, and browsers forget it at their next visit. [More reasons](../../docs/decisions/web.md#production-ingress-stage-11) |
+| `dns` | As in `arb-stores` | The same setting for the pods of this chart |
+| `privateNetworks` | None | Further networks (CIDR) that Grafana must not reach, for example public addresses of your own |
+| `alertReceiver` | Empty | Network (CIDR) of the receiver of alerts, if its address is private |
 | `topology`, `partitions` | Required | JSON files, with `--set-file` |
 | `feeds.<venue>` | At least one | JSON file. Each venue gets its own `market-data` |
 
 ## Who may connect
 
-Everything that is not in this table is refused, also from other namespaces. `make qa-k8s` tries every pair inside the namespace, and every port from one pod in another namespace.
+Everything that is not in this table is refused, in both directions: a pod accepts no other connection, and opens no other one. `make qa-k8s` tries every pair inside the namespace, and every port from one pod in another namespace.
 
-| Port | Allowed from |
+| To | From |
 | --- | --- |
 | PostgreSQL 5432 | engine, API, notifier, `provision-roles`, `migrate` |
 | Redis 6379 | engine, API |
@@ -186,12 +191,29 @@ Everything that is not in this table is refused, also from other namespaces. `ma
 | Engine, `market-data`, notifier 8080 | VictoriaMetrics |
 | Probe 9115 | VictoriaMetrics |
 | Grafana 3000 | Nobody |
+| DNS of the cluster | All but the stores and the page. VictoriaMetrics may, it looks for the services |
+| Internet, IPv4 over TCP | Grafana, for its alerts. Not to private networks |
 
 The nodes can always connect, because Kubernetes checks the pods from there. With many network plugins a pod with `hostNetwork` counts as its node, so it can reach SeaweedFS too.
 
-**Outgoing connections are limited for the probe only,** because it sends its API key to any address that a caller names. It reaches the API and the DNS of the cluster. The rule expects the DNS pods in `kube-system` with the label `k8s-app: kube-dns`, as in most clusters. Where they are elsewhere, or a cache runs on each node, the probe finds no address and the alert "API probe failed" does not end; change `arb/templates/blackbox.yaml` then.
+**`market-data` and the notifier have no access to the internet,** because the charts have synthetic prices only and no setting for Telegram. The rule for the venues comes with the real prices (#96), the one for Telegram with that setting. [ADR 0066](../../docs/adr/0066-outgoing-connections.md) has the reasons.
 
-**Check once that your cluster enforces the policies.** This asks a port of SeaweedFS that nobody may reach, from a pod in the namespace `default`:
+**The DNS of your cluster may be elsewhere.** The rules expect its pods in `kube-system` with the label `k8s-app: kube-dns`, as in most clusters. Otherwise, or with a cache on each node, no service finds its stores. Set `dns` in both charts then, for example for a cache:
+
+```yaml
+dns:
+  - ipBlock: {cidr: 169.254.20.10/32}
+  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+    podSelector: {matchLabels: {k8s-app: kube-dns}}
+```
+
+The port is always 53. If the DNS pods of your cluster listen on another one, the templates need a change, because many network plugins compare the port of the pod.
+
+**What a missing rule looks like.** The target seems to be away: `connection refused` at once with k3s, a timeout with many other plugins, and an error with the word `lookup` when the DNS is refused. The service does not become ready, and `helm upgrade --wait` ends after its timeout. A new connection needs a rule at both ends: in `arb/templates/egress.yaml`, or beside the workload for Grafana, the probe, the jobs and VictoriaMetrics, and in the policy of the target.
+
+**A new pod is limited only after a moment.** That is how k3s enforces policies; other network plugins may not have this gap. On the test cluster the first attempt reached a forbidden port in 6 of 6 starts, and the next one, 0.05 seconds later, in none. Allowed connections worked after 0.05 to 0.06 seconds, so they may fail at first, and every service tries again.
+
+**Check once that your cluster enforces the policies.** This asks a port of SeaweedFS that nobody may reach, from a pod in the namespace `default`, and then the API server of the cluster from SeaweedFS, which may connect to nothing:
 
 ```sh
 kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec s3-0 -- \
@@ -202,9 +224,13 @@ kubectl --context "$CONTEXT" --namespace default run policy-check --rm -i --rest
         curl -sk -m 5 -o /dev/null https://kubernetes.default && echo 'the network works'
         curl -s -m 5 -o /dev/null http://$S3_IP:9333/
         case \$? in 0) echo 'THE PORT IS OPEN' ;; 7|28) echo 'the port is closed' ;; *) echo 'NOT CHECKED' ;; esac"
+API_IP=$(kubectl --context "$CONTEXT" --namespace default get service kubernetes -o jsonpath='{.spec.clusterIP}')
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec s3-0 -- sh -c "
+    curl -sk -m 5 -o /dev/null https://$API_IP
+    case \$? in 0) echo 'THE WAY OUT IS OPEN' ;; 7|28) echo 'the way out is closed' ;; *) echo 'NOT CHECKED' ;; esac"
 ```
 
-The answer must be three lines: `SeaweedFS answers`, `the network works` and `the port is closed`. Any other answer means that the rule was not shown to work.
+The answer must be four lines: `SeaweedFS answers`, `the network works`, `the port is closed` and `the way out is closed`. Any other answer means that the rule was not shown to work.
 
 ## Upgrade
 
@@ -219,6 +245,8 @@ deploy/helm/create-secrets.sh "$ARB_LOCAL_ENV_DIR" |
 ```
 
 To go back over this border, roll back `arb-stores` first and then `arb`. The checks do not cover this upgrade.
+
+**Always upgrade both charts, `arb-stores` first.** The new `arb` limits outgoing connections, and the new `arb-stores` has the rule with which VictoriaMetrics reaches the services. With the new `arb` and the old `arb-stores` the metrics are missing, and the alerts "Service down" and `DatasourceNoData` come; signals go on. The same happens for a moment when you go back and `arb-stores` is first.
 
 A migration changes the database while the previous version still runs. If the old services cannot work with the new tables, stop them before the upgrade.
 
@@ -403,9 +431,9 @@ The services go first, so that the engines can release their partitions. The vol
 `make qa-k8s` never touches another cluster. It works with its own kubeconfig and refuses every context, server or option that is not its own; `qa/k8s/guard-test.sh` proves that. It checks:
 
 1. the first installation: roles, then migrations, then all pods ready, the services without waiting for Grafana;
-2. a signal in the browser through the ingress, equal to the REST answer, and one stream that lives for 80 seconds;
+2. a signal in the browser through the ingress, equal to the REST answer, one stream that lives for 80 seconds, and the security headers of the page and the API;
 3. the login limit counts each client by its own address, and a forged `X-Forwarded-For` does not help. The ingress does not show `/metrics` of the API;
-4. every connection of the table above, and the refusal of all others, and that the outgoing connections of the probe are limited: it cannot reach a port of the DNS pods that every other client reaches. The check fails when a port of the table was not found or a test pod has no network;
+4. every connection of the table above, and the refusal of all others. Three ports outside of the namespace accept everyone, so there only the rules for outgoing connections can refuse: a second port of the DNS pods, the API server at the address of the node, and an address that stands for the internet. The check fails when a pod of the charts is not in its table, a port of the table was not found or a test pod has no network;
 5. an upgrade with a new migration under constant requests: both jobs ran, no request failed twice, the stream came back, the engines started a new epoch, and accounts, history, archive and series are the same;
 6. a broken migration: Helm shows its error, no pod is replaced, and the same command works after the correction;
 7. the ways back: the previous services on the newer database, the undone migrations, and PostgreSQL after an upgrade to a missing image;
@@ -414,5 +442,7 @@ The services go first, so that the engines can release their partitions. The vol
 10. new passwords and a new archive key under constant requests: the old ones are refused and the archive has no gap. This runs before step 8;
 11. VictoriaMetrics collects the metrics of every process, the probe fails without a key and succeeds after the key was added, and Grafana has loaded every rule and dashboard and evaluates the rules on data;
 12. nothing ran out of memory, the logs hold no passwords, and no cluster, container, network or volume is left. The downloaded images and `build/tools` stay.
+
+**Copies of the images.** A run that succeeded keeps the published images, about 1 GB, in `~/.cache/arb-qa-k8s`, and the next one loads them from there instead of downloading them. Each file is named by the digest of its image, or by the tag for the images of k3s; one that cannot be loaded is downloaded again, and those of old versions are deleted. Other files in the directory stay. The run prints how many images came from there. [`K8S_IMAGE_CACHE`](../../docs/reference/configuration.md#checks-and-acceptance-runs) names another directory, and an empty value switches the copies off.
 
 The vulnerability scan of `make qa-smoke` covers the images that the charts share with Compose. It does not cover the test tools, k3s and its Traefik, or the Traefik of your cluster.
