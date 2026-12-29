@@ -95,8 +95,8 @@ What happens meanwhile:
 
 - **PostgreSQL away.** The API refuses every request that needs a login, because it cannot check access. The engine continues for the [ownership grace period](../reference/limits.md#ownership-of-partitions) and then stops calculating. It logs `ownership poll failed`, later `row released` with the reason `ownership grace expired`, and `partition acquired` after the return. History continues from where it stopped, if the stream still holds the messages.
 - **Redis away.** No current signals. The engine logs `projection store unavailable; retrying`. After a restart Redis is empty: the log shows `projection epoch created` and the engines send all open signals again.
-- **NATS away.** Order books do not reach the engine, so open signals are withdrawn or expire. Changes that could not be published are lost. The engine logs `signal publication lost; history gap opened`, and history marks the interval as incomplete.
-- **NATS back without its volume.** The engine that reads the stream ends after 30 seconds with `no heartbeat received`, and its new start creates the stream again. Kubernetes starts it by itself; in Compose run `arb up -d`. The notifier tries again until the stream exists.
+- **NATS away.** Order books do not reach the engine, so open signals are withdrawn or expire. Changes that could not be published are lost. The engine logs `signal publication lost; history gap opened`, and history marks the interval as incomplete. After the return the consumers go on within a few seconds.
+- **NATS back without its volume.** The engine that reads the stream ends after about a minute with `no heartbeat received`, and its new start creates the stream again. Kubernetes starts it by itself; in Compose run `arb up -d`. The notifier tries again until the stream exists.
 
 ## Service down
 
@@ -324,7 +324,8 @@ If it fails with `partition_assignments_epoch_check`, the epoch is at its maximu
 
 1. Look at PostgreSQL first: each history message is one transaction, so a slow disk limits it. The log line `event handling failed; retrying` points to an error instead of slowness.
 2. Reduce the input: fewer assets, presets, sizes or updates in each second. [Capacity](capacity.md) shows the measured limits. [ADR 59](../adr/0059-accept-two-updates-per-second.md) names the accepted load, which the test machine does not hold reliably: history can fall behind there while signals still arrive in time.
-3. Do not delete the stream or the consumers. The messages in them would be missing in history.
+3. Does the log show `consumer not reset after a reconnect` just after NATS was away? Then the consumer goes on by itself after at most 30 seconds, the notifier after 12. If the line comes at every reconnect, look for a [refused right](#nats-refuses-a-service).
+4. Do not delete the stream or the consumers. The messages in them would be missing in history.
 
 More engines do not help here: they share the calculation, but history and projection have one reader each.
 

@@ -102,7 +102,7 @@ A consumer that notices a missing message, or whose store is new, asks all engin
 | PostgreSQL away at start | The process does not start |
 | PostgreSQL lost | Calculation continues for the grace period. History waits and continues where it stopped, as far as the stream still holds the messages |
 | Redis lost | History continues. The projection retries. A restarted Redis is empty: the projection starts with a new epoch and asks for a refresh |
-| NATS lost | No books arrive, so signals run out. Changes that cannot be sent are lost, and the interval is recorded as a gap |
+| NATS lost | No books arrive, so signals run out. Changes that cannot be sent are lost, and the interval is recorded as a gap. History and projection go on [soon after the return](data.md#after-a-reconnect-to-nats) |
 | Engine stops normally | It stops calculating, drains its publisher and frees its rows, so the next process can take them |
 | Engine dies | Its signals expire within `max_age_ms`. The same instance takes its rows again when it restarts |
 

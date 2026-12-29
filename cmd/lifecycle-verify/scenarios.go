@@ -388,7 +388,33 @@ func (h *harness) publishGaps(ctx context.Context) (n, lost int64, err error) {
 	return n, lost, err
 }
 
+// loseDelivery takes the next message of an engine's consumer and does not
+// answer it. For the server and the engine this is a delivery that got lost:
+// one counts it as delivered, the other never saw it.
+func (h *harness) loseDelivery(ctx context.Context, name string) (seq uint64, err error) {
+	cons, err := h.js.Consumer(ctx, signals.StreamName, name)
+	if err != nil {
+		return 0, err
+	}
+	msg, err := cons.Next(jetstream.FetchMaxWait(10 * time.Second))
+	if err != nil {
+		return 0, fmt.Errorf("take a message of %s: %w", name, err)
+	}
+	meta, err := msg.Metadata()
+	if err != nil {
+		return 0, err
+	}
+	return meta.Sequence.Stream, nil
+}
+
 func (h *harness) brokerOutage(ctx context.Context) (string, error) {
+	// Far above the time that the scenario allows the consumers, so that a
+	// redelivery after AckWait cannot pass for a recovery.
+	h.engine.Stop()
+	var err error
+	if h.engine, err = h.startEngine(ctx, []string{"CONSUMER_ACK_WAIT=90s"}); err != nil {
+		return "", err
+	}
 	f, err := h.activeSignals(ctx, "", 30*time.Second)
 	if err != nil {
 		return "", err
@@ -396,6 +422,12 @@ func (h *harness) brokerOutage(ctx context.Context) (string, error) {
 	gapsBefore, _, err := h.publishGaps(ctx)
 	if err != nil {
 		return "", err
+	}
+	lostSeq := map[string]uint64{}
+	for _, name := range []string{"history", "projection"} {
+		if lostSeq[name], err = h.loseDelivery(ctx, name); err != nil {
+			return "", err
+		}
 	}
 	if err := h.composeCmd(ctx, "stop", "nats"); err != nil {
 		return "", err
@@ -423,6 +455,18 @@ func (h *harness) brokerOutage(ctx context.Context) (string, error) {
 	if err := h.composeCmd(ctx, "start", "nats"); err != nil {
 		return "", err
 	}
+	back := time.Now()
+	for name, seq := range lostSeq {
+		var st consumerState
+		if err := waitUntil(ctx, 15*time.Second, func() (bool, error) {
+			var err error
+			st, err = h.consumer(ctx, name)
+			return err == nil && st.ackFloor > seq, err
+		}); err != nil {
+			return "", fmt.Errorf("%s does not go on after NATS returned: %+v, lost message %d: %w", name, st, seq, err)
+		}
+	}
+	resumed := time.Since(back)
 	var gaps, lost int64
 	if err := waitUntil(ctx, 60*time.Second, func() (bool, error) {
 		var err error
@@ -434,6 +478,6 @@ func (h *harness) brokerOutage(ctx context.Context) (string, error) {
 	if _, err := h.activeSignals(ctx, "", 60*time.Second); err != nil {
 		return "", fmt.Errorf("signals not served after NATS returned: %w", err)
 	}
-	return fmt.Sprintf("NATS stopped at %d; last served expiry %d; view empty at %d (%d ms after stop); %d publish gap(s), %d lost mutations; signals served again after restart",
-		stopped, lastExpiry, emptyAt, emptyAt-stopped, gaps-gapsBefore, lost), nil
+	return fmt.Sprintf("NATS stopped at %d; last served expiry %d; view empty at %d (%d ms after stop); %d publish gap(s), %d lost mutations; both consumers past their lost message %d ms after the restart; signals served again",
+		stopped, lastExpiry, emptyAt, emptyAt-stopped, gaps-gapsBefore, lost, resumed.Milliseconds()), nil
 }

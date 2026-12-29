@@ -201,7 +201,7 @@ func (h *harness) run(ctx context.Context) (failed bool) {
 		{"lost last notification", "a client that missed the last change converges on the REST snapshot cursor and state", func() (string, error) { return h.lostLast(ctx) }},
 		{"crash before ack", "a consumer stopped after commit and before ack gets the message again; history and projection keep one record per key and no gap", func() (string, error) { return h.crashBeforeAck(ctx) }},
 		{"redis restart", "the writer creates a new epoch, the refresh restores active signals, and clients receive a replacement snapshot", func() (string, error) { return h.redisRestart(ctx) }},
-		{"broker outage", "with NATS stopped the served signals expire at expires_at_ms, and history records a publish gap", func() (string, error) { return h.brokerOutage(ctx) }},
+		{"broker outage", "with NATS stopped the served signals expire at expires_at_ms, history records a publish gap, and after the restart both consumers get past a lost delivery long before AckWait", func() (string, error) { return h.brokerOutage(ctx) }},
 	}
 	for _, c := range checks {
 		if !h.scenario(c.name, c.expected, c.check) {

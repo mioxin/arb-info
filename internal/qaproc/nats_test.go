@@ -38,8 +38,8 @@ func TestPermissions(t *testing.T) {
 			publish: []string{
 				"signal.upsert.v1.x", "signal.withdraw.v1.x", "signal.epoch.v1.x", "engine.refresh.v1",
 				api + "STREAM.CREATE.SIGNALS", api + "STREAM.UPDATE.SIGNALS",
-				api + "CONSUMER.CREATE.SIGNALS.history", api + "CONSUMER.INFO.SIGNALS.history", api + "CONSUMER.MSG.NEXT.SIGNALS.history",
-				api + "CONSUMER.CREATE.SIGNALS.projection", api + "CONSUMER.INFO.SIGNALS.projection", api + "CONSUMER.MSG.NEXT.SIGNALS.projection",
+				api + "CONSUMER.CREATE.SIGNALS.history", api + "CONSUMER.INFO.SIGNALS.history", api + "CONSUMER.MSG.NEXT.SIGNALS.history", api + "CONSUMER.RESET.SIGNALS.history",
+				api + "CONSUMER.CREATE.SIGNALS.projection", api + "CONSUMER.INFO.SIGNALS.projection", api + "CONSUMER.MSG.NEXT.SIGNALS.projection", api + "CONSUMER.RESET.SIGNALS.projection",
 				"$JS.ACK.SIGNALS.history.1.1.1.1.0", "$JS.ACK.SIGNALS.projection.1.1.1.1.0",
 			},
 			subscribe: []string{"book.state.v1.*", "engine.refresh.v1", "_INBOX.engine.>"},
@@ -47,7 +47,7 @@ func TestPermissions(t *testing.T) {
 		natsconn.Notifier: {
 			publish: []string{
 				"engine.refresh.v1",
-				api + "CONSUMER.CREATE.SIGNALS.notifier", api + "CONSUMER.INFO.SIGNALS.notifier", api + "CONSUMER.MSG.NEXT.SIGNALS.notifier",
+				api + "CONSUMER.CREATE.SIGNALS.notifier", api + "CONSUMER.INFO.SIGNALS.notifier", api + "CONSUMER.MSG.NEXT.SIGNALS.notifier", api + "CONSUMER.RESET.SIGNALS.notifier",
 				"$JS.ACK.SIGNALS.notifier.1.1.1.1.0",
 			},
 			subscribe: []string{"_INBOX.notifier.>"},
@@ -71,7 +71,7 @@ func TestPermissions(t *testing.T) {
 			api + "STREAM.DELETE.SIGNALS", api + "STREAM.CREATE.OTHER", api + "STREAM.UPDATE.OTHER", api + "STREAM.PURGE.OTHER",
 			api + "INFO", api + "STREAM.NAMES", api + "STREAM.LIST", api + "STREAM.MSG.GET.SIGNALS", api + "STREAM.MSG.DELETE.SIGNALS", api + "DIRECT.GET.SIGNALS", api + "STREAM.SNAPSHOT.SIGNALS",
 			api + "CONSUMER.CREATE.SIGNALS", api + "CONSUMER.CREATE.SIGNALS.other", api + "CONSUMER.CREATE.SIGNALS.history.signal.x",
-			api + "CONSUMER.DURABLE.CREATE.SIGNALS.history", api + "CONSUMER.MSG.NEXT.SIGNALS.other", api + "CONSUMER.PAUSE.SIGNALS.history", "$JS.ACK.SIGNALS.other.1.1.1.1.0",
+			api + "CONSUMER.DURABLE.CREATE.SIGNALS.history", api + "CONSUMER.MSG.NEXT.SIGNALS.other", api + "CONSUMER.PAUSE.SIGNALS.history", api + "CONSUMER.RESET.SIGNALS.other", "$JS.ACK.SIGNALS.other.1.1.1.1.0",
 		},
 		subscribe: []string{">", "book.>", "signal.>", "signal.upsert.v1.*", "_INBOX.>", "_INBOX.*.*", "$JS.>", "$JS.API.>", "$SYS.>"},
 	}
