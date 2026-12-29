@@ -4,13 +4,20 @@ What the system promises, how it keeps the promise, and where the promise ends. 
 
 ## Freshness
 
-**A signal is never shown as current after `expires_at_ms`.**
+**A signal is not shown as current after `expires_at_ms`, by the clock of the process that shows it.** Within the bound for the clocks below, that can be up to 0.5 seconds too long.
 
 - The expiry is the exchange time of the older book plus `max_age_ms`. Delays on the way do not extend it.
 - The engine withdraws stale signals. The API filters expired ones from its answers. The page hides them by the server's clock.
 - So the promise does not depend on a withdrawal arriving.
 
-Limits: it relies on synchronized clocks between `market-data`, engines and API replicas. A program that uses the API must check the expiry itself.
+A program that uses the API must check the expiry itself.
+
+**The promise needs synchronized clocks.** The clocks of any two processes of `market-data`, the engine, the API and the notifier may differ by at most 0.5 seconds. If the clock of an API replica is behind, it shows a signal for that much too long; if it is ahead, signals vanish too early. Within the bound this happens without an alert. The bound assumes `max_age_ms` = 2000: the notifier sends a signal only while a quarter of that time is left, which is the same 0.5 seconds. A smaller `max_age_ms` needs a smaller bound. Each process reports its time, and the alert ["Clocks differ"](../operations/runbooks.md#clocks-differ) fires after 2 minutes over the bound. Nothing corrects a clock or stops a service: that is the task of the machine, for example with `chrony`.
+
+**Not measured:**
+
+- The clock of PostgreSQL. No signal expires by it, but sessions, invitations and one-time links do: with a clock that is ahead they end too early, with one that is behind too late. [Epochs](../decisions/partitions.md) of the partitions come from it too. They never decrease in a database, but one that was restored from a backup and has a clock that is behind can issue epochs again that were used before, and consumers then ignore the new signals.
+- The clocks of the venues. The age of a book counts from the time that the venue wrote into it.
 
 ## Order
 

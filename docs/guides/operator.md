@@ -152,6 +152,8 @@ flowchart LR
   | `Referrer-Policy` | `same-origin` |
   | `Strict-Transport-Security` | `max-age=2592000`, only when the host will keep a valid certificate |
 
+**Clocks.** Synchronize the clock of every machine, for example with `chrony`. Signals expire by it, and [0.5 seconds of difference](../architecture/quality.md#freshness) are allowed.
+
 ## Is it healthy
 
 | Question | Where |

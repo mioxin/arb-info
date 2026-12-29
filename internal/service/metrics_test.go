@@ -148,6 +148,21 @@ func TestReadinessMetric(t *testing.T) {
 	expect("caller gone", 0, 1)
 }
 
+// The clock is read at every scrape, in parts of a second: the alert compares
+// it to half a second.
+func TestClock(t *testing.T) {
+	c := clock()
+	for range 2 {
+		before := time.Now().UnixMilli()
+		got := testutil.ToFloat64(c)
+		after := time.Now().UnixMilli()
+		if got < float64(before)/1000 || got > float64(after)/1000 {
+			t.Fatalf("the clock shows %.3f, want %d to %d ms", got, before, after)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func TestExpectedProcesses(t *testing.T) {
 	for raw, want := range map[string]float64{"": 1, "1": 1, "3": 3} {
 		c, err := expectedProcesses(raw)

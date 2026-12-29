@@ -25,6 +25,8 @@ go_goroutines 9
 go_info{version="go1"} 1
 # TYPE process_start_time_seconds gauge
 process_start_time_seconds 1
+# TYPE arb_clock_timestamp_seconds gauge
+arb_clock_timestamp_seconds 1.7e+09
 # TYPE arb_expected_processes gauge
 arb_expected_processes 1
 # TYPE arb_http_request_duration_seconds histogram

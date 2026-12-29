@@ -118,6 +118,7 @@ func catalog(exchanges, instruments, partitions []string) Catalog {
 	}
 	everywhere := map[string]values{marketData: nil, engine: nil, api: nil, notifier: nil}
 	return Catalog{
+		"arb_clock_timestamp_seconds":       {kind: gauge, labels: everywhere},
 		"arb_expected_processes":            {kind: gauge, labels: everywhere},
 		"arb_http_request_duration_seconds": {kind: histogram, labels: requests},
 		"arb_readiness_check_up":            {kind: gauge, labels: checks},

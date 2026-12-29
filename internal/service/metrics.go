@@ -24,7 +24,7 @@ const unmatchedRoute = "unmatched"
 // error.
 func metricsHandler(cs ...prometheus.Collector) (http.Handler, error) {
 	reg := prometheus.NewRegistry()
-	cs = append(cs, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	cs = append(cs, clock(), collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	for _, c := range cs {
 		if err := reg.Register(c); err != nil {
 			return nil, fmt.Errorf("register metrics: %w", err)
@@ -36,6 +36,14 @@ func metricsHandler(cs ...prometheus.Collector) (http.Handler, error) {
 		ErrorLog:            slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
 		MaxRequestsInFlight: 4,
 	}), nil
+}
+
+// clock reports the time of this process. Whoever collects the metrics notes
+// its own time with every value, so the clocks of two processes can be
+// compared without a connection between them.
+func clock() prometheus.Collector {
+	return metrics.Gauge("arb_clock_timestamp_seconds", "The time of this process when it answered.", nil,
+		func() float64 { return metrics.Seconds(time.Now().UnixMilli()) })
 }
 
 // expectedProcesses reports the setting EXPECTED_PROCESSES, by default 1: how

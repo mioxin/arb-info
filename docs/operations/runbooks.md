@@ -39,6 +39,7 @@ What the [monitoring](../guides/operator.md#monitoring) sends, and where to read
 | --- | --- | --- |
 | Service down | A process of a service is gone or stuck for 2 minutes | [Service down](#service-down) |
 | Service not ready | A check of a service fails for 2 minutes | [A service is not ready](#a-service-is-not-ready) |
+| Clocks differ | The clocks of two processes differ by over 0.5 seconds for 2 minutes | [Clocks differ](#clocks-differ) |
 | API probe failed | A client with a key gets no correct signals | [API probe failed](#api-probe-failed) |
 | API errors | More than 5 % of the requests fail for 10 minutes | [API errors](#api-errors) |
 | Venue silent | A market got no record for over a minute | [Venue silent](#venue-silent) |
@@ -107,6 +108,23 @@ What happens meanwhile:
 **Action.** If it has ended, see [A service ends at start](#a-service-ends-at-start), then `arb start <service>`. If it runs but answers nothing, not even `/health`, restart it.
 
 **Recovered when** `arb ps` shows it `healthy`. The alert ends about a minute later.
+
+## Clocks differ
+
+**Symptom.** The clocks of two processes are more than 0.5 seconds apart. Signals are shown for too long, or vanish too early, see [Freshness](../architecture/quality.md#freshness). All processes on one machine have the same clock, so on a single machine only the last case below is possible.
+
+**Check.** The panel "Clock of each process" on the dashboard "Overview" shows one line for each process. The one away from the others is wrong, and its address is in the legend. On Kubernetes `kubectl get pods -o wide` names the node of an address. On that machine:
+
+```sh
+timedatectl          # "System clock synchronized" must be "yes"
+chronyc tracking     # with chrony: "System time" is the distance to its source
+```
+
+**Action.** Repair the time synchronization of the machine: the service must run and reach its server. Do not restart the services: they read the clock of the machine.
+
+**If all machines are fine,** the clock of the one with VictoriaMetrics was set forward or back by 0.5 to 1.5 seconds, and a service restarted later. For addresses that VictoriaMetrics asked before the jump it goes on with the old time, for new ones it takes the right one, so they seem to differ. Restart VictoriaMetrics. After a larger jump it corrects itself at the next collection.
+
+**Recovered when** the lines meet again. The alert ends about a minute later.
 
 ## API probe failed
 
