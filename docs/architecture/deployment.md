@@ -104,7 +104,7 @@ A service image has no shell. Its health check is the binary itself: `/service r
 
 ### Configuration and secrets
 
-`deploy/compose/init-credentials.sh` creates random passwords in a private directory outside the checkout and prints its path. Each container gets only the file it needs. The PostgreSQL superuser password reaches only the database and the step that creates the roles. The demo feeds and topology files are mounted read-only.
+`deploy/compose/init-credentials.sh` creates random passwords and the keys for NATS in a private directory outside the checkout and prints its path. Each container gets only the file it needs. The PostgreSQL superuser password reaches only the database and the step that creates the roles. The demo feeds and topology files are mounted read-only.
 
 ## Kubernetes setup
 
@@ -188,5 +188,4 @@ The Compose setup starts one of each. The acceptance checks run several ([covera
 | Ingress for the Compose setup | Its page cannot reach the API. `make qa-channels` puts Traefik in front for its tests. The Helm charts have an ingress | None |
 | Bot token in the Helm charts | An installation on Kubernetes sends no Telegram messages to users | None |
 | Backup of PostgreSQL | Data is lost with the volume | #47, [targets](../operations/targets.md#recovery) |
-| NATS logins per service | Everyone on the network may publish | #90 |
 | Real market data | Synthetic feeds only | [Market admission](../market-admission.md). Real prices by snapshots are planned (#96), [ADR 0061](../adr/0061-real-prices-by-snapshots.md) |

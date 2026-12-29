@@ -111,12 +111,14 @@ flowchart LR
 | Bot token | Only the notifier has it, from a file. It is removed from error texts |
 | Telegram identity | One-time link created in a logged-in session. The bot accepts it only in a private chat |
 | Database | Every service has [its own role](../../db/privileges.md) with only the rights it needs. None can change the schema. The engine cannot read accounts |
+| NATS | Every service has [its own user](data.md#who-may-do-what-in-nats) with only the rights it needs. Nobody gets in without a key |
 | Log of access changes | Can only be added to |
 
 Known gaps:
 
 - The services have endpoints without a login: `/metrics` in all four, `/v1/partitions` in the engine, `/v1/archive/status` in `market-data` and `/status` in the notifier. They must not be public. `make qa-channels` and `make qa-k8s` check this for `/metrics` of the API.
-- NATS, Redis and VictoriaMetrics accept everyone on the private network of Compose. On Kubernetes only the services that need them can connect. NATS permissions are planned (#90).
+- Redis and VictoriaMetrics accept everyone on the private network of Compose. On Kubernetes only the services that need them can connect.
+- The traffic to NATS is not encrypted, and its monitoring port 8222 answers everyone who can connect to it. An engine or a notifier that was taken over could repeat old signals or fill the stream. The engine could also send forged books to other engines and change the settings of the stream, see [ADR 0065](../adr/0065-nats-user-per-service.md).
 - SeaweedFS checks credentials only on the S3 port 8333. Its other ports are open to everyone on the private network: master 9333 and 19333, filer 8888 and 18888, volume server 9340 and 19340, S3 gRPC 18333. Without credentials the archive can be read, changed and deleted there. This gap is open in the Compose setup. On Kubernetes the [Helm charts](../../deploy/helm/README.md#who-may-connect) close these ports with a network policy, if the cluster enforces policies.
 - VictoriaMetrics accepts everyone on the private network of Compose, also for writing. Someone there could hide an alert.
 - An API key with the scope `settings` can read signal data in delivery texts.

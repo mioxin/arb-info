@@ -253,12 +253,14 @@ The bot must not be used by another program at the same time, because Telegram h
 
 1. Read the pull requests for migrations and changes of the configuration files.
 2. If the image of SeaweedFS or VictoriaMetrics changes, back up their volumes and replace them now: [the steps](../../deploy/compose/README.md#upgrade-seaweedfs-or-victoriametrics). Do not leave this for later, because starting `market-data` also starts the new stores.
-3. Run `docker compose run --rm migrate`. It also prepares the roles. **An update across migration 00009** needs more: two new logins before it, the API and the notifier stopped, and a new password for `arb_app` after it. Follow [the steps](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009) instead of this list.
-4. Replace **all engines together**. History and projection run inside one of the engines and must understand the events of all others.
-5. Replace the API and the notifier, then `market-data`. Files with new fields must arrive together with the programs that know them.
-6. Check the table [above](#is-it-healthy).
+3. **An update to the first version with users in NATS** needs keys: [the steps](../../deploy/compose/README.md#upgrade-to-one-nats-user-per-service).
+4. Run `docker compose run --rm migrate`. It also prepares the roles. **An update across migration 00009** needs more: two new logins before it, the API and the notifier stopped, and a new password for `arb_app` after it. Follow [the steps](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009) instead of this list.
+5. Restart NATS with the rights of the new version: `arb up -d --force-recreate --wait nats`. A plain `up` does not notice them, and NATS would refuse what is new. Signals pause for a few seconds.
+6. Replace **all engines together**. History and projection run inside one of the engines and must understand the events of all others.
+7. Replace the API and the notifier, then `market-data`. Files with new fields must arrive together with the programs that know them.
+8. Check the table [above](#is-it-healthy).
 
-Going back needs more care, because data may already have the new form. Steps exist for four borders: [before SeaweedFS 4.59 and VictoriaMetrics v1.159.0](../../deploy/compose/README.md#upgrade-seaweedfs-or-victoriametrics), [before one role per service](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009), [before stage 8](../decisions/partitions.md#rollback-to-a-release-before-stage-8) and [before the notifier](../decisions/notifier.md#rollback). The first one comes before you start anything of an older release, whichever of the others you need.
+Going back needs more care, because data may already have the new form. Steps exist for five borders: [before the users of NATS](../../deploy/compose/README.md#upgrade-to-one-nats-user-per-service), [before SeaweedFS 4.59 and VictoriaMetrics v1.159.0](../../deploy/compose/README.md#upgrade-seaweedfs-or-victoriametrics), [before one role per service](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009), [before stage 8](../decisions/partitions.md#rollback-to-a-release-before-stage-8) and [before the notifier](../decisions/notifier.md#rollback). The first one comes before you start anything of an older release, whichever of the others you need.
 
 ## Data that must be kept
 

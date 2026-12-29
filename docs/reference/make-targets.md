@@ -8,7 +8,7 @@ Run `make` from the root of the repository. The variables of each target are in 
 | --- | --- | --- |
 | `make ci-quick` | Whitespace check against `origin/dev`, `go vet`, all unit tests with the race detector, `govulncheck` | Go, `govulncheck` |
 | `make ci-local` | Everything that CI runs on a pull request, one after the other. Stops at the first failure | All tools below |
-| `make helm-check` | Renders the [Helm charts](../../deploy/helm/README.md) with every values file and validates them | Network for the first run, `jq`, `curl`, OpenSSL |
+| `make helm-check` | Renders the [Helm charts](../../deploy/helm/README.md) with every values file and validates them | Go, network for the first run, `jq`, `curl`, OpenSSL |
 | `make sqlc` | Generates the Go code for SQL queries from `migrations/` and `db/` | Docker |
 
 Run `ci-quick` between changes and `ci-local` once before a push. Both check the files in the working tree, not the last commit. `make ci-local CI_SKIP="qa-smoke qa-load"` leaves steps out.
@@ -33,14 +33,14 @@ An acceptance run starts the real programs, checks their behaviour from outside 
 | `make qa-book` | Recorded order-book streams give the expected books | Go | `build/qa-book/` |
 | `make qa-pricing` | Profit calculation for each recorded case | Go | `build/qa-pricing/` |
 | `make qa-slice` | One recorded signal from the engine to the web page | Go, Node, Chrome or Chromium | `build/qa-slice/` |
-| `make qa-lifecycle` | Signals through NATS, history and Redis, with restarts and outages | Docker | `.omo/evidence/qa-lifecycle/` |
+| `make qa-lifecycle` | Signals through NATS, history and Redis, with restarts and outages, and the rights of each NATS user | Docker | `.omo/evidence/qa-lifecycle/` |
 | `make qa-replay` | Archive and exact replay, metrics | Docker | `.omo/evidence/qa-replay/` |
 | `make qa-access` | Accounts, keys, limits and withdrawal of access | Docker | `.omo/evidence/qa-access/` |
 | `make qa-coverage` | Four venues, two engines, handover and loss of the database | Docker | `.omo/evidence/qa-coverage/` |
 | `make qa-channels` | Web page and Telegram alerts, against a double of Telegram | Docker, Node, Chrome or Chromium | `.omo/evidence/qa-channels/` |
 | `make qa-load` | A short load run; other modes measure capacity, see [Load runs](../operations/load-runs.md) | Docker, Node, Chrome or Chromium | `.omo/evidence/qa-load/` |
 | `make qa-alerts` | The [monitoring](../guides/operator.md#monitoring) of the Compose stack: every alert is silent while all is well, fires on its real fault, reaches a webhook and ends; every dashboard panel shows data | Docker, Go, OpenSSL, 4 GB of memory | `.omo/evidence/qa-alerts/` |
-| `make qa-k8s` | The Helm charts on a throwaway k3d cluster: installation, browser, network policies, upgrade, broken migration, rollback, new passwords, new installation, collected metrics, orderly stop | Docker, Go, Node, Chrome or Chromium, OpenSSL, network, 6 GB of memory | `.omo/evidence/qa-k8s/` |
+| `make qa-k8s` | The Helm charts on a throwaway k3d cluster: installation, browser, network policies, upgrade, broken migration, rollback, new passwords and keys, new installation, collected metrics, orderly stop | Docker, Go, Node, Chrome or Chromium, OpenSSL, network, 6 GB of memory | `.omo/evidence/qa-k8s/` |
 | `make qa-smoke` | Images, the Compose stack, the metrics of the services, outages, orderly stop, known vulnerabilities | Docker, `govulncheck`, `trivy`, network | `.omo/evidence/qa-smoke/` |
 
 Without a local Chrome or Chromium the browser runs download one. A failed run keeps its results, which hold the logs of every program.

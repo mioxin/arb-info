@@ -137,10 +137,12 @@ refused "uninstall, another release" cluster_uninstall traefik
 refused "uninstall, a second argument" cluster_uninstall arb --kube-context=decoy
 cluster_created=''
 refused "uninstall, cluster of another process" cluster_uninstall arb
+refused "import, cluster of another process" cluster_import image
 all_right
 cluster_name=other cluster_created=other container_name=k3d-other-server-0 container_cluster=other
 config "$own" k3d-other "$decoy"
 refused "uninstall, not a test cluster" cluster_uninstall arb
+refused "import, not a test cluster" cluster_import image
 all_right
 config "$own" decoy "$decoy"
 refused "uninstall, foreign context" cluster_uninstall arb

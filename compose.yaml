@@ -63,9 +63,18 @@ services:
     build:
       context: deploy/nats
     image: arbanalytics/nats:2.15.4-hardened
-    command: ["-js", "-sd", "/data", "-m", "8222"]
+    # The settings and the rights of each user; the file of the credentials
+    # directory holds only public keys.
+    command: ["-c", "/etc/nats/nats-users.conf"]
     volumes:
       - nats-data:/data
+      - ./deploy/nats/nats.conf:/etc/nats/nats.conf:ro
+      # Docker would create a directory in place of a missing file.
+      - type: bind
+        source: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/nats-users.conf
+        target: /etc/nats/nats-users.conf
+        read_only: true
+        bind: {create_host_path: false}
     healthcheck:
       <<: *probe
       test:

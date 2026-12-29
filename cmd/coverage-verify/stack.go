@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mioxin/arb-info/internal/access"
+	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/qaproc"
 	"github.com/mioxin/arb-info/internal/signals"
 )
@@ -30,7 +31,7 @@ func (h *harness) start(ctx context.Context) error {
 	h.backlog = startBacklog(ctx, h.js)
 	for _, path := range h.env.feedsFiles {
 		venue := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "feeds-"), ".json")
-		env := append([]string{"MARKET_FEEDS=" + path, "NATS_URL=" + h.env.natsURL}, h.env.archive...)
+		env := slices.Concat(h.env.nats.Env(natsconn.MarketData), []string{"MARKET_FEEDS=" + path}, h.env.archive)
 		if h.markets[venue], err = h.spawn(ctx, "market-data-"+venue, h.env.marketBin, env); err != nil {
 			return err
 		}
@@ -61,12 +62,12 @@ func (h *harness) startEngine(ctx context.Context, logName, instance string, ext
 	if instance == engineB {
 		dsn = h.env.engineBDSN
 	}
-	return h.spawn(ctx, logName, h.env.engineBin, append([]string{
-		"NATS_URL=" + h.env.natsURL, "POSTGRES_DSN=" + dsn, "REDIS_URL=" + h.env.redisURL,
+	return h.spawn(ctx, logName, h.env.engineBin, slices.Concat(h.env.nats.Env(natsconn.Engine), []string{
+		"POSTGRES_DSN=" + dsn, "REDIS_URL=" + h.env.redisURL,
 		"TOPOLOGY_FILE=" + h.env.topologyFile, "PARTITIONS_FILE=" + h.env.partitionsFile,
 		"ENGINE_INSTANCE=" + instance,
 		"OWNERSHIP_GRACE=" + grace.String(), "CONSUMER_ACK_WAIT=" + ackWait.String(),
-	}, extra...))
+	}, extra))
 }
 
 // seedReader creates a member with the api grant and a read key through

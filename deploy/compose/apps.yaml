@@ -14,7 +14,9 @@ services:
   market-data:
     <<: *service
     build: {context: ., args: {SERVICE: market-data}}
-    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/s3.env
+    env_file:
+      - ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/s3.env
+      - ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/nats-market-data.env
     # The archive and metric store are not readiness dependencies: their
     # outages show on /v1/archive/status (docs/decisions/archive.md).
     environment:
@@ -35,8 +37,10 @@ services:
     <<: *service
     build: {context: ., args: {SERVICE: arbitrage-engine}}
     # Each service logs in with its own database role (db/privileges.md);
-    # this one is arb_app.
-    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
+    # this one is arb_app. The same holds for NATS (deploy/nats/nats.conf).
+    env_file:
+      - ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/database.env
+      - ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/nats-engine.env
     environment:
       <<: *broker
       NATS_URL: nats://nats:4222
@@ -69,7 +73,9 @@ services:
   notifier:
     <<: *service
     build: {context: ., args: {SERVICE: notifier}}
-    env_file: ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/notifier.env
+    env_file:
+      - ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/notifier.env
+      - ${ARB_LOCAL_ENV_DIR:?initialize local credentials}/nats-notifier.env
     environment:
       <<: *broker
       NATS_URL: nats://nats:4222

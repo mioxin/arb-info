@@ -18,7 +18,7 @@ spec:
       labels: *labels
       annotations:
         checksum/config: {{ $feeds | sha256sum }}
-        {{- include "arb.secret-version" (list $ "arb-s3") | nindent 8 }}
+        {{- include "arb.secret-version" (list $ "arb-s3" "arb-market-data") | nindent 8 }}
     spec:
       {{- include "arb.pod" $ | nindent 6 }}
       # The last archive segments have 5 s to reach the store.
@@ -29,7 +29,7 @@ spec:
           {{- include "arb.container" $ | nindent 10 }}
           env:
             {{- include "arb.readiness" $ | nindent 12 }}
-            - {name: NATS_URL, value: "nats://nats:4222"}
+            {{- include "arb.nats" "arb-market-data" | nindent 12 }}
             - {name: MARKET_FEEDS, value: /etc/arb/feeds.json}
             - {name: ARCHIVE_S3_BUCKET, value: arb-archive}
             - {name: ARCHIVE_S3_ENDPOINT, value: "http://s3:8333"}

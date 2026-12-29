@@ -54,10 +54,57 @@ type ConsumeConfig struct {
 	// in-flight message past its deadline, and a consumer host that lost
 	// its role stops within that bound.
 	AckWait time.Duration
-	// Connected reports whether the connection the consumer uses is up.
-	Connected func() bool
-	Logger    *slog.Logger
+	// Conn is the connection the consumer uses.
+	Conn Connection
+	// Reset makes the server deliver every unacknowledged message again
+	// (ResetConsumer). Consume calls it after a reconnect.
+	Reset  func(context.Context) error
+	Logger *slog.Logger
 }
+
+// Connection is the part of *nats.Conn that Consume watches.
+type Connection interface {
+	IsConnected() bool
+	StatusChanged(statuses ...nats.Status) chan nats.Status
+	RemoveStatusListener(ch chan nats.Status)
+}
+
+// orphan is a message that the server counts as delivered although the client
+// does not have it: the server stopped before the message went out or before
+// it read the ack. With one message in flight nothing else is delivered then
+// until AckWait ends. Any reconnect may leave one.
+type orphan struct {
+	until   time.Time // the server delivers it again by itself; zero: there is none
+	retryAt time.Time
+	backoff time.Duration
+}
+
+func (o *orphan) suspect(cfg ConsumeConfig) {
+	*o = orphan{until: time.Now().Add(cfg.AckWait), backoff: cfg.RetryMin}
+}
+
+func (o *orphan) suspected() bool { return time.Now().Before(o.until) }
+
+// release resets the consumer unless the last failure is too recent. Without
+// the right to it, or on an older server, the wait for AckWait remains.
+func (o *orphan) release(ctx context.Context, cfg ConsumeConfig, logger *slog.Logger) {
+	if time.Now().Before(o.retryAt) {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, resetTimeout)
+	defer cancel()
+	if err := cfg.Reset(rctx); err != nil {
+		logger.Warn("consumer not reset after a reconnect; trying again", "retry_in", o.backoff, "error", err)
+		o.retryAt = time.Now().Add(o.backoff)
+		o.backoff = min(2*o.backoff, cfg.RetryMax)
+		return
+	}
+	*o = orphan{}
+}
+
+// resetTimeout bounds one reset. A refused request gets no answer, and the
+// loop handles no message meanwhile.
+const resetTimeout = time.Second
 
 // drainTimeout bounds the wait for messages in flight when ctx ends, which
 // a lost connection would otherwise hold up.
@@ -73,13 +120,15 @@ const pullRecheck = 100 * time.Millisecond
 // so later messages never overtake a failing one; an undecodable message or
 // a permanent error is terminated and logged.
 func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, handle Handler) error {
-	if cfg.Prefetch <= 0 || cfg.RetryMin <= 0 || cfg.RetryMax < cfg.RetryMin || cfg.AckWait/3 <= 0 || cfg.Connected == nil {
+	if cfg.Prefetch <= 0 || cfg.RetryMin <= 0 || cfg.RetryMax < cfg.RetryMin || cfg.AckWait/3 <= 0 || cfg.Conn == nil || cfg.Reset == nil {
 		return errors.New("signals: invalid consume configuration")
 	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
+	reconnected := cfg.Conn.StatusChanged(nats.CONNECTED)
+	defer cfg.Conn.RemoveStatusListener(reconnected)
 	it, err := cons.Messages(jetstream.PullMaxMessages(cfg.Prefetch))
 	if err != nil {
 		return fmt.Errorf("signals: open consumer: %w", err)
@@ -111,17 +160,53 @@ func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, ha
 	// the disconnect event stops it. While the connection is down the calls
 	// therefore stay short: an unlimited one that missed the event would end
 	// the consumer after 30 s of outage.
+	//
+	// A reconnect ends the unlimited call. If no message comes in the short
+	// one after it, the server may hold an orphan, and the consumer is reset
+	// here, where no message is in hand. Only the process that consumes gets
+	// here, so a standby never resets the consumer of another one.
+	var lost orphan
 	next := func() (jetstream.Msg, error) {
 		for {
 			msg, err := it.Next(jetstream.NextMaxWait(pullRecheck))
-			switch {
-			case !errors.Is(err, nats.ErrTimeout):
+			if !errors.Is(err, nats.ErrTimeout) {
 				return msg, err
-			case cfg.Connected():
-				return it.Next(jetstream.NextContext(draining))
-			case draining.Err() != nil:
-				return nil, draining.Err()
 			}
+			if !cfg.Conn.IsConnected() {
+				if draining.Err() != nil {
+					return nil, draining.Err()
+				}
+				continue
+			}
+			select {
+			case <-reconnected:
+				lost.suspect(cfg)
+			default:
+			}
+			if lost.suspected() && ctx.Err() == nil {
+				lost.release(ctx, cfg, logger)
+				continue
+			}
+			waiting, wake := context.WithCancel(draining)
+			woken := make(chan bool, 1)
+			go func() {
+				select {
+				case <-reconnected:
+					wake()
+					woken <- true
+				case <-waiting.Done():
+					woken <- false
+				}
+			}()
+			msg, err = it.Next(jetstream.NextContext(waiting))
+			wake()
+			if <-woken {
+				lost.suspect(cfg)
+				if errors.Is(err, context.Canceled) {
+					continue
+				}
+			}
+			return msg, err
 		}
 	}
 	for {
@@ -166,6 +251,8 @@ func Consume(ctx context.Context, cons jetstream.Consumer, cfg ConsumeConfig, ha
 		ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		if err := msg.DoubleAck(ackCtx); err != nil {
 			logger.Warn("event ack failed", "subject", d.Subject, "stream_seq", d.StreamSeq, "error", err)
+		} else {
+			lost = orphan{} // one message in flight: it was this one
 		}
 		cancel()
 	}

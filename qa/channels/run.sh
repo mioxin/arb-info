@@ -25,6 +25,7 @@ git status --porcelain > "$report/worktree-status.txt"
 cp qa/channels/topology.json qa/channels/feeds-*.json "$report/"
 
 source qa/ports.sh
+source qa/nats.sh
 source qa/metrics.sh
 secret() { openssl rand -hex 16; }
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT
@@ -41,6 +42,9 @@ postgres-operator-password $QA_PG_OPERATOR_PASSWORD
 bot-token $(cat "$runtime/bot-token")
 bot-token-secret $(cut -d: -f2 "$runtime/bot-token")
 END
+mkdir "$runtime/nats"
+nats_keys "$runtime/nats"
+nats_seeds "$runtime/nats" >> "$secrets"
 project="arb-qa-channels-$$"
 compose=(docker compose -p "$project" -f qa/channels/compose.yaml)
 pids=()
@@ -81,6 +85,7 @@ cleanup() {
     for pid in "${pids[@]}"; do kill -CONT "$pid"; kill "$pid"; done 2> /dev/null
     wait
     "${compose[@]}" logs --no-color > "$report/stack.log" 2>&1
+    nats_refused_only 0 "${compose[@]}" || rc=$((rc == 0 ? 1 : rc))
     "${compose[@]}" down --volumes --rmi local --remove-orphans > /dev/null 2>&1 || rc=$((rc == 0 ? 1 : rc))
     echo "== leak scan =="
     if leak_scan > "$runtime/scan.log"; then
@@ -150,7 +155,8 @@ start() {
 echo "== services =="
 web="https://127.0.0.1:$QA_WEB_PORT"
 dsn() { echo "postgres://$1:$2@127.0.0.1:$QA_PG_PORT/arb?sslmode=disable"; }
-nats="NATS_URL=nats://127.0.0.1:$QA_NATS_PORT"
+# nats_as USER sets $nats, the address and the key of a service.
+nats_as() { nats=("NATS_URL=nats://127.0.0.1:$QA_NATS_PORT" "$(< "$runtime/nats/nats-$1.env")"); }
 redis="REDIS_URL=redis://127.0.0.1:$QA_REDIS_PORT/0"
 topology=TOPOLOGY_FILE=qa/channels/topology.json
 engine_dsn=$(dsn arb_app "$QA_PG_APP_PASSWORD")
@@ -161,14 +167,16 @@ pids+=("$!")
 wait_http telegram-fake "$!" "http://127.0.0.1:$telegram_port/control/calls"
 
 take_ports port
-start arbitrage-engine "$port" arbitrage-engine "$nats" "$redis" "$topology" "POSTGRES_DSN=$engine_dsn"
+nats_as engine
+start arbitrage-engine "$port" arbitrage-engine "${nats[@]}" "$redis" "$topology" "POSTGRES_DSN=$engine_dsn"
 engine=$started
 # One process per venue, so that a single venue can stop. The archive store
 # is not needed: its outage does not stop a feed (docs/decisions/archive.md).
 declare -A feed
+nats_as market-data
 for venue in binance okx bybit; do
     take_ports port
-    start "market-data-$venue" "$port" market-data "$nats" "MARKET_FEEDS=qa/channels/feeds-$venue.json" \
+    start "market-data-$venue" "$port" market-data "${nats[@]}" "MARKET_FEEDS=qa/channels/feeds-$venue.json" \
         ARCHIVE_S3_ENDPOINT=http://127.0.0.1:1 ARCHIVE_S3_BUCKET=none AWS_REGION=none \
         AWS_ACCESS_KEY_ID=none AWS_SECRET_ACCESS_KEY=none
     feed[$venue]=$started
@@ -177,7 +185,8 @@ start api "$QA_API_PORT" api "$redis" "$topology" "POSTGRES_DSN=$api_dsn" TELEGR
     API_TRUSTED_PROXIES=127.0.0.1/32 API_RATE_AUTH_PER_MINUTE=60
 notifier_dsn=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD")
 take_ports port
-start notifier "$port" notifier "$nats" "POSTGRES_DSN=$notifier_dsn" \
+nats_as notifier
+start notifier "$port" notifier "${nats[@]}" "POSTGRES_DSN=$notifier_dsn" \
     "TELEGRAM_BOT_TOKEN_FILE=$runtime/bot-token" "TELEGRAM_API_URL=http://127.0.0.1:$telegram_port" \
     TELEGRAM_ALLOW_INSECURE_API_URL=1 "WEB_BASE_URL=$web"
 notifier=$started

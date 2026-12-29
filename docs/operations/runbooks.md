@@ -8,11 +8,28 @@ Each entry names a failure, how to check it, what to do and how to see that it i
 | --- | --- |
 | Moving `__consumers__` to another engine by hand | The code. Tests cover the move of an asset, and the takeover by a new process of the same engine |
 | `partitionctl bump` | The code and a database test, not a running system |
-| `nats consumer rm SIGNALS notifier` | A test that deletes the consumer through the client library, not with this command |
 | The actions under [The engine does not keep up](#the-engine-does-not-keep-up) | The code. Only the symptom was measured |
 | The Telegram entries | Tests against a double of Telegram and one recorded live run, not these steps in this order |
 
-Commands are for the [local Compose stack](../guides/operator.md#start-a-local-stack): `arb` is the alias defined there. **With the monitoring, use the [longer alias](../guides/operator.md#monitoring) with three files for every command.** The short one does not know `grafana` and `blackbox`, and `up` with it starts VictoriaMetrics without the collection. `partitionctl` runs in a container on its network. On Kubernetes, `kubectl get pods` takes the place of `arb ps`, and `kubectl logs` and `kubectl exec` with `deployment/<service>` or `statefulset/<store>` that of `arb logs` and `arb exec`. `nats` is the [NATS command-line tool](https://github.com/nats-io/natscli), which is not part of the stack.
+Commands are for the [local Compose stack](../guides/operator.md#start-a-local-stack): `arb` is the alias defined there. **With the monitoring, use the [longer alias](../guides/operator.md#monitoring) with three files for every command.** The short one does not know `grafana` and `blackbox`, and `up` with it starts VictoriaMetrics without the collection. `partitionctl` runs in a container on its network. On Kubernetes, `kubectl get pods` takes the place of `arb ps`, and `kubectl logs` and `kubectl exec` with `deployment/<service>` or `statefulset/<store>` that of `arb logs` and `arb exec`.
+
+### Commands for NATS
+
+`nats` is the [NATS command-line tool](https://github.com/nats-io/natscli), which is not part of the stack. Build it once, then give it the key of the operator:
+
+```sh
+CGO_ENABLED=0 GOBIN="$PWD/build" go install github.com/nats-io/natscli/nats@v0.5.2
+nats() {
+    docker run --rm --network arbanalytics_default \
+        --volume "$PWD/build/nats:/nats:ro" --volume "$ARB_LOCAL_ENV_DIR/nats-operator.seed:/seed:ro" alpine:3.25.0 \
+        /nats --server nats://nats:4222 --nkey /seed --inbox-prefix _INBOX.operator "$@"
+}
+nats consumer ls SIGNALS
+```
+
+On Kubernetes, forward the port with `kubectl port-forward pod/nats-0 4222` and run `build/nats` directly, with `--server nats://127.0.0.1:4222` and the path of the key.
+
+The operator may look at the stream and its consumers, delete a consumer and empty the stream. For everything else the answer is `Permissions Violation`. A command that deletes asks first; without a terminal, as here, add `-f`.
 
 ## Alerts
 
@@ -28,6 +45,7 @@ What the [monitoring](../guides/operator.md#monitoring) sends, and where to read
 | Partition without exactly one owner | Nobody, or more than one engine, calculates an asset | [An engine is dead](#an-engine-is-dead) |
 | Signals late | 1 % of the books of one engine wait for over a second | [The engine does not keep up](#the-engine-does-not-keep-up) |
 | Signals lost | Changes could not be published | [Signals lost](#signals-lost) |
+| NATS refuses a service | A service has no right to what it sends or reads, or its key is unknown | [NATS refuses a service](#nats-refuses-a-service) |
 | Consumer backlog | More than 100 messages wait for 5 minutes | [Consumer backlog](#consumer-backlog) |
 | Archive incomplete | The archive has a new hole | [Archive or metrics are not written](#archive-or-metrics-are-not-written) |
 | Old data not deleted | Deleting failed three times in an hour | [Old data is not deleted](#old-data-is-not-deleted) |
@@ -64,6 +82,7 @@ One cause often raises several alerts. Begin with "Service down" and "Service no
 | PostgreSQL | Engine, API, notifier |
 | Redis | Engine, API |
 | NATS | All services with a NATS connection, and the API in the Compose stack |
+| None, but [NATS refuses to let it listen](#nats-refuses-a-service) | Engine or notifier |
 | S3, VictoriaMetrics | None. Look at the [archive](#archive-or-metrics-are-not-written) |
 
 The service itself also says it: [`arb_readiness_check_up`](../reference/metrics.md#every-service) at `/metrics` is 0 for each check that failed.
@@ -76,7 +95,8 @@ What happens meanwhile:
 
 - **PostgreSQL away.** The API refuses every request that needs a login, because it cannot check access. The engine continues for the [ownership grace period](../reference/limits.md#ownership-of-partitions) and then stops calculating. It logs `ownership poll failed`, later `row released` with the reason `ownership grace expired`, and `partition acquired` after the return. History continues from where it stopped, if the stream still holds the messages.
 - **Redis away.** No current signals. The engine logs `projection store unavailable; retrying`. After a restart Redis is empty: the log shows `projection epoch created` and the engines send all open signals again.
-- **NATS away.** Order books do not reach the engine, so open signals are withdrawn or expire. Changes that could not be published are lost. The engine logs `signal publication lost; history gap opened`, and history marks the interval as incomplete.
+- **NATS away.** Order books do not reach the engine, so open signals are withdrawn or expire. Changes that could not be published are lost. The engine logs `signal publication lost; history gap opened`, and history marks the interval as incomplete. After the return the consumers go on within a few seconds.
+- **NATS back without its volume.** The engine that reads the stream ends after about a minute with `no heartbeat received`, and its new start creates the stream again. Kubernetes starts it by itself; in Compose run `arb up -d`. The notifier tries again until the stream exists.
 
 ## Service down
 
@@ -124,6 +144,7 @@ arb exec blackbox wget -qO- 'http://127.0.0.1:9115/probe?module=signals&target=h
 | Error contains | Action |
 | --- | --- |
 | `nats: no servers available for connection` | Start NATS first, then the service |
+| `nats: Authorization Violation` or `NATS_NKEY_SEED` | [NATS refuses a service](#nats-refuses-a-service) |
 | `failed to connect to` with a database user | Start PostgreSQL. If the text says `password authentication failed`, the credentials directory does not belong to this volume |
 | `redis must run without persistence and with noeviction` | [Redis stores or evicts data](#redis-stores-or-evicts-data) |
 | `remove it (nats consumer rm SIGNALS notifier)` | [Notifier: consumer settings differ](#notifier-consumer-settings-differ) |
@@ -152,6 +173,25 @@ arb exec blackbox wget -qO- 'http://127.0.0.1:9115/probe?module=signals&target=h
 **Recovered when** the counters stand still. The alert ends 10 minutes after the last loss. The gap in history stays and is marked there.
 
 **A loss can go without an alert** when it happens in the first seconds of a process, before its counters were collected for the first time. Losses while VictoriaMetrics was away are counted when it is back; this was tested for outages of up to 8 minutes, and after a longer one they may not be. The log line above and the gap in history exist in any case. The same is true for "Archive incomplete".
+
+## NATS refuses a service
+
+**Symptom.** The log of the service shows `NATS refuses this service` with the reason. NATS drops what it refuses and keeps the connection, so a service that may not send stays ready. An engine or a notifier that may not listen becomes "not ready". With an unknown key a service ends at its start; one that already ran goes on trying and is not connected.
+
+**Check.** `arb logs nats | grep -E 'Violation|authentication error'` names the subject and the public key. `nats-users.conf` in the credentials directory says to which user the key belongs.
+
+| The reason says | Meaning | Action |
+| --- | --- | --- |
+| `Authorization Violation` | NATS does not know the key | Both must come from the same credentials directory. NATS takes new keys at a restart: `arb up -d --force-recreate --wait nats` |
+| `Permissions Violation for Publish to` or `for Subscription to` | The rights are older than the program, or the service has the key of another | Use one version for NATS and the services, then `arb up -d --force-recreate --wait nats`: a plain `up` does not notice a changed file. Compare `nats-users.conf` with the key that the service gets |
+
+**A refusal in the log of NATS that no service reports**, neither in its log nor in `arb_nats_refused_total`, comes from somebody else, and no alert tells you. A known key there means that somebody else uses it: [change the keys](../../deploy/compose/README.md#change-the-keys-of-nats) and find out how it got out.
+
+`nats: nkeys not supported by the server`, at the start of a service or in its line `no connection to NATS`, means that NATS still runs without users, with the settings of an older version. Start it again from this one.
+
+A service that may not listen subscribes again only when it reconnects. The new start of NATS does that.
+
+**Recovered when** the log shows no new refusal and the services are ready. The alert looks at the last 5 minutes and also ends when nothing new was refused, so do not take its end as a repair. Books that were refused are not sent again; the next one replaces them.
 
 ## Old data is not deleted
 
@@ -284,7 +324,8 @@ If it fails with `partition_assignments_epoch_check`, the epoch is at its maximu
 
 1. Look at PostgreSQL first: each history message is one transaction, so a slow disk limits it. The log line `event handling failed; retrying` points to an error instead of slowness.
 2. Reduce the input: fewer assets, presets, sizes or updates in each second. [Capacity](capacity.md) shows the measured limits. [ADR 59](../adr/0059-accept-two-updates-per-second.md) names the accepted load, which the test machine does not hold reliably: history can fall behind there while signals still arrive in time.
-3. Do not delete the stream or the consumers. The messages in them would be missing in history.
+3. Does the log show `consumer not reset after a reconnect` just after NATS was away? Then the consumer goes on by itself after at most 30 seconds, the notifier after 12. If the line comes at every reconnect, look for a [refused right](#nats-refuses-a-service).
+4. Do not delete the stream or the consumers. The messages in them would be missing in history.
 
 More engines do not help here: they share the calculation, but history and projection have one reader each.
 
@@ -408,7 +449,7 @@ If all are in order, one user may be affected: they blocked the bot, lost the gr
 
 **Symptom.** The notifier logs an error that ends with `remove it (nats consumer rm SIGNALS notifier) and the notifier recreates it`. This happens after `CONSUMER_ACK_WAIT` was changed.
 
-**Action.** Set the old value again. If the new value is wanted, stop all notifiers, run the command from the message, and start them.
+**Action.** Set the old value again. If the new value is wanted, stop all notifiers, run the command from the message [as the operator](#commands-for-nats), and start them.
 
 **Recovered when** `/status` shows a leader and a number in `consumer_pending`. The position is also stored in PostgreSQL, so signals that were already handled are not sent again.
 
@@ -451,9 +492,10 @@ The channel cannot be changed while it has members, because the bot would lose t
 
 ## Go back to an older version
 
-Written steps exist for four borders. The automatic check covers only the way back over the migrations from 7 on, not a complete procedure. For other versions, read the migrations between the two versions first.
+Written steps exist for five borders. The automatic check covers only the way back over the migrations from 7 on, not a complete procedure. For other versions, read the migrations between the two versions first.
 
 - [Before SeaweedFS 4.59 and VictoriaMetrics v1.159.0](../../deploy/compose/README.md#upgrade-seaweedfs-or-victoriametrics): the series need the backup from before the upgrade. Restore it before you start anything of the older release, also when you follow one of the entries below, because `market-data` starts the older stores too.
+- [Before the users of NATS](../../deploy/compose/README.md#upgrade-to-one-nats-user-per-service): the keys. Go back with NATS and all services together.
 - [Before one role per service](../../deploy/compose/README.md#upgrade-to-one-role-per-service-migration-00009): the API and the engine shared a login.
 - [Before stage 8](../decisions/partitions.md#rollback-to-a-release-before-stage-8): ownership of partitions.
 - [Before stage 10](../decisions/notifier.md#rollback): the notifier. Remove the channel members first, otherwise they keep their access.

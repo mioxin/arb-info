@@ -20,6 +20,7 @@ func main() {
 		}
 		opts := lifecycle.EngineOptions{
 			NATSURL:     os.Getenv("NATS_URL"),
+			NATSSeed:    os.Getenv("NATS_NKEY_SEED"),
 			PostgresDSN: os.Getenv("POSTGRES_DSN"),
 			RedisURL:    os.Getenv("REDIS_URL"),
 			Topology:    topo,

@@ -12,20 +12,26 @@ git rev-parse --verify HEAD > "$report/revision.txt"
 cp deploy/topology/demo.json "$report/topology.json"
 
 source qa/ports.sh
+source qa/nats.sh
 secret() { openssl rand -hex 16; }
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT
 export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_API_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret) QA_PG_OPERATOR_PASSWORD=$(secret)
 project="arb-qa-lifecycle-$$"
 compose=(docker compose -p "$project" -f qa/lifecycle/compose.yaml)
 
+keys=$(mktemp -d)
+refused_on_purpose=0
 cleanup() {
     local rc=$?
+    nats_refused_only "$refused_on_purpose" "${compose[@]}" || rc=$((rc == 0 ? 1 : rc))
     "${compose[@]}" logs --no-color > "$report/stack.log" 2>&1 || true
     "${compose[@]}" down --volumes --rmi local --remove-orphans > /dev/null 2>&1 || rc=$((rc == 0 ? 1 : rc))
+    rm -rf -- "$keys"
     printf '%s\n' "$rc" > "$report/exit-code.txt"
     exit "$rc"
 }
 trap cleanup EXIT
+nats_keys "$keys"
 
 echo "== build =="
 CGO_ENABLED=0 go build -trimpath -o build/qa-lifecycle/ ./cmd/arbitrage-engine ./cmd/api ./cmd/lifecycle-verify
@@ -42,6 +48,21 @@ engine_dsn=$(dsn arb_app "$QA_PG_APP_PASSWORD")
 api_dsn=$(dsn arb_api "$QA_PG_API_PASSWORD")
 admin_dsn=$(dsn arb "$QA_PG_ADMIN_PASSWORD")
 redis_url="redis://127.0.0.1:$QA_REDIS_PORT/0"
+
+echo "== NATS permissions =="
+# Every user of deploy/nats/nats.conf against the subjects of the others. The
+# server must have logged the refusals, or the check of its log in cleanup
+# would find nothing in any suite.
+NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \
+    go test -race -count=1 -v -run TestPermissions ./internal/qaproc/ 2>&1 | tee "$report/nats-permissions.log"
+test "${PIPESTATUS[0]}" -eq 0
+if grep -q -- '--- SKIP' "$report/nats-permissions.log" || ! grep -q -- '--- PASS: TestPermissions' "$report/nats-permissions.log"; then
+    echo "NATS permission tests skipped" >&2
+    exit 1
+fi
+refused_on_purpose=$(nats_refusals "${compose[@]}")
+((refused_on_purpose > 0)) || { echo "the refusals are not in the log of NATS" >&2; exit 1; }
+echo "PASS NATS permissions ($refused_on_purpose refusals)"
 
 echo "== store integration tests =="
 # They truncate the signal tables and flush Redis, so they run before the
@@ -83,7 +104,7 @@ mapfile -t notifier_packages < <(go list ./internal/notify/... | grep -v '/notif
 ARB_TEST_API_DSN="$api_dsn" \
 ARB_TEST_NOTIFIER_DSN=$(dsn arb_notifier "$QA_PG_NOTIFIER_PASSWORD") \
 ARB_TEST_POSTGRES_ADMIN_DSN="$admin_dsn" \
-ARB_TEST_NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \
+NATS_URL="nats://127.0.0.1:$QA_NATS_PORT" \
     go test -race -count=1 -v "${notifier_packages[@]}" 2>&1 | tee "$report/notifier-tests.log"
 test "${PIPESTATUS[0]}" -eq 0
 if grep -q -- '--- SKIP' "$report/notifier-tests.log"; then

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,7 +40,7 @@ func TestDeliveryPartition(t *testing.T) {
 
 type fakeConsumer struct {
 	jetstream.Consumer
-	pull *fakePull
+	pull jetstream.MessagesContext
 }
 
 func (c fakeConsumer) Messages(...jetstream.PullMessagesOpt) (jetstream.MessagesContext, error) {
@@ -62,7 +64,7 @@ func (p *fakePull) Drain()          {}
 func (p *fakePull) connected() bool { return !p.down || p.silent == 0 }
 
 func (p *fakePull) Next(opts ...jetstream.NextOpt) (jetstream.Msg, error) {
-	limited := hasMaxWait(opts)
+	limited := nextOptions(opts).FieldByName("timeout").Int() > 0
 	if !limited && !p.connected() {
 		p.unlimitedDown++
 	}
@@ -81,18 +83,45 @@ func (p *fakePull) Next(opts ...jetstream.NextOpt) (jetstream.Msg, error) {
 	return msg, nil
 }
 
-// hasMaxWait applies the options as the library does. Their target type is
+// nextOptions applies one option as the library does. Their target type is
 // not exported, hence the reflection; a renamed field panics.
-func hasMaxWait(opts []jetstream.NextOpt) bool {
-	for _, opt := range opts {
-		apply := reflect.ValueOf(opt)
-		target := reflect.New(apply.Type().In(0).Elem())
-		apply.Call([]reflect.Value{target})
-		if target.Elem().FieldByName("timeout").Int() > 0 {
-			return true
-		}
+func nextOptions(opts []jetstream.NextOpt) reflect.Value {
+	apply := reflect.ValueOf(opts[0])
+	target := reflect.New(apply.Type().In(0).Elem())
+	apply.Call([]reflect.Value{target})
+	return target.Elem()
+}
+
+// fakeConn is a connection that reconnects when the test says so.
+type fakeConn struct {
+	connected func() bool
+	mu        sync.Mutex
+	listeners []chan nats.Status
+}
+
+func (c *fakeConn) IsConnected() bool { return c.connected() }
+
+func (c *fakeConn) StatusChanged(...nats.Status) chan nats.Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan nats.Status, 10)
+	c.listeners = append(c.listeners, ch)
+	return ch
+}
+
+func (c *fakeConn) RemoveStatusListener(ch chan nats.Status) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.listeners = slices.DeleteFunc(c.listeners, func(l chan nats.Status) bool { return l == ch })
+}
+
+func (c *fakeConn) reconnect() (listeners int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, l := range c.listeners {
+		l <- nats.CONNECTED
 	}
-	return false
+	return len(c.listeners)
 }
 
 type fakeMsg struct {
@@ -129,7 +158,7 @@ func TestConsumeWithoutMessages(t *testing.T) {
 			msg := &fakeMsg{subject: subject, data: data}
 			pull := &fakePull{silent: tt.silent, down: tt.down, msg: msg}
 			handled := 0
-			err = Consume(t.Context(), fakeConsumer{pull: pull}, consumeConfig(pull.connected), func(context.Context, Event, Delivery) error {
+			err = Consume(t.Context(), fakeConsumer{pull: pull}, consumeConfig(&fakeConn{connected: pull.connected}), func(context.Context, Event, Delivery) error {
 				handled++
 				return nil
 			})
@@ -146,15 +175,22 @@ func TestConsumeWithoutMessages(t *testing.T) {
 	}
 }
 
-func TestConsumeRequiresConnected(t *testing.T) {
+func TestConsumeRequiresConn(t *testing.T) {
 	err := Consume(t.Context(), fakeConsumer{pull: &fakePull{}}, consumeConfig(nil), func(context.Context, Event, Delivery) error { return nil })
 	if err == nil {
-		t.Fatal("a configuration without Connected was accepted")
+		t.Fatal("a configuration without Conn was accepted")
 	}
 }
 
-func consumeConfig(connected func() bool) ConsumeConfig {
+func consumeConfig(conn Connection) ConsumeConfig {
 	return ConsumeConfig{
-		Prefetch: 1, RetryMin: time.Millisecond, RetryMax: time.Millisecond, AckWait: time.Second, Connected: connected,
+		Prefetch: 1, RetryMin: time.Millisecond, RetryMax: time.Millisecond, AckWait: time.Second, Conn: conn,
+		Reset: func(context.Context) error { return nil },
 	}
+}
+
+// contextOf is the context of a NextContext option.
+func contextOf(opts []jetstream.NextOpt) context.Context {
+	field := nextOptions(opts).FieldByName("ctx")
+	return *(*context.Context)(field.Addr().UnsafePointer())
 }

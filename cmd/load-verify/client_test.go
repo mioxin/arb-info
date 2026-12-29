@@ -263,6 +263,11 @@ func TestExpiredSessionLogsInAgain(t *testing.T) {
 	finished := make(chan struct{})
 	c, api := play(t, time.Hour, after(finished), func(conn *fakeConn) {
 		conn.snapshot()
+		// The client answers when it reads on, so it has the snapshot. Before
+		// that a REST answer could end the session while it still connects.
+		if err := conn.Ping(conn.ctx); err != nil {
+			t.Error(err)
+		}
 		conn.api.revoke()
 		_ = conn.Close(access.CloseRevoked, "session ended")
 	}, func(conn *fakeConn) {

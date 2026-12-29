@@ -21,7 +21,7 @@ spec:
           {{- include "arb.container" . | nindent 10 }}
           env:
             {{- include "arb.readiness" . | nindent 12 }}
-            - {name: NATS_URL, value: "nats://nats:4222"}
+            {{- include "arb.nats" "arb-notifier" | nindent 12 }}
             {{- include "arb.expected-processes" 1 | nindent 12 }}
             {{- include "arb.dsn" "arb-notifier" | nindent 12 }}
           {{- include "arb.probes" . | nindent 10 }}

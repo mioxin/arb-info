@@ -32,7 +32,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mioxin/arb-info/internal/access"
@@ -48,7 +47,8 @@ const (
 
 type env struct {
 	engineDSN, apiDSN, notifierDSN string
-	natsURL, redisURL              string
+	nats                           qaproc.NATS
+	redisURL                       string
 	apiURL, telegramURL, webURL    string
 	bin, tokenFile, secretsFile    string
 	// topology has the stand's max_age_ms of 5 s; replayTopology is the
@@ -88,7 +88,7 @@ func loadEnv() (e env, err error) {
 		return e, err
 	}
 	for name, v := range map[string]*string{
-		"ENGINE_DSN": &e.engineDSN, "API_DSN": &e.apiDSN, "NOTIFIER_DSN": &e.notifierDSN, "NATS_URL": &e.natsURL, "REDIS_URL": &e.redisURL,
+		"ENGINE_DSN": &e.engineDSN, "API_DSN": &e.apiDSN, "NOTIFIER_DSN": &e.notifierDSN, "REDIS_URL": &e.redisURL,
 		"CHANNELS_API_URL": &e.apiURL, "CHANNELS_TELEGRAM_URL": &e.telegramURL, "CHANNELS_WEB_URL": &e.webURL,
 		"CHANNELS_BIN": &e.bin, "TELEGRAM_BOT_TOKEN_FILE": &e.tokenFile, "CHANNELS_SECRETS": &e.secretsFile,
 		"TOPOLOGY_FILE": &e.topology, "REPLAY_TOPOLOGY_FILE": &e.replayTopology, "CHANNELS_REPORT": &e.evidence,
@@ -97,7 +97,8 @@ func loadEnv() (e env, err error) {
 			return e, fmt.Errorf("%s is required", name)
 		}
 	}
-	return e, nil
+	e.nats, err = qaproc.LoadNATS()
+	return e, err
 }
 
 // result is one scenario's evidence record.
@@ -155,7 +156,7 @@ func run() (err error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	nc, err := nats.Connect(e.natsURL, nats.Name("channels-verify"))
+	nc, err := e.nats.Connect(ctx)
 	if err != nil {
 		return err
 	}

@@ -8,12 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mioxin/arb-info/internal/natsconn/natsconntest"
 	"github.com/mioxin/arb-info/internal/topology"
 )
 
 func TestEngineOptionsRetention(t *testing.T) {
 	for configured, want := range map[time.Duration]time.Duration{0: 7 * 24 * time.Hour, time.Hour: time.Hour} {
-		o := EngineOptions{NATSURL: "nats://x", PostgresDSN: "postgres://x", RedisURL: "redis://x", Retention: configured}
+		o := EngineOptions{NATSURL: "nats://x", NATSSeed: "x", PostgresDSN: "postgres://x", RedisURL: "redis://x", Retention: configured}
 		if err := o.defaults(); err != nil || o.Retention != want {
 			t.Errorf("retention %s becomes %s (%v), want %s", configured, o.Retention, err, want)
 		}
@@ -25,7 +26,7 @@ func TestNewEngineWaitsForNATS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	_, err := NewEngine(ctx, EngineOptions{
-		NATSURL: "nats://127.0.0.1:1", PostgresDSN: "postgres://x", RedisURL: "redis://x",
+		NATSURL: "nats://127.0.0.1:1", NATSSeed: natsconntest.Seed(t), PostgresDSN: "postgres://x", RedisURL: "redis://x",
 		Topology: topology.Config{Assets: []topology.Asset{{AssetID: "synthetic:ETH"}}},
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -46,7 +47,7 @@ func TestEngineOptionsDelayPartition(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			o := EngineOptions{
-				NATSURL: "nats://x", PostgresDSN: "postgres://x", RedisURL: "redis://x",
+				NATSURL: "nats://x", NATSSeed: "x", PostgresDSN: "postgres://x", RedisURL: "redis://x",
 				Topology:       topology.Config{Assets: []topology.Asset{{AssetID: "synthetic:ETH"}}},
 				DelayPartition: tt.spec,
 				Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),

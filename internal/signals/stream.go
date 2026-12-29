@@ -80,3 +80,12 @@ func ConsumerConfig(durable string, ackWait time.Duration) jetstream.ConsumerCon
 		FilterSubjects: []string{TypeUpsert + ".*", TypeWithdraw + ".*", TypeEpoch + ".*"},
 	}
 }
+
+// ResetConsumer returns ConsumeConfig.Reset for a durable of the stream: it
+// goes back to the first unacknowledged message.
+func ResetConsumer(js jetstream.JetStream, durable string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		_, err := js.ResetConsumer(ctx, StreamName, durable)
+		return err
+	}
+}

@@ -23,6 +23,7 @@ curl -s "http://$(docker compose port arbitrage-engine 8080)/metrics"
 | `arb_readiness_check_up` | gauge | `check` | 1 when the check passed at the last request of `/ready`. `application` is the service itself, `http` all of `READINESS_URLS` together, then `postgres`, `redis` and `s3` where they are configured. Something must ask `/ready` regularly, as Compose and Kubernetes do. A check fails after 1 s without an answer. A caller that also gives up after 1 s, as in Compose, can leave the old value in place for a few requests; once the value is 0, it stays 0 until the check passes |
 | `arb_nats_connected` | gauge | `connection` | 1 while the connection to NATS is up: `market-data`, `notifier`, and for the engine `publisher` and `consumers` |
 | `arb_nats_reconnects_total` | counter | `connection` | Times the connection was lost and made again |
+| `arb_nats_refused_total` | counter | `connection` | Messages, subscriptions and logins that NATS refused, because the user has no right to them or its key is unknown |
 | `arb_db_pool_connections_in_use` | gauge | `pool` | PostgreSQL connections in use: `engine`, `notifier`, and for the API `requests`, `streams` (the check of open streams) and `history` (the long lists) |
 | `arb_db_pool_connections_max` | gauge | `pool` | Size of the pool |
 | `arb_db_pool_wait_seconds_total` | counter | `pool` | Time spent waiting because no connection was idle |

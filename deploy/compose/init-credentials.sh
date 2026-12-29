@@ -34,4 +34,5 @@ printf 'AWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\n' "$access" "$secret" > 
 mkdir -m 0755 "$credentials/probe"
 : > "$credentials/probe/api-key"
 chmod 0644 "$credentials/probe/api-key"
+"$(dirname "$0")/../nats/create-keys.sh" "$credentials"
 printf '%s\n' "$credentials"

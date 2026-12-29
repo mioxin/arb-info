@@ -29,7 +29,8 @@ import (
 )
 
 type env struct {
-	natsURL, redisURL           string
+	nats                        qaproc.NATS
+	redisURL                    string
 	engineDSN, apiDSN           string
 	engineBin, apiBin, topology string
 	compose                     []string
@@ -38,7 +39,6 @@ type env struct {
 
 func loadEnv() (env, error) {
 	e := env{
-		natsURL:   os.Getenv("NATS_URL"),
 		engineDSN: os.Getenv("ENGINE_DSN"),
 		apiDSN:    os.Getenv("API_DSN"),
 		redisURL:  os.Getenv("REDIS_URL"),
@@ -49,7 +49,7 @@ func loadEnv() (env, error) {
 		evidence:  os.Getenv("EVIDENCE_DIR"),
 	}
 	for name, v := range map[string]string{
-		"NATS_URL": e.natsURL, "ENGINE_DSN": e.engineDSN, "API_DSN": e.apiDSN, "REDIS_URL": e.redisURL,
+		"ENGINE_DSN": e.engineDSN, "API_DSN": e.apiDSN, "REDIS_URL": e.redisURL,
 		"ENGINE_BIN": e.engineBin, "API_BIN": e.apiBin, "TOPOLOGY_FILE": e.topology, "EVIDENCE_DIR": e.evidence,
 	} {
 		if v == "" {
@@ -59,7 +59,9 @@ func loadEnv() (env, error) {
 	if len(e.compose) == 0 {
 		return e, errors.New("QA_COMPOSE is required")
 	}
-	return e, nil
+	var err error
+	e.nats, err = qaproc.LoadNATS()
+	return e, err
 }
 
 // result is one scenario's evidence record.
@@ -106,7 +108,7 @@ func main() {
 }
 
 func newHarness(ctx context.Context, e env) (*harness, error) {
-	nc, err := nats.Connect(e.natsURL, nats.Name("lifecycle-verify"), nats.MaxReconnects(-1), nats.ReconnectBufSize(-1))
+	nc, err := e.nats.Connect(ctx, nats.ReconnectBufSize(-1))
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +201,7 @@ func (h *harness) run(ctx context.Context) (failed bool) {
 		{"lost last notification", "a client that missed the last change converges on the REST snapshot cursor and state", func() (string, error) { return h.lostLast(ctx) }},
 		{"crash before ack", "a consumer stopped after commit and before ack gets the message again; history and projection keep one record per key and no gap", func() (string, error) { return h.crashBeforeAck(ctx) }},
 		{"redis restart", "the writer creates a new epoch, the refresh restores active signals, and clients receive a replacement snapshot", func() (string, error) { return h.redisRestart(ctx) }},
-		{"broker outage", "with NATS stopped the served signals expire at expires_at_ms, and history records a publish gap", func() (string, error) { return h.brokerOutage(ctx) }},
+		{"broker outage", "with NATS stopped the served signals expire at expires_at_ms, history records a publish gap, and after the restart both consumers get past a lost delivery long before AckWait", func() (string, error) { return h.brokerOutage(ctx) }},
 	}
 	for _, c := range checks {
 		if !h.scenario(c.name, c.expected, c.check) {

@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/errgroup"
 
@@ -92,8 +91,10 @@ func LoadFeeds(path string) (FeedsFile, error) {
 // Options are the market-data runtime settings, read from the environment
 // by Build.
 type Options struct {
-	Feeds           FeedsFile
-	NATSURL         string
+	Feeds   FeedsFile
+	NATSURL string
+	// NATSSeed is the key of the NATS user market-data.
+	NATSSeed        string
 	Store           archive.Store
 	MetricsURL      string
 	SegmentDuration time.Duration
@@ -126,7 +127,7 @@ func Build(ctx context.Context) (service.App, error) {
 		return service.App{}, err
 	}
 	opts := Options{
-		Feeds: feeds, NATSURL: os.Getenv("NATS_URL"), Store: store,
+		Feeds: feeds, NATSURL: os.Getenv("NATS_URL"), NATSSeed: os.Getenv("NATS_NKEY_SEED"), Store: store,
 		MetricsURL: os.Getenv("METRICS_URL"), ControlDir: os.Getenv("SYNTHETIC_CONTROL_DIR"),
 		SegmentDuration: time.Minute, PruneInterval: 5 * time.Minute, Reannounce: time.Second,
 	}
@@ -155,7 +156,7 @@ func New(ctx context.Context, opts Options) (service.App, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	nc, err := natsconn.Connect(ctx, opts.NATSURL, nats.Name("market-data"), nats.MaxReconnects(-1))
+	nc, err := natsconn.Connect(ctx, opts.NATSURL, natsconn.Login{User: natsconn.MarketData, Seed: opts.NATSSeed})
 	if err != nil {
 		return service.App{}, fmt.Errorf("marketdata: connect NATS: %w", err)
 	}

@@ -243,6 +243,34 @@ groups:
         annotations:
           summary: "Signal changes were not published, and the history has a gap"
           runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#signals-lost
+      # The service stays ready: NATS drops what it refuses and keeps the
+      # connection. A key that is unknown at the start ends the process, which
+      # "Service down" reports.
+      - uid: nats-refuses
+        title: NATS refuses a service
+        condition: B
+        for: 1m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                max by (job, connection) (increase(arb_nats_refused_total[5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+        annotations:
+          summary: "NATS refuses messages, subscriptions or the key of {{ .Labels.job }}"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#nats-refuses-a-service
       - uid: consumer-backlog
         title: Consumer backlog
         condition: B

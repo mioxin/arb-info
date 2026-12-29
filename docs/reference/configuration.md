@@ -38,6 +38,7 @@ Only `market-data` starts with none of these variables. The other services have 
 | --- | --- | --- | --- | --- |
 | `MARKET_FEEDS` | Path to a [feeds file](files.md#feeds-file) | No | Markets to collect. Unset: the service collects nothing and only answers health checks | Start error with the path and the reason |
 | `NATS_URL` | `nats://` URL | With `MARKET_FEEDS` | Where book states are published | Unset: `marketdata: NATS_URL is required with MARKET_FEEDS`. Not reachable at start: `marketdata: connect NATS: …`. After the start it reconnects for ever |
+| `NATS_NKEY_SEED` | Key that starts with `SU`, **secret** | With `MARKET_FEEDS` | Login as the NATS user `market-data`, see [its rights](../architecture/data.md#who-may-do-what-in-nats) | Unset or no key: `marketdata: connect NATS: NATS_NKEY_SEED: …`. Unknown to NATS: `nats: Authorization Violation` at start. Later the service tries again for ever and logs `NATS refuses this service` |
 | `ARCHIVE_S3_ENDPOINT` | URL | With `MARKET_FEEDS` | S3 service of the order-book archive | Unset: `archive: S3 endpoint, region and bucket are required`. Not reachable: the service runs and counts failed segments |
 | `ARCHIVE_S3_BUCKET` | Text | With `MARKET_FEEDS` | Archive bucket. It must exist | As above |
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | See [above](#every-service) | Region: with `MARKET_FEEDS` | Region and credentials of the archive | As above |
@@ -52,6 +53,7 @@ Only `market-data` starts with none of these variables. The other services have 
 | --- | --- | --- | --- | --- |
 | `TOPOLOGY_FILE` | Path to a [topology file](files.md#topology-file) | Yes | Assets, markets, fees, sizes and age limits | Start error `topology: …` |
 | `NATS_URL` | `nats://` URL | Yes | Source of book states, target of signals | Unset: `lifecycle: NATS, PostgreSQL and Redis URLs are required`. Not reachable at start: `lifecycle: connect publisher: …` |
+| `NATS_NKEY_SEED` | Key that starts with `SU`, **secret** | Yes | Login as the NATS user `engine`, see [its rights](../architecture/data.md#who-may-do-what-in-nats) | Unset: `lifecycle: NATS_NKEY_SEED is required`. Unknown to NATS: `nats: Authorization Violation` at start. Later the service tries again for ever and logs `NATS refuses this service` |
 | `POSTGRES_DSN` | DSN, role `arb_app`, **secret** | Yes | Ownership and history | Unset: as for `NATS_URL`. Not reachable at start: start error |
 | `REDIS_URL` | Redis URL | Yes | Current signals | Unset: as for `NATS_URL`. Not reachable: the engine waits and retries. A Redis that stores or evicts data ends the process, see [Runbooks](../operations/runbooks.md#redis-stores-or-evicts-data) |
 | `PARTITIONS_FILE` | Path to a [partitions file](files.md#partitions-file) | No | Which engine calculates which asset. Unset: this engine owns everything | Start error `partitions …`, also when it does not cover exactly the assets of the topology |
@@ -81,8 +83,9 @@ Give every engine the same `OWNERSHIP_GRACE` and `CONSUMER_ACK_WAIT`: an engine 
 
 | Variable | Type and default | Required | Effect | When it is wrong |
 | --- | --- | --- | --- | --- |
-| `POSTGRES_DSN` | DSN, role `arb_notifier`, **secret** | Yes | Rules, deliveries, leader lock | `notify: POSTGRES_DSN and NATS_URL are required` |
+| `POSTGRES_DSN` | DSN, role `arb_notifier`, **secret** | Yes | Rules, deliveries, leader lock | `notify: POSTGRES_DSN, NATS_URL and NATS_NKEY_SEED are required` |
 | `NATS_URL` | `nats://` URL | Yes | Source of signals | As above. Not reachable at start: `notify: connect NATS: …` |
+| `NATS_NKEY_SEED` | Key that starts with `SU`, **secret** | Yes | Login as the NATS user `notifier`, see [its rights](../architecture/data.md#who-may-do-what-in-nats) | Unset: as above. Unknown to NATS: `nats: Authorization Violation` at start. Later the service tries again for ever and logs `NATS refuses this service` |
 | `TELEGRAM_BOT_TOKEN_FILE` | Path to a file with the bot token and nothing else, **secret** | To send | Switches sending on. The file is read once at start. Unset: rules are evaluated, nothing is sent | `telegram: read the bot token file: …`, or `telegram: the bot token file does not hold a bot token` |
 | `TELEGRAM_BOT_TOKEN` | Not accepted | — | Protects against a token in the environment, which other programs can read | `notify: TELEGRAM_BOT_TOKEN is not accepted; …` |
 | `WEB_BASE_URL` | http(s) URL without credentials, query or fragment | With a token | Address of the web page, for the link in each alert | `notify: WEB_BASE_URL must be an absolute http(s) URL …` |
@@ -108,7 +111,7 @@ Give every engine the same `OWNERSHIP_GRACE` and `CONSUMER_ACK_WAIT`: an engine 
 | `ARB_LOCAL_ENV_DIR` | Directory with the credential files below. Required by every `docker compose` command. `deploy/compose/init-credentials.sh` creates it and prints its path |
 | `TELEGRAM_BOT_USERNAME` | Passed to the API, default empty |
 
-The files in that directory are readable by you only. Each of them holds a **secret**.
+The files in that directory are readable by you only. Each of them holds a **secret**, except `nats-users.conf`.
 
 | File | Variables | Given to |
 | --- | --- | --- |
@@ -119,6 +122,9 @@ The files in that directory are readable by you only. Each of them holds a **sec
 | `notifier.env` | `POSTGRES_DSN` | The notifier, role `arb_notifier` |
 | `operator.env` | `POSTGRES_DSN` | No service. For `partitionctl`, role `arb_operator` |
 | `s3.env` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | The object store and `market-data` |
+| `nats-market-data.env`, `nats-engine.env`, `nats-notifier.env` | `NATS_NKEY_SEED` | The service of that name |
+| `nats-operator.seed` | The key itself, no variable | No service. For the [commands of the runbooks](../operations/runbooks.md#commands-for-nats) |
+| `nats-users.conf` | The public keys of the four users and the name of their rights | NATS |
 | `grafana.env` | `GF_SECURITY_ADMIN_PASSWORD`, `ALERT_WEBHOOK_URL` | Grafana: the password of `admin`, and where alerts go. The address is a placeholder until you [replace it](../guides/operator.md#monitoring) |
 | `probe/api-key` | The key itself, no variable | The probe of the API. Empty until you [create a key](../guides/operator.md#monitoring) |
 
@@ -155,6 +161,8 @@ Nobody sets these by hand. They are listed so that a name found in a script can 
 | `QA_PG_ADMIN_PASSWORD`, `QA_PG_MIGRATE_PASSWORD`, `QA_PG_APP_PASSWORD`, `QA_PG_API_PASSWORD`, `QA_PG_NOTIFIER_PASSWORD`, `QA_PG_OPERATOR_PASSWORD`, `QA_PG_ENGINE_B_PASSWORD`, `POSTGRES_ENGINE_B_PASSWORD`, `QA_S3_KEY`, `QA_S3_SECRET` | Random credentials of one run |
 | `ENGINE_BIN`, `API_BIN`, `MARKET_DATA_BIN`, `ACCESSCTL_BIN`, `PARTITIONCTL_BIN`, `CHANNELS_BIN`, `LOAD_BIN` | Paths of the built programs |
 | `ENGINE_DSN`, `API_DSN`, `NOTIFIER_DSN`, `OPERATOR_DSN`, `ENGINE_B_POSTGRES_DSN`, `POSTGRES_ADMIN_DSN` | One database login for each program, and the superuser |
+| `QA_NATS_KEYS` | Directory with the NATS keys of one run, also of the user `verifier`, which exists only there. `qa/nats.sh` makes it |
+| `NATS_ACCEPTED`, `NATS_REFUSED` | Directories of keys that NATS must accept or refuse after `make qa-k8s` changed them |
 | `EVIDENCE_DIR`, `COVERAGE_DIR`, `QA_COMPOSE`, `REPLAY_TOPOLOGY_FILE` | Results, input files, Compose command |
 | `CHANNELS_API_URL`, `CHANNELS_TELEGRAM_URL`, `CHANNELS_WEB_URL`, `CHANNELS_SECRETS`, `CHANNELS_REPORT`, `CHANNELS_INSTRUCTIONS`, `CHANNELS_COMPOSE`, `CHANNELS_OKX_PID`, `CHANNELS_CHROMIUM_PATH` | Parts of `make qa-channels` |
 | `LOAD_API_ADDR`, `LOAD_WEB_URL`, `LOAD_PASSWORD`, `LOAD_DISKS`, `LOAD_PINNED`, `LOAD_CHROMIUM_PATH`, `LOAD_DATA_DIR`, `LOAD_SYSTEM_CPUS` | Parts of `make qa-load` |
@@ -175,7 +183,7 @@ Tests that need a database or a broker are skipped while their variable is unset
 | `ARB_TEST_POSTGRES_ADMIN_DSN` | The same database, superuser |
 | `ARB_TEST_NOTIFIER_DSN` | The same database, role `arb_notifier` |
 | `ARB_TEST_OPERATOR_DSN` | The same database, role `arb_operator` |
-| `ARB_TEST_NATS_URL` | NATS with JetStream |
+| `QA_NATS_KEYS` and `NATS_URL` | NATS with JetStream and the users of `qa/nats.sh` |
 | `ARB_TEST_REDIS_URL` | Volatile Redis |
 | `ARB_TEST_LOAD_SIMULATION` | A duration such as `26h` (not a dependency): the load feeds are simulated that long |
 

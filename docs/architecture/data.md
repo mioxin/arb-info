@@ -33,7 +33,31 @@ The JetStream subjects belong to one stream, `SIGNALS`, stored on disk with one 
 
 All three confirm each message explicitly and have at most one message in work, which keeps the order exact. The payloads are defined in the [contract](../contracts/v1/README.md#wire-formats).
 
-NATS has no logins or permissions per service yet (planned, #90).
+### After a reconnect to NATS
+
+When NATS stops, a message or its confirmation can get lost on the way. The server then counts the message as delivered and sends nothing else until the confirmation is overdue: 30 seconds for `history` and `projection`, 12 for `notifier`. So a consumer that gets no message right after a reconnect resets itself, and the server sends every message that was not confirmed again. Only the process that reads the consumer does this, and only while it has no message in work. A message can come twice in this way; the handlers recognise it by its position in the stream. If the reset fails, it is logged and tried again until the server would send the message by itself.
+
+This needs a reconnect. If a connection falls silent without being closed, for example because a machine disappears from the network, the reset does not help:
+
+- The engine that reads the consumers misses the heartbeat of the server after 30 seconds and ends with an error. Its new start connects again.
+- All other connections, those of the notifier, of `market-data` and of an engine that only calculates, connect again when two pings of the client stayed without an answer. It sends one every 2 minutes, so this takes 4 to 6 minutes.
+
+### Who may do what in NATS
+
+Each service logs in with a key of its own. NATS refuses everything that is not in this table, and nobody gets in without a key. The rights are in [deploy/nats/nats.conf](../../deploy/nats/nats.conf), the reasons in [ADR 0065](../adr/0065-nats-user-per-service.md).
+
+| User | May send | May receive |
+| --- | --- | --- |
+| `market-data` | Books | Nothing |
+| `engine` | Signals and refresh requests. Create and change the stream `SIGNALS`; create, read, confirm and reset its consumers `history` and `projection` | Books, refresh requests |
+| `notifier` | Refresh requests. Create, read, confirm and reset the consumer `notifier` | Only answers |
+| `operator` | Look at the stream and the consumers, delete a consumer, empty the stream. For a person, see the [runbooks](../operations/runbooks.md) | Only answers |
+
+The API has no user. The notifier may ask for a refresh because it notices a gap in the stream like the other two consumers. A service hears only the answers to its own requests: they arrive under `_INBOX.<user>.`.
+
+All engines share one user, and so do all `market-data` processes.
+
+Two limits: the engine and the notifier can have stored signals and answers of JetStream sent to any subject. So a notifier that was taken over can repeat old signals, and an engine can send anything, also forged books to other engines. The engine can also change the settings of the stream. The [ADR](../adr/0065-nats-user-per-service.md#consequences) says why this is accepted.
 
 ## Redis keys
 

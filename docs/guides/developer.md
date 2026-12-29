@@ -63,7 +63,7 @@ flowchart LR
 ```
 
 - Go tests live next to the code. Give time and randomness from outside: the engine, the books and the notifier take a clock, so their tests need no waiting.
-- A test that needs PostgreSQL, NATS or Redis reads its address from an [`ARB_TEST_…` variable](../reference/configuration.md#go-tests-with-real-dependencies) and is skipped without it.
+- A test that needs PostgreSQL, NATS or Redis reads its address from an [`ARB_TEST_…` variable, or `QA_NATS_KEYS` for NATS,](../reference/configuration.md#go-tests-with-real-dependencies) and is skipped without it.
 - An acceptance run starts the built programs and checks them from outside. Choose the one for your area in [Make targets](../reference/make-targets.md#acceptance-runs).
 - After a failed acceptance run, open the newest directory under `.omo/evidence/qa-<area>/`. It holds the report and the log of each process.
 - Pull requests go to the branch `dev`. The workflows run the same targets, see [CI](../reference/make-targets.md#ci-on-github).

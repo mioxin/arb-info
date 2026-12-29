@@ -102,6 +102,7 @@ func TestTelegramConfiguration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.vars["POSTGRES_DSN"] = "postgres://localhost/arb"
 			tc.vars["NATS_URL"] = "nats://localhost"
+			tc.vars["NATS_NKEY_SEED"] = "x"
 			_, err := LoadConfig(func(k string) string { return tc.vars[k] })
 			if (err == nil) != tc.valid {
 				t.Fatalf("valid=%v, err=%v", tc.valid, err)
@@ -117,7 +118,7 @@ func TestReadTokenFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not-a-token-secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{PostgresDSN: "postgres://localhost/arb", NATSURL: "nats://localhost", AckWait: DefaultAckWait,
+	cfg := Config{PostgresDSN: "postgres://localhost/arb", NATSURL: "nats://localhost", NATSSeed: "x", AckWait: DefaultAckWait,
 		BotTokenFile: path, WebBaseURL: "https://arb.example"}
 	_, err := New(t.Context(), cfg)
 	if err == nil || strings.Contains(err.Error(), "secret") {

@@ -1,6 +1,6 @@
 # Local storage and broker
 
-Run from the repository root with Docker Engine, Compose v2.17 or later and OpenSSL. Choose a private Compose project name if several checkouts share the host. All datastore ports are reachable only on the project network by default.
+Run from the repository root with Docker Engine, Compose v2.17 or later, OpenSSL and Go. Choose a private Compose project name if several checkouts share the host. All datastore ports are reachable only on the project network by default.
 
 ```sh
 ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
@@ -12,7 +12,7 @@ docker compose run --rm --no-deps migrate
 docker compose ps
 ```
 
-The initializer creates credentials under a new private directory in `/tmp` and prints only its path. It writes separate environment files with mode 0600: `postgres.env` for the database server and role provisioning, `migrate.env` for Goose, `s3.env`, and one file with a DSN per login: `database.env` (engine), `api.env`, `notifier.env` and `operator.env`. `grafana.env` and `probe/api-key` belong to the [monitoring](../../docs/guides/operator.md#monitoring). No service gets `operator.env`; it is for `partitionctl` in the operator's shell. `accessctl` uses `api.env`. Keep the same directory and exported variable when reusing volumes; fresh passwords will not match existing roles. For a longer-lived local stack, move the directory to a private location outside the checkout and export its new absolute path. Use `config --quiet` for validation because expanded configuration can contain credentials.
+The initializer creates credentials under a new private directory in `/tmp` and prints only its path. It writes separate environment files with mode 0600: `postgres.env` for the database server and role provisioning, `migrate.env` for Goose, `s3.env`, and one file with a DSN per login: `database.env` (engine), `api.env`, `notifier.env` and `operator.env`. `grafana.env` and `probe/api-key` belong to the [monitoring](../../docs/guides/operator.md#monitoring). `nats-market-data.env`, `nats-engine.env` and `nats-notifier.env` hold the key of each service for NATS, `nats-operator.seed` that of the operator, and `nats-users.conf` the public keys for the server. No service gets `operator.env`; it is for `partitionctl` in the operator's shell. `accessctl` uses `api.env`. Keep the same directory and exported variable when reusing volumes; fresh passwords will not match existing roles. For a longer-lived local stack, move the directory to a private location outside the checkout and export its new absolute path. Use `config --quiet` for validation because expanded configuration can contain credentials.
 
 | Service | Address within the Compose network | Persistent contents or role |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ The initializer creates credentials under a new private directory in `/tmp` and 
 | Role provisioning | One-shot `provision-roles` service, superuser `arb` | Runs `deploy/compose/provision-roles.sql` before every migration |
 | Goose | One-shot `migrate` service, role `arb_migrate` | Runs numbered SQL files in `/migrations` after PostgreSQL is ready |
 | Redis | `redis:6379` | Signal projection; deliberately volatile (no RDB/AOF, `noeviction`, tmpfs) so a restart starts a new projection epoch |
-| NATS | `nats:4222`, monitoring `http://nats:8222/healthz?js-enabled-only=true` | JetStream uses the `nats-data` volume |
+| NATS | `nats:4222` with [one user per service](../../docs/architecture/data.md#who-may-do-what-in-nats), monitoring `http://nats:8222/healthz?js-enabled-only=true` | JetStream uses the `nats-data` volume |
 | VictoriaMetrics | `http://victoriametrics:8428`, readiness `/health` | Local numeric time series with 30-day retention |
 | blackbox_exporter | `http://blackbox:9115`, only with `deploy/compose/monitoring.yaml` | Asks the API for the signals with a key, no data |
 | Grafana | `http://grafana:3000` and a random port of `127.0.0.1`, only with `deploy/compose/monitoring.yaml` | Dashboards and alerts, no data |
@@ -57,6 +57,36 @@ Before migration 00009 the API and the operator tools logged in as `arb_app`, li
    4. Run `docker compose up -d --wait`. It recreates `postgres` once more, so the API and the notifier lose the database for some seconds.
 
 To roll back, run `docker compose stop api notifier arbitrage-engine`, then `docker compose run --rm migrate down-to 8`, both still from the checkout of the new release: the previous one does not contain migration 00009. If the previous release has an older VictoriaMetrics, [restore its volume](#upgrade-seaweedfs-or-victoriametrics) before you go on. Then start the previous release from its own checkout with the same credentials directory; its API reads `database.env`. Migration 00009 then restores the rights of migration 8 exactly. The two roles stay without rights on tables; `DROP OWNED BY arb_api, arb_operator; DROP ROLE arb_api, arb_operator` removes them.
+
+### Upgrade to one NATS user per service
+
+Older versions of NATS here accepted everyone. A credentials directory from then has no keys. From the checkout of the new release:
+
+1. Add the keys. The passwords stay as they are:
+
+   ```sh
+   deploy/nats/create-keys.sh "$ARB_LOCAL_ENV_DIR"
+   ```
+
+2. Replace NATS and the services together, with the [alias of the guide](../../docs/guides/operator.md#start-a-local-stack): `arb up -d --build --wait`. If a migration is due, run it first.
+
+The services of the old release have no key, so no signals arrive from the restart of NATS until the new services run. The stream and the positions of its consumers stay.
+
+To go back, start NATS and the services from the checkout of the old release, again together: a service with a key does not start on a NATS without users. The old release ignores the additional files.
+
+No automatic check covers these steps. They were tried once by hand, with the change of keys below: the stream and the positions stayed.
+
+### Change the keys of NATS
+
+NATS restarts too, because it takes new keys only then. Signals pause for a few seconds:
+
+```sh
+rm "$ARB_LOCAL_ENV_DIR"/nats-*.env "$ARB_LOCAL_ENV_DIR"/nats-operator.seed "$ARB_LOCAL_ENV_DIR"/nats-users.conf
+deploy/nats/create-keys.sh "$ARB_LOCAL_ENV_DIR"
+arb up -d --force-recreate --wait nats market-data arbitrage-engine notifier
+```
+
+The old keys are refused from then on. On Kubernetes, [the change of all passwords](../helm/README.md#change-the-passwords) includes the keys and lets NATS accept both for a while.
 
 ### Upgrade SeaweedFS or VictoriaMetrics
 

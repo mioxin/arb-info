@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 report=$1
+source qa/nats.sh
 ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
 export ARB_LOCAL_ENV_DIR
 suffix=${ARB_LOCAL_ENV_DIR##*.}
@@ -15,7 +16,8 @@ cleanup() {
             "$project" "$ARB_LOCAL_ENV_DIR" >&2
         exit "$((rc == 0 ? 1 : rc))"
     fi
-    if ! rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,database,api,notifier,operator,migrate,s3,grafana}.env \
+    if ! rm -- "$ARB_LOCAL_ENV_DIR"/{postgres,database,api,notifier,operator,migrate,s3,grafana,nats-engine,nats-market-data,nats-notifier}.env \
+        "$ARB_LOCAL_ENV_DIR"/{nats-operator.seed,nats-users.conf} \
         "$ARB_LOCAL_ENV_DIR/probe/api-key"; then
         rc=$((rc == 0 ? 1 : rc))
     fi
@@ -205,4 +207,5 @@ for svc in "${services[@]}"; do
 done
 (( SECONDS < deadline )) || { echo "Group shutdown observation timed out" >&2; exit 1; }
 echo "Group shutdown completed in $((SECONDS-started)) seconds"
+nats_refused_only 0 dc
 bash qa/smoke/scan.sh "$report" "${compose[@]}"

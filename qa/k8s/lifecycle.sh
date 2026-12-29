@@ -250,8 +250,58 @@ archive_complete() {
     fail "the archive is not complete"
 }
 
+# nats_refuses_nobody: every service has the rights it needs. The check of the
+# network policies sends an empty line from the node to every port, for NATS a
+# login without a key. A service cannot do that: it does not start without one.
+nats_refuses_nobody() {
+    kubectl -n arb logs nats-0 > "$report/nats.log"
+    grep -q 'Server is ready' "$report/nats.log" || fail "the log of NATS is not complete"
+    ! grep -E 'Violation|authentication error - ' "$report/nats.log" || fail "NATS refuses a service"
+}
+
+# nats_keys_are ACCEPTED REFUSED logs in to NATS with the keys of the
+# credentials directories, several with a colon between them. "kubectl
+# port-forward" ends when NATS resets one connection, as it may do after a
+# refused login, so it is started again until the check is over. The test does
+# not count a connection that failed as an answer.
+nats_keys_are() {
+    local forward result=0
+    : > "$report/port-forward-nats.log"
+    (
+        trap 'kill "$!" 2> /dev/null; exit' TERM
+        while :; do
+            ( exec_kubectl -n arb port-forward --address 127.0.0.1 pod/nats-0 "$database_port:4222" ) &
+            wait "$!" || true
+            sleep 0.2
+        done
+    ) >> "$report/port-forward-nats.log" 2>&1 &
+    forward=$!
+    pids+=("$forward")
+    for _ in {1..50}; do
+        ! grep -q '^Forwarding' "$report/port-forward-nats.log" || break
+        sleep 0.2
+    done
+    NATS_URL=nats://127.0.0.1:$database_port NATS_ACCEPTED=$1 NATS_REFUSED=$2 \
+        go test -count=1 -v -run '^TestKeys$' ./internal/qaproc/ > "$report/nats-keys.log" 2>&1 || result=1
+    grep -q '^--- PASS: TestKeys' "$report/nats-keys.log" || result=1
+    kill "$forward"
+    unset 'pids[-1]' # the traffic goes on
+    ((result == 0)) || { cat "$report/nats-keys.log"; fail "NATS accepts other keys than it should"; }
+}
+
+# nats_state NAME saves the state of the consumers and the connections, in case
+# a consumer does not go on after the restart. It decides nothing.
+nats_state() {
+    local ip page
+    ip=$(kubectl -n arb get pod nats-0 -o 'jsonpath={.status.podIP}')
+    for page in 'jsz?consumers=true' connz; do
+        docker exec "$node" wget -q -T 5 -O - "http://$ip:8222/$page" > "$report/nats-$1-${page%%\?*}.json" ||
+            echo "note: no $page of NATS after $1"
+    done
+}
+
 change_the_passwords() {
-    local old=$runtime/credentials new=$runtime/credentials-new since seconds name
+    local old=$runtime/credentials new=$runtime/credentials-new since seconds name state
     (umask 077 && mv "$(deploy/compose/init-credentials.sh)" "$new")
     # As in the guide: the address for alerts and the key of the probe stay.
     cp "$old/grafana.env" "$new/"
@@ -260,13 +310,22 @@ change_the_passwords() {
     data_save
     traffic_start passwords
     seconds=$(date +%s)
-    deploy/helm/create-secrets.sh "$new" | kubectl -n arb apply --server-side -f - >> "$report/secrets.log"
+    # NATS knows the old and the new keys while the services change.
+    deploy/helm/nats-secret.sh "$new" "$old" | kubectl -n arb apply --server-side -f - >> "$report/secrets.log"
+    must both-nats-keys deploy arb-stores "$tag" deploy/helm/arb-stores
+    nats_keys_are "$old:$new" ""
+    nats_state both-keys
+    deploy/helm/create-secrets.sh "$new" "$old" | kubectl -n arb apply --server-side -f - >> "$report/secrets.log"
     deploy/helm/password-sql.sh "$new" |
         kubectl -n arb exec -i postgres-0 -- psql -X -q -v ON_ERROR_STOP=1 -h /var/run/postgresql -U arb -d arb
     since=$(now)
     must passwords-arb deploy arb "$next" deploy/helm/arb
+    deploy/helm/nats-secret.sh "$new" | kubectl -n arb apply --server-side -f - >> "$report/secrets.log"
     must passwords-arb-stores deploy arb-stores "$tag" deploy/helm/arb-stores
+    { sleep 5; nats_state new-keys; } & # while traffic_stop waits
+    state=$!
     traffic_stop
+    wait "$state" || true
     for name in "$old" "$new"; do
         sed -n 's|^POSTGRES_PASSWORD=\(.*\)|POSTGRES_DSN=postgres://arb:\1@postgres:5432/arb?sslmode=disable|p' \
             "$name/postgres.env" > "$name/superuser.env"
@@ -277,6 +336,8 @@ change_the_passwords() {
     done
     [[ $(archive_answers "$new/s3.env") == 200 ]] || fail "SeaweedFS refuses the new key"
     [[ $(archive_answers "$old/s3.env") == 403 ]] || fail "SeaweedFS does not refuse the old key"
+    nats_refuses_nobody
+    nats_keys_are "$new" "$old"
     check_pods "$next"
     outages "new passwords" "$seconds"
     below "$away_api" 60 || fail "the API was away for 60 s or more"

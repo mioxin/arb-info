@@ -21,6 +21,7 @@ git status --porcelain > "$report/worktree-status.txt"
 
 source qa/ports.sh
 source qa/metrics.sh
+source qa/nats.sh
 source qa/k8s/cluster.sh
 source qa/k8s/values.sh
 source qa/k8s/policies.sh
@@ -167,10 +168,13 @@ node=k3d-$cluster_name-server-0
 address=$(docker inspect -f "{{(index .NetworkSettings.Networks \"k3d-$cluster_name\").IPAddress}}" "$node")
 # pull CHART downloads the published images of a chart into the cluster. This
 # comes before the installation, so that a slow registry does not look like a
-# failed one. All are requested at once; wait_for_images CHART waits for those
-# of one chart, because the stores can start while the rest is on its way.
-# Grafana is left out: it is the largest, only its own pod waits for it, and
-# it would slow down the rest, also the images that k3s itself needs.
+# failed one. wait_for_images CHART waits for them.
+#
+# All downloads share one line, so they start in the order in which they are
+# needed: first k3s loads its own images, without which there are no volumes,
+# while the local images are copied; then those of the stores; then those of
+# the services, while the stores are installed. Grafana comes last: it is the
+# largest, and only its own pod waits for it.
 declare -A pulls=()
 pull() {
     local name
@@ -190,17 +194,30 @@ wait_for_images() {
     local pid
     for pid in ${pulls[$1]}; do wait "$pid"; done
 }
-pull arb-stores
-pull arb
+# The kubelet downloads one image after the other. The small one with which k3s
+# creates a volume would wait behind that of Traefik, and the stores with it.
+volume_image() {
+    docker exec "$node" sed -n 's/^ *image: "\{0,1\}\([^"]*busybox:[^"]*\)"\{0,1\}$/\1/p' \
+        /var/lib/rancher/k3s/server/manifests/local-storage.yaml 2> /dev/null | sed 's/^%{SYSTEM_DEFAULT_REGISTRY}%//' | grep .
+}
+for _ in {1..30}; do helper=$(volume_image) && break; sleep 1; done
+[[ -n $helper ]] || fail "the image that creates volumes is not in the manifest of k3s"
+retry "$helper" docker exec "$node" crictl pull "docker.io/$helper" < /dev/null &
+helper_pull=$!
 wait "$build_pid" || fail "build"
 pass "build"
-cluster_import "${images[@]}" > "$report/import.log" 2>&1
+retry "local images into the cluster" cluster_import "${images[@]}"
+wait "$helper_pull"
 pass "local images in the cluster"
+pull arb-stores
 
 echo "== 1: first install =="
 (umask 077 && mv "$(deploy/compose/init-credentials.sh)" "$runtime/credentials")
 # note_credentials DIR adds the credentials to those the leak scan looks for.
-note_credentials() { grep -hE '_PASSWORD=|_KEY=' "$1"/{postgres,s3,grafana}.env | sed 's/=/ /' >> "$secrets"; }
+note_credentials() {
+    grep -hE '_PASSWORD=|_KEY=' "$1"/{postgres,s3,grafana}.env | sed 's/=/ /' >> "$secrets"
+    nats_seeds "$1" >> "$secrets"
+}
 note_credentials "$runtime/credentials"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=arb.localhost \
     -addext subjectAltName=DNS:arb.localhost -keyout "$runtime/tls.key" -out "$runtime/tls.crt" 2> /dev/null
@@ -212,12 +229,13 @@ kubectl -n arb create secret tls arb-tls --cert "$runtime/tls.crt" --key "$runti
 since=$(now)
 wait_for_images arb-stores
 pass "images of arb-stores in the cluster"
-retry "$grafana_image" docker exec "$node" crictl pull "$grafana_image" < /dev/null &
-grafana_pull=$!
+pull arb
 must install-arb-stores deploy arb-stores "$tag" deploy/helm/arb-stores
 pass "install of arb-stores"
 wait_for_images arb
 pass "images of arb in the cluster"
+retry "$grafana_image" docker exec "$node" crictl pull "$grafana_image" < /dev/null &
+grafana_pull=$!
 # The chart has a Middleware, whose kind k3s installs on its own time.
 for condition in create condition=Established; do
     kubectl wait crd/middlewares.traefik.io --for="$condition" --timeout=120s > /dev/null
@@ -230,6 +248,16 @@ for name in "${deployments[@]}"; do
 done
 pass "install of arb"
 kubectl -n kube-system rollout status deployment/traefik --timeout=120s > /dev/null
+# Another pod, svclb-traefik, opens the port on the node, and its image may
+# still be on its way. Any status ends the wait: a page that answers with an
+# error is for the scenarios to find.
+port_deadline=$((SECONDS + 120))
+while [[ $(ask /) == 000 ]]; do
+    ((SECONDS < port_deadline)) ||
+        fail "no answer from the ingress within 120 s; see svclb-traefik, which opens its port, in pods.txt and events.txt"
+    sleep 1
+done
+pass "the ingress answers"
 version=$(find migrations -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | tail -n 1 | sed 's/_.*//; s/^0*//')
 check_installation "$since" "$tag" "$version" grafana
 pass "1: roles, then migration $version, then all pods but Grafana ready without a restart"
@@ -334,6 +362,7 @@ migrate_down
 pass "7b: the database back at version $version"
 roll_back_a_store
 pass "7c: PostgreSQL back after an upgrade to a missing image"
+nats_refuses_nobody
 echo "== 10: new passwords =="
 change_the_passwords
 pass "10: only the new passwords and the new archive key work, the archive is complete, the monitoring sees all"

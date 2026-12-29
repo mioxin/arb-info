@@ -95,7 +95,7 @@ Both trade availability for never having two writers of a partition.
 
 **Upgrades are all at once.** A stage 8 consumer drops every mutation of an older engine (epoch 0, `docs/contracts/v1/README.md`), so engines and consumers are upgraded together.
 
-**`engine.refresh.v1`** is unauthenticated NATS Core traffic. Its cost is bounded by coalescing (one broadcast per process every 2 s; the supervisor runs one refresh at a time) and by the ownership confirmation before every re-assertion. Publishing it is to be restricted to engine and consumer credentials when NATS permissions arrive (stage 11).
+**`engine.refresh.v1`** is NATS Core traffic. The engines and the notifier may publish it, nobody else ([rights](../architecture/data.md#who-may-do-what-in-nats)): the notifier is a consumer too and reports its own gaps. Its cost is bounded by coalescing (one broadcast per process every 2 s; the supervisor runs one refresh at a time) and by the ownership confirmation before every re-assertion.
 
 **`market_unavailable` for raise closes.** The withdrawal a raise writes reuses the existing contract reason instead of a new handover reason, so clients see an ordinary withdrawal and the client contracts do not change.
 
@@ -114,7 +114,7 @@ partitionctl bump <partition>
 ## Rollback to a release before stage 8
 
 1. Stop publishing: stop every engine that does not hold the consumer role, and stop market-data. The consumer host then publishes only the `stale_book` withdrawals of its own partitions, within `max_age_ms` plus one sweep.
-2. Let the consumers drain: wait until both durables show zero pending and zero ack-pending (`nats consumer info SIGNALS history`, then `projection`), so no marker is left unconsumed; then stop the consumer host.
+2. Let the consumers drain: wait until both durables show zero pending and zero ack-pending (`nats consumer info SIGNALS history`, then `projection`), so no marker is left unconsumed; then stop the consumer host. `nats` is the [tool of the runbooks](../operations/runbooks.md#commands-for-nats).
 3. Purge the markers: `nats stream purge SIGNALS --subject 'signal.epoch.v1.>'`.
 4. `goose down-to 4`: rolls back 00006, then 00005.
 5. Deploy the previous release with one engine; its `EnsureStream` and `CreateOrUpdateConsumer` reset the subjects and filters.

@@ -23,6 +23,7 @@ on:
       - qa/channels/scan.sh
       - qa/channels/topology.json
       - qa/k8s/partitions.json
+      - qa/nats.sh
   push:
     branches: [dev]
     paths: *paths

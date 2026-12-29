@@ -52,7 +52,8 @@ const (
 )
 
 type env struct {
-	natsURL, redisURL             string
+	nats                          qaproc.NATS
+	redisURL                      string
 	engineDSN, engineBDSN, apiDSN string
 	operatorDSN, adminDSN         string
 	engineBin, apiBin, marketBin  string
@@ -65,7 +66,6 @@ type env struct {
 
 func loadEnv() (env, error) {
 	e := env{
-		natsURL:     os.Getenv("NATS_URL"),
 		redisURL:    os.Getenv("REDIS_URL"),
 		engineDSN:   os.Getenv("ENGINE_DSN"),
 		apiDSN:      os.Getenv("API_DSN"),
@@ -81,7 +81,7 @@ func loadEnv() (env, error) {
 		compose:     strings.Fields(os.Getenv("QA_COMPOSE")),
 	}
 	for name, v := range map[string]string{
-		"NATS_URL": e.natsURL, "REDIS_URL": e.redisURL, "ENGINE_DSN": e.engineDSN,
+		"REDIS_URL": e.redisURL, "ENGINE_DSN": e.engineDSN,
 		"API_DSN": e.apiDSN, "OPERATOR_DSN": e.operatorDSN,
 		"ENGINE_B_POSTGRES_DSN": e.engineBDSN, "POSTGRES_ADMIN_DSN": e.adminDSN,
 		"ENGINE_BIN": e.engineBin, "API_BIN": e.apiBin, "MARKET_DATA_BIN": e.marketBin,
@@ -104,6 +104,9 @@ func loadEnv() (env, error) {
 	e.topologyFile = filepath.Join(e.coverageDir, "topology.json")
 	e.partitionsFile = filepath.Join(e.coverageDir, "partitions.json")
 	var err error
+	if e.nats, err = qaproc.LoadNATS(); err != nil {
+		return e, err
+	}
 	if e.feedsFiles, err = filepath.Glob(filepath.Join(e.coverageDir, "feeds-*.json")); err != nil || len(e.feedsFiles) == 0 {
 		return e, fmt.Errorf("no feeds files in %s (%v)", e.coverageDir, err)
 	}
@@ -194,7 +197,7 @@ func newHarness(ctx context.Context, e env) (*harness, error) {
 		env: e, topo: topo, owners: owners,
 		markets: map[string]*qaproc.Process{}, engines: map[string]*qaproc.Process{}, extra: map[string]any{},
 	}
-	if h.nc, err = nats.Connect(e.natsURL, nats.Name("coverage-verify"), nats.MaxReconnects(-1), nats.ErrorHandler(h.natsErrs.record)); err != nil {
+	if h.nc, err = e.nats.Connect(ctx, nats.ErrorHandler(h.natsErrs.record)); err != nil {
 		return nil, err
 	}
 	if h.js, err = jetstream.New(h.nc); err != nil {

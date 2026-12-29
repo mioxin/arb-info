@@ -26,10 +26,14 @@ dc() {
         -f deploy/compose/monitoring.yaml -f qa/alerts/compose.yaml "$@"
 }
 
+source qa/nats.sh
+cp deploy/nats/nats.conf "$runtime/nats.conf"
+
 # SeaweedFS writes the ID of its access key, which is no secret, to its log.
 secrets=$runtime/secrets
 sed -nE 's/^((POSTGRES_[A-Z_]*PASSWORD|AWS_SECRET_ACCESS_KEY|GF_SECURITY_ADMIN_PASSWORD))=/\1 /p' \
     "$ARB_LOCAL_ENV_DIR"/{postgres,s3,grafana}.env > "$secrets"
+nats_seeds "$ARB_LOCAL_ENV_DIR" >> "$secrets"
 # The container user must read it; mktemp made the directory private.
 chmod 0711 "$runtime"
 printf '7000000001:%s' "$(openssl rand -hex 16)" > "$runtime/bot-token"
@@ -43,7 +47,7 @@ cleanup() {
     dc logs --no-color > "$report/stack.log" 2>&1
     dc ps -a > "$report/containers.txt" 2>&1
     if dc --profile empty down --volumes --rmi local --remove-orphans > "$report/compose-down.log" 2>&1; then
-        rm -- "$ARB_LOCAL_ENV_DIR"/*.env "$ARB_LOCAL_ENV_DIR/probe/api-key"
+        rm -- "$ARB_LOCAL_ENV_DIR"/{*.env,nats-operator.seed,nats-users.conf,probe/api-key}
         rmdir -- "$ARB_LOCAL_ENV_DIR/probe" "$ARB_LOCAL_ENV_DIR"
     else
         echo "FAIL the stack $project is still there; its credentials: $ARB_LOCAL_ENV_DIR"
@@ -471,13 +475,35 @@ tool operator.env partitionctl handover synthetic_ETH engine-b engine-a > /dev/n
 engine_a=$(docker inspect "$(dc ps -q arbitrage-engine)" | jq -r '.[0].NetworkSettings.Networks[].IPAddress'):8080
 serves_eth() { dc exec -T victoriametrics wget -qO- "http://$engine_a/metrics" | grep -q '^arb_partition_serving{partition="synthetic_ETH"} 1'; }
 within 30 "engine-a does not take the asset over" serves_eth
-# Early in this group: the outage makes books late as well, and that must be
-# over before the third group.
+# The engines may no longer hear that a consumer missed signals. Written into
+# the same file, because the container has that one and not its name.
+nats_refused_only 0 dc || fail "NATS refuses a service although all rights are there"
+begin "NATS refuses a service" "{}"
+refused_by_nats=$since
+sed 's/  subscribe: \["book.state.v1.\*", "engine.refresh.v1", /  subscribe: ["book.state.v1.*", /' deploy/nats/nats.conf > "$runtime/less.conf"
+! cmp -s deploy/nats/nats.conf "$runtime/less.conf" || fail "the engine does not have the right that the test takes away"
+cat "$runtime/less.conf" > "$runtime/nats.conf"
+dc kill -s HUP nats 2> /dev/null
+# engine_is VALUE: engine-a calls itself ready (1) or not (0).
+engine_is() {
+    dc exec -T victoriametrics wget -qO /dev/null "http://$engine_a/ready" 2> /dev/null || true
+    dc exec -T victoriametrics wget -qO- "http://$engine_a/metrics" | grep -qx "arb_readiness_check_up{check=\"application\"} $1"
+}
+within 30 "an engine that may not listen is ready" engine_is 0
+cat deploy/nats/nats.conf > "$runtime/nats.conf"
+refusals=$(nats_refusals dc)
+# The outage gives the right back: the engines subscribe again. It is early in
+# this group, because it makes books late as well, and that must be over
+# before the third group.
 begin "Signals lost" "{}"
 dc stop nats 2> /dev/null
 sleep 20
 dc start nats 2> /dev/null
 fires "Signals lost"
+within 30 "an engine that may listen again is not ready" engine_is 1
+nats_refused_only "$refusals" dc || fail "NATS still refuses a service"
+since=$refused_by_nats
+fires "NATS refuses a service" '{"job":"arbitrage-engine","connection":"consumers"}'
 since=$two_owners
 fires "Partition without exactly one owner" '{"partition":"synthetic_ETH"}' 2
 since=$refusing
@@ -511,7 +537,7 @@ docker update --cpus "$(nproc)" "$(dc ps -q arbitrage-engine)" > /dev/null
 dc start postgres 2> /dev/null
 for title in "Service not ready" "API errors" "Signals late" "Signals lost" "API probe failed" \
     "Consumer backlog" "Archive incomplete" "Old data not deleted" "Telegram does not answer" "Messages do not arrive" \
-    "Channel rights lost"; do
+    "Channel rights lost" "NATS refuses a service"; do
     resolves "$title"
 done
 

@@ -17,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mioxin/arb-info/internal/engine"
+	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/notify/notifydb"
+	"github.com/mioxin/arb-info/internal/qaproc"
 	"github.com/mioxin/arb-info/internal/signals"
 )
 
@@ -32,6 +34,19 @@ type fixture struct {
 	cfg     Config
 }
 
+// stackNATS is the server of qa/lifecycle/run.sh.
+func stackNATS(t *testing.T) qaproc.NATS {
+	t.Helper()
+	if os.Getenv("QA_NATS_KEYS") == "" {
+		t.Skip("QA_NATS_KEYS not set")
+	}
+	n, err := qaproc.LoadNATS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	appDSN, notifierDSN := os.Getenv("ARB_TEST_API_DSN"), os.Getenv("ARB_TEST_NOTIFIER_DSN")
@@ -40,7 +55,10 @@ func newFixture(t *testing.T) *fixture {
 		t.Skip("ARB_TEST_API_DSN, ARB_TEST_NOTIFIER_DSN and ARB_TEST_POSTGRES_ADMIN_DSN not set")
 	}
 	ctx := context.Background()
-	f := &fixture{cfg: Config{PostgresDSN: notifierDSN, NATSURL: os.Getenv("ARB_TEST_NATS_URL"), AckWait: DefaultAckWait}}
+	f := &fixture{cfg: Config{PostgresDSN: notifierDSN, AckWait: DefaultAckWait}}
+	if os.Getenv("QA_NATS_KEYS") != "" { // most tests need PostgreSQL only
+		f.cfg.NATSURL, f.cfg.NATSSeed = stackNATS(t).Login(natsconn.Notifier)
+	}
 	var err error
 	if f.app, err = pgxpool.New(ctx, appDSN); err != nil {
 		t.Fatal(err)
