@@ -103,6 +103,38 @@ for (const code of [1006, 1011]) {
   });
 }
 
+for (const [status, problem] of [
+  [429, "This account has too many live tables open or sends too many requests. Close one in another tab or program."],
+  [503, "The service is temporarily unavailable."]
+] as const) {
+  test(`a stream refused with ${status} waits for Retry-After and then its own delay`, async () => {
+    mock.method(Date, "now", () => 0);
+    mock.method(globalThis, "fetch", async () =>
+      new Response('{"error":"refused"}', { status, headers: { "Retry-After": "5" } }));
+    latest().onclose?.({ code: 1006 }); // never opened
+    await new Promise(setImmediate);
+    assert.equal(stream.getState().problem, problem);
+    advance(5_599);
+    assert.equal(sockets(), 1);
+    advance(1);
+    assert.equal(sockets(), 2);
+  });
+}
+
+for (const [header, pause] of [["9999999999", 60_600], ["-5", 600], ["soon", 600]] as const) {
+  test(`Retry-After: ${header} gives a pause of ${pause} ms`, async () => {
+    mock.method(Date, "now", () => 0);
+    mock.method(globalThis, "fetch", async () =>
+      new Response(null, { status: 503, headers: { "Retry-After": header } }));
+    latest().onclose?.({ code: 1006 });
+    await new Promise(setImmediate);
+    advance(pause - 1);
+    assert.equal(sockets(), 1);
+    advance(1);
+    assert.equal(sockets(), 2);
+  });
+}
+
 test("a replaced socket changes nothing any more", () => {
   const old = latest();
   old.snapshot();

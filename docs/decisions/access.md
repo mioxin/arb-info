@@ -14,7 +14,7 @@ Spec §3.4, §3.5 (access checks at the API boundary, bounded revocation time), 
 - revocation: a new request fails once the revocation commits; an open WebSocket closes within **5 s**, recorded in the API contract with close code 4401;
 - rate limits on login, registration and key issuance; audit of grants, keys, invitations and users; no secrets in logs.
 
-Out of scope, with owners: Telegram binding and channel delivery, and the login/registration screens (stage 10; until then the real-stack UI receives 401 from the data API); general REST/WS request rate limits and connection caps per spec §3.5 (stage 11 load profile — this stage adds only a cap of 5 open streams per account); password reset.
+Out of scope, with owners: Telegram binding and channel delivery, and the login/registration screens (stage 10; until then the real-stack UI receives 401 from the data API); general REST/WS request rate limits and connection caps per spec §3.5 (this stage adds only a cap of 5 open streams per account; the rest came with stage 11, see [ADR 0067](../adr/0067-request-and-stream-limits.md)); password reset.
 
 ## Model (migration `00004_access.sql`)
 
@@ -67,6 +67,7 @@ Secrets are 32 random bytes from `crypto/rand`, base64url, with a type prefix so
 - A login that no account can match (username outside the pattern, or a password over 128 bytes) gets 401 before any hashing or limiter bookkeeping, so limiter keys stay bounded by the username pattern.
 - Failed logins per username **and** client: after 10 failures that pair gets 429 until a token refills (one every 90 s); a success clears it. Nothing is stored per account, so a guesser cannot lock the owner out from another address, and the answer does not depend on whether the account exists. (The first draft throttled the whole account; code review showed one wrong guess a minute would keep it locked indefinitely, so the account-wide throttle was dropped.) Accepted trade-off: a guesser spread over many addresses is limited per address (10, then one every 90 s, per replica) and by the Argon2 cost, the hashing semaphore and the 12-byte password minimum, not per account.
 - Argon2 runs under a semaphore of 2 per replica, acquired with a 2 s deadline (below the server's 3 s write timeout); on timeout 503 with `Retry-After`. It covers login, the dummy verification and registration.
+- Requests per user and streams per replica (stage 11): every request with a valid session or key takes a token of its user, sessions and keys apart (burst 100, then 10 a second); a replica holds at most 200 streams. Routes that take access away are exempt (`Route.Exempt`, and `exempt` in `access.Handler`), and unlinking a Telegram account no longer shares the limit of rule changes. The reasons are in [ADR 0067](../adr/0067-request-and-stream-limits.md).
 
 ## Argon2id parameters
 
@@ -101,6 +102,8 @@ A disposable PostgreSQL, Redis and NATS stack; the real engine plus two `api` re
 7. **rate limit and failed logins**: with the limit set to 30 a minute, logins beyond the burst from one address get 429 with `Retry-After` (a token or two may refill while slow hashing spends the burst); after 10 failed logins for one username from one client that client gets 429 even with the right password, while the owner logs in from another address;
 8. **CSRF**: a cross-origin `Sec-Fetch-Site: cross-site` POST with a valid cookie is refused; a cross-origin WS upgrade is refused;
    - **notify endpoints** (scenario 7c, stage 10): binding links need a web session and the `bot` grant and are limited to 5; rules need a session or a `settings` key; another member's rule is 404; members get 403 on the notify admin endpoints; an admin ends another user's unused links. Before the scenarios the gate runs the `notifyapi` tests as `arb_api` on the same PostgreSQL;
+   - **requests per user** (scenario 7d, stage 11): a key that uses up its burst on replica 1 gets 429, while the same user's session, another user and replica 2 get 200; with the session's requests used up too, the user still revokes the key and logs out;
+   - **streams of all users** (scenario 7e, stage 11): 40 accounts open 200 streams on replica 1, the next one gets 503, replica 2 accepts it, and a stream that ends frees its place;
 9. **secret leakage**: every secret of the run (passwords, invitations, session tokens, keys, binding tokens) is searched for in all service logs, PostgreSQL logs, harness output, `accessctl` output and evidence files; none may appear (evidence keeps only SHA-256 prefixes).
 
 ## Review outcome

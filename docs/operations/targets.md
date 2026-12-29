@@ -40,7 +40,7 @@ Latency covers only the events that arrive. A report therefore shows the eligibl
 
 ## Pass rules
 
-The table leaves out two kinds of run. Both are judged by `unexplained_drops`, `heartbeat_hole_max`, `restarts`, expired signals, invalid events and revisions that never were on the bus. In addition:
+The table leaves out two kinds of run. Both are judged by `unexplained_drops`, `heartbeat_hole_max`, `restarts`, refused requests, expired signals, invalid events and revisions that never were on the bus. In addition:
 
 - **Functional:** `samples_min`, streams without samples, bus messages that the client missed, and the rules for a functional run below the table.
 - **Overload:** `current_share_min`.
@@ -54,6 +54,7 @@ The table leaves out two kinds of run. Both are judged by `unexplained_drops`, `
 | `backlog_age`: age of the oldest waiting message of history, projection and notifier. Above `max` for at most `tolerated` | yes | yes | the time of a burst and `burst_recovery` after it do not count; `tolerated` starts after them, so a recovery may take 70 s |
 | `backlog_age.window_share_max`: share of the time the stream keeps messages | yes | yes | yes |
 | No expired signal shown as current (always zero, not configurable) | yes | yes | yes |
+| No request, stream or login refused by a [limit of the API](../reference/limits.md#accounts-and-api) since the clients started (always zero, not configurable) | yes | yes | yes |
 | `samples_min`: share of the expected signals that the engines published, and of the expected samples for API, REST and render, over the window and in each hour | yes | yes | no |
 | `current_share_min`: share of the expected current signals that the REST answers held | reported | reported | yes, outside the bursts and `burst_recovery` |
 | `coverage_loss_extra`: allowed above the expected loss, which is `sync_for` / `reconnect_every` + `gap_recovery_max` / `gap_every` | no | yes | no |

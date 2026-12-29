@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mioxin/arb-info/internal/access"
 )
@@ -223,4 +224,23 @@ func TestChangeLimit(t *testing.T) {
 		t.Fatalf("change 11: %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
 	}
 	f.createRule(t, other)
+	// Unlinking stays possible: 404 because nothing is linked.
+	call[any](t, f, m, "DELETE", "/v1/telegram/binding", nil, 404)
+}
+
+// TestUnlinkingWithoutRequestsLeft: neither the user's nor the admin's way
+// to end a binding counts as a request.
+func TestUnlinkingWithoutRequestsLeft(t *testing.T) {
+	f := newFixture(t)
+	m, admin := f.member(t, access.GrantBot), f.admin(t)
+	f.handler = access.Handler(access.HTTPConfig{
+		Service: f.access, InsecureCookies: true, RequestLimit: access.NewLimiter(time.Hour, 1),
+	}, f.api.Routes()...)
+	for _, u := range []caller{m, admin} {
+		call[any](t, f, u, "GET", "/v1/rules", nil, 200)
+		call[any](t, f, u, "GET", "/v1/rules", nil, 429)
+	}
+	call[any](t, f, m, "GET", "/v1/telegram/binding", nil, 200)
+	call[any](t, f, m, "DELETE", "/v1/telegram/binding", nil, 404)
+	call[any](t, f, admin, "DELETE", "/v1/admin/users/"+m.id.String()+"/telegram", nil, 404)
 }

@@ -1,8 +1,10 @@
 package access
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 var cheap = Argon2Params{Memory: 64, Time: 1, Threads: 1}
@@ -190,22 +193,22 @@ func TestStreamsRevokeAndFailClosed(t *testing.T) {
 
 	open := func(cred pgtype.UUID, kind Kind) (context.Context, func()) {
 		ctx, cancel := context.WithCancelCause(context.Background())
-		release, ok := s.Track(Principal{Kind: kind, UserID: cred, Credential: cred}, cancel)
-		if !ok {
-			t.Fatal("stream refused")
+		release, err := s.Track(Principal{Kind: kind, UserID: cred, Credential: cred}, cancel)
+		if err != nil {
+			t.Fatal(err)
 		}
 		return ctx, release
 	}
 	a, _ := open(uuid(1), KindKey)
 	b, _ := open(uuid(2), KindSession)
 	_, releaseB2 := open(uuid(2), KindSession)
-	if _, ok := s.Track(Principal{Kind: KindSession, UserID: uuid(2), Credential: uuid(3)}, func(error) {}); ok {
-		t.Fatal("a third stream of one account was admitted")
+	if _, err := s.Track(Principal{Kind: KindSession, UserID: uuid(2), Credential: uuid(3)}, func(error) {}); !errors.Is(err, ErrAccountStreams) {
+		t.Fatalf("a third stream of one account: %v", err)
 	}
 	releaseB2()
 	releaseB2() // idempotent
-	if _, ok := s.Track(Principal{Kind: KindSession, UserID: uuid(2), Credential: uuid(3)}, func(error) {}); !ok {
-		t.Fatal("a released slot was not reusable")
+	if _, err := s.Track(Principal{Kind: KindSession, UserID: uuid(2), Credential: uuid(3)}, func(error) {}); err != nil {
+		t.Fatalf("a released slot was not reusable: %v", err)
 	}
 
 	// Revocation closes the stream at the next sweep with 4401.
@@ -231,6 +234,50 @@ func TestStreamsRevokeAndFailClosed(t *testing.T) {
 	s.Sweep(context.Background())
 	if !errors.As(context.Cause(b), &closed) || closed.Code != CloseUnverifiable {
 		t.Fatalf("unverifiable stream cause = %v", context.Cause(b))
+	}
+}
+
+func TestStreamsOfAllAccounts(t *testing.T) {
+	s := newStreams(nil, StreamsConfig{})
+	track := func(user int) (func(), error) {
+		return s.Track(Principal{UserID: uuid(byte(user))}, func(error) {})
+	}
+	var release func()
+	for i := range 200 {
+		var err error
+		if release, err = track(i / 5); err != nil {
+			t.Fatalf("stream %d: %v", i+1, err)
+		}
+	}
+	// An account at its own limit learns that, not that the server is full.
+	if _, err := track(0); !errors.Is(err, ErrAccountStreams) {
+		t.Errorf("stream 6 of an account on a full replica: %v", err)
+	}
+	if _, err := track(100); !errors.Is(err, ErrAllStreams) {
+		t.Errorf("stream 201: %v", err)
+	}
+	release()
+	if _, err := track(100); err != nil {
+		t.Errorf("after one stream ended: %v", err)
+	}
+}
+
+func TestSaturatedPasswordChecksAreCountedAndLogged(t *testing.T) {
+	var logs bytes.Buffer
+	h := &handler{HTTPConfig: HTTPConfig{Refused: NewRefused(), Logger: slog.New(slog.NewTextHandler(&logs, nil))}}
+	if n := testutil.CollectAndCount(h.Refused); n != 4 {
+		t.Errorf("%d reasons shown before the first refusal, want 4", n)
+	}
+	w := httptest.NewRecorder()
+	h.fail(w, httptest.NewRequest("POST", "/v1/auth/login", strings.NewReader(`{"username":"alice"}`)), ErrBusy)
+	if w.Code != 503 || w.Header().Get("Retry-After") != "1" {
+		t.Errorf("status %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+	}
+	if n := testutil.ToFloat64(h.Refused.WithLabelValues(refusedPasswordChecks)); n != 1 {
+		t.Errorf("counted %v refusals", n)
+	}
+	if s := logs.String(); !strings.Contains(s, "level=WARN") || !strings.Contains(s, "path=/v1/auth/login") || strings.Contains(s, "alice") {
+		t.Errorf("log %q", s)
 	}
 }
 

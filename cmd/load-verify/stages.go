@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 
 	"github.com/mioxin/arb-info/internal/lifecycle"
 	"github.com/mioxin/arb-info/internal/loadprofile"
@@ -384,6 +386,9 @@ type counters struct {
 	PublisherLost int64 // lifecycle events an engine could not publish
 	PublishGaps   int64 // of those, the ones history recorded as a gap
 	StreamGaps    int64 // events the stream let go of before history read them
+	// Refused is what the API's limits refused, by reason; nil when it does
+	// not say.
+	Refused map[string]float64
 	// Sizes in bytes.
 	Database, WAL, Archive int64
 	Stream                 *jetstream.StreamInfo
@@ -419,6 +424,59 @@ func (s *stand) readFeeds(ctx context.Context, c *counters) error {
 		}
 	}
 	return nil
+}
+
+// readRefused reads the API's counter of refused requests.
+func (s *stand) readRefused(ctx context.Context, c *counters) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.apiAddr+"/metrics", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("metrics of the API: status %d", resp.StatusCode)
+	}
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	families, err := parser.TextToMetricFamilies(resp.Body)
+	if err != nil {
+		return err
+	}
+	c.Refused = nil
+	for _, m := range families["arb_api_refused_total"].GetMetric() {
+		if c.Refused == nil {
+			c.Refused = map[string]float64{}
+		}
+		for _, l := range m.GetLabel() {
+			c.Refused[l.GetValue()] = m.GetCounter().GetValue() // reason is its only label
+		}
+	}
+	return nil
+}
+
+// refusedSince is what was refused between two readings, by reason and in
+// total. Both are nil when a reading is missing or a counter went down: then
+// nobody knows.
+func refusedSince(before, after map[string]float64) (byReason map[string]float64, total *float64) {
+	if len(before) == 0 || len(after) == 0 {
+		return nil, nil
+	}
+	for reason, n := range before {
+		if now, shown := after[reason]; !shown || now < n {
+			return nil, nil
+		}
+	}
+	byReason, total = map[string]float64{}, new(float64)
+	for reason, n := range after {
+		byReason[reason] = n - before[reason]
+		*total += byReason[reason]
+	}
+	return byReason, total
 }
 
 // readStorage adds the sizes and the gaps in the database.

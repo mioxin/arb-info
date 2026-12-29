@@ -154,6 +154,8 @@ func catalog(exchanges, instruments, partitions []string) Catalog {
 
 		"arb_api_streams_open":         {kind: gauge, labels: only(api, nil)},
 		"arb_api_streams_closed_total": {kind: counter, labels: only(api, values{"reason": {"slow", "revoked", "unverifiable"}})},
+		"arb_api_refused_total": {kind: counter, labels: only(api,
+			values{"reason": {"requests", "account_streams", "all_streams", "password_checks"}})},
 
 		"arb_notifier_leader":                               {kind: gauge, labels: only(notifier, nil)},
 		"arb_notifier_oldest_due_age_seconds":               {kind: gauge, labels: only(notifier, nil)},

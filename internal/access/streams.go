@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -18,6 +19,12 @@ import (
 const (
 	CloseRevoked      = 4401 // the credential, grant or account was revoked
 	CloseUnverifiable = 1011 // access could not be re-checked in time
+)
+
+// Why Track refuses a stream.
+var (
+	ErrAccountStreams = errors.New("access: the account has too many open streams")
+	ErrAllStreams     = errors.New("access: the replica has too many open streams")
 )
 
 // StreamClosed is the cancellation cause of a stream whose access ended. The
@@ -39,6 +46,7 @@ type Streams struct {
 	open      map[*stream]struct{}
 	perUser   map[pgtype.UUID]int
 	maxPer    int
+	maxTotal  int
 	check     func(ctx context.Context, sessions, keys []pgtype.UUID) (map[pgtype.UUID]bool, error)
 	interval  time.Duration
 	staleness time.Duration
@@ -63,6 +71,7 @@ type stream struct {
 // at most one in-flight frame write to a slow client (api writeTimeout).
 type StreamsConfig struct {
 	MaxPerUser   int           // open streams per account, default 5
+	MaxTotal     int           // open streams of this replica, default 200 (docs/operations/capacity.md)
 	QueryTimeout time.Duration // default 1s
 	Interval     time.Duration
 	Staleness    time.Duration
@@ -87,6 +96,9 @@ func newStreams(check func(context.Context, []pgtype.UUID, []pgtype.UUID) (map[p
 	if cfg.MaxPerUser <= 0 {
 		cfg.MaxPerUser = 5
 	}
+	if cfg.MaxTotal <= 0 {
+		cfg.MaxTotal = 200
+	}
 	if cfg.Interval <= 0 {
 		cfg.Interval = time.Second
 	}
@@ -101,19 +113,23 @@ func newStreams(check func(context.Context, []pgtype.UUID, []pgtype.UUID) (map[p
 	}
 	return &Streams{
 		open: make(map[*stream]struct{}), perUser: make(map[pgtype.UUID]int),
-		maxPer: cfg.MaxPerUser, check: check, interval: cfg.Interval,
+		maxPer: cfg.MaxPerUser, maxTotal: cfg.MaxTotal, check: check, interval: cfg.Interval,
 		staleness: cfg.Staleness, now: cfg.Now, logger: cfg.Logger,
 	}
 }
 
 // Track registers a stream opened by p, whose context is cancelled with a
-// *StreamClosed cause when its access ends. ok is false when p's account
-// already has the maximum number of open streams.
-func (s *Streams) Track(p Principal, cancel context.CancelCauseFunc) (release func(), ok bool) {
+// *StreamClosed cause when its access ends. It fails with ErrAccountStreams
+// when p's account already has the maximum number of open streams, and with
+// ErrAllStreams when the replica has.
+func (s *Streams) Track(p Principal, cancel context.CancelCauseFunc) (release func(), err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.perUser[p.UserID] >= s.maxPer {
-		return nil, false
+		return nil, ErrAccountStreams
+	}
+	if len(s.open) >= s.maxTotal {
+		return nil, ErrAllStreams
 	}
 	st := &stream{kind: p.Kind, user: p.UserID, cred: p.Credential, cancel: cancel, validated: s.now()}
 	s.open[st] = struct{}{}
@@ -128,7 +144,7 @@ func (s *Streams) Track(p Principal, cancel context.CancelCauseFunc) (release fu
 		if s.perUser[st.user]--; s.perUser[st.user] == 0 {
 			delete(s.perUser, st.user)
 		}
-	}, true
+	}, nil
 }
 
 // Metrics are the registry's collectors.

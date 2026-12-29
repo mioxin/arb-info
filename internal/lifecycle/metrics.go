@@ -44,6 +44,6 @@ func (e *Engine) serves(p string) bool {
 
 // Metrics are the API's collectors.
 func (a *API) Metrics() []prometheus.Collector {
-	return slices.Concat(a.server.Metrics(), a.streams.Metrics(),
+	return slices.Concat(a.server.Metrics(), a.streams.Metrics(), []prometheus.Collector{a.refused},
 		metrics.Pool("requests", a.pool), metrics.Pool("streams", a.sweep), metrics.Pool("history", a.logs))
 }

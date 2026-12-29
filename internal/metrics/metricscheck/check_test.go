@@ -45,6 +45,8 @@ arb_db_pool_wait_seconds_total{pool="requests"} 1
 arb_api_streams_open 1
 # TYPE arb_api_streams_closed_total counter
 arb_api_streams_closed_total{reason="slow"} 1
+# TYPE arb_api_refused_total counter
+arb_api_refused_total{reason="requests"} 1
 `
 
 // The check accepts the catalog's own metrics and refuses each kind of

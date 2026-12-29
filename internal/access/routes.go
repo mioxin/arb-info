@@ -52,6 +52,10 @@ type Route struct {
 	Pattern string
 	Auth    Auth
 	Handler http.Handler
+	// Exempt keeps the route out of the limit of requests per user. It is for
+	// routes that take access away and for the reads that they need. Nothing
+	// else limits them, so each must stay short: ADR 0067 has the cost.
+	Exempt bool
 }
 
 // guard wraps a route's handler in its admission rule.

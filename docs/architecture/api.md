@@ -72,7 +72,8 @@ An open stream was checked only when it was opened. The *stream sweep* therefore
 | PostgreSQL lost | Requests that need an account get `503`, never `401`. Open streams close with code `1011` after about 3 seconds, because access can no longer be checked |
 | Redis lost | The mirror is not ready, `/v1/signals` and new streams answer `503`. It retries every 500 ms |
 | NATS lost | `/ready` answers 503 in the shipped Compose setup, because it probes NATS there. The API itself keeps serving; signals run out |
-| Too many requests | `429` with `Retry-After`. Limits are counted per replica and in memory, so a restart clears them |
+| Too many requests of one user | `429` with `Retry-After`. Limits are counted per replica and in memory, so a restart clears them. Logout and revoking still work |
+| 200 streams open in one replica | New streams get `503` with `Retry-After`, the open ones go on. See [ADR 0067](../adr/0067-request-and-stream-limits.md) |
 
 Three connection pools keep slow work away from critical work: 8 connections for requests, 1 for the stream sweep, 4 for the long lists (history and deliveries).
 

@@ -149,9 +149,16 @@ arb exec blackbox wget -qO- 'http://127.0.0.1:9115/probe?module=signals&target=h
 
 **Symptom.** More than 5 % of the requests end with a status of 500 or above.
 
-**Check.** The dashboard Overview shows the status codes. The log of the API names the cause of each. Almost always a store is away, and "Service not ready" has fired too.
+**Check.** The dashboard Overview shows the status codes. Almost always a store is away: the log of the API names it, and "Service not ready" has fired too. If not, look at the panel "Requests refused by a limit":
 
-**Action.** Repair the store, see [A service is not ready](#a-service-is-not-ready).
+| Reason | Meaning | Action |
+| --- | --- | --- |
+| `all_streams` | 200 streams are open in one API process, see "Open API streams" | Start another API process. More streams in one process need a [new measurement](capacity.md#streams-of-one-api-process) first |
+| `password_checks` | Many logins at the same time; the log says "password checks are saturated" | Look for a client that tries passwords. Otherwise wait, it ends with the rush |
+
+`requests` and `account_streams` are answered with 429 and do not cause this alert.
+
+**Action.** Repair the store, see [A service is not ready](#a-service-is-not-ready), or act as the table says.
 
 **Recovered when** the share is below 5 % again.
 

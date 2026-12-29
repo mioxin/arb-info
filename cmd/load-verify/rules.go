@@ -45,8 +45,9 @@ type measured struct {
 	SilentStreams int64 // streams, without the slow ones, that timed no current event or ended without a state
 	TimedRenders  int64
 	RESTErrors    int64
-	PlannedLogins int64 // the fewest of any account
-	Invalid       int64 // events that contradict the ones before, or the clock
+	Refused       *float64 // requests, streams and logins that a limit of the API refused
+	PlannedLogins int64    // the fewest of any account
+	Invalid       int64    // events that contradict the ones before, or the clock
 	ExpiredShown  int64
 	UnknownShown  int64 // revisions on the page that never were on the bus
 
@@ -111,6 +112,8 @@ func judge(kind string, p loadprofile.Profile, m measured) []finding {
 	atMost("streams without samples", float64(m.SilentStreams), 0, correct...)
 	atLeast("timed revisions on the page", ptr(float64(m.TimedRenders)), 1, kindFunctional)
 	atMost("REST errors", float64(m.RESTErrors), 0, kindFunctional)
+	// The clients of the profile stay below every limit for users.
+	add("requests refused by a limit", m.Refused, false, 0, every...)
 	atLeast("planned logins per account", ptr(float64(m.PlannedLogins)), 1, kindFunctional)
 	atMost("invalid events", float64(m.Invalid), 0, every...)
 	atMost("expired signals shown", float64(m.ExpiredShown), 0, every...)
