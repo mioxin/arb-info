@@ -1,9 +1,16 @@
-# Complete image references. Published images are named by digest. The two
-# below are the same as in compose.yaml; make helm-check compares them.
+# Complete image references. Published images are named by digest. Those below
+# are the same as in Compose; make helm-check compares them.
 images:
   provisionRoles: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
   migrate: ghcr.io/pressly/goose:v3.30.1@sha256:43daef7c47f1ac9b48caa81edc92909964ce0dfb4fcf428a9dee5462cd86affe
+  blackbox: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
+  grafana: grafana/grafana:13.1.13-distroless-slim@sha256:0e2b6562b794b930d681168b2039c94fe797e4de5d0345610c83e0d40fae6144
   # api, engine, marketData, notifier, frontend: required.
+
+# Grafana with its alerts, and the probe of the API. No service depends on
+# them, but "helm upgrade --wait" waits for them as for every pod. Without
+# them nobody gets an alert.
+monitoring: true
 
 # One deployment with one pod for each name. The names are those in the
 # partitions file.

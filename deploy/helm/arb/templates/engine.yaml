@@ -37,6 +37,7 @@ spec:
             - {name: TOPOLOGY_FILE, value: /etc/arb/topology.json}
             - {name: PARTITIONS_FILE, value: /etc/arb/partitions.json}
             - {name: ENGINE_INSTANCE, value: {{ $engine }}}
+            {{- include "arb.expected-processes" (len $.Values.engines) | nindent 12 }}
             {{- include "arb.dsn" "arb-engine" | nindent 12 }}
           {{- include "arb.probes" $ | nindent 10 }}
           resources:

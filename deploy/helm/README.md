@@ -5,7 +5,7 @@ Two charts install the system on Kubernetes, in one namespace:
 | Chart | Contents | Install |
 | --- | --- | --- |
 | `arb-stores` | PostgreSQL, Redis, NATS, VictoriaMetrics, SeaweedFS and the rule that closes the namespace | First |
-| `arb` | The four services, the web page, the ingress, and the jobs that create database roles and tables | Second |
+| `arb` | The four services, the web page, the ingress, the jobs that create database roles and tables, and Grafana with the probe of the API | Second |
 
 `make qa-k8s` installs both on a throwaway cluster and checks them, see [Checks](#checks). There is no backup yet (#47), and only synthetic market data.
 
@@ -16,7 +16,7 @@ Two charts install the system on Kubernetes, in one namespace:
 - Traefik 3 as ingress controller, with an entry point `websecure` for HTTPS. The charts use its resource `Middleware` for the `Content-Security-Policy` of the page.
 - Traefik must see the address of the client. If its Service is reached through the nodes, set `externalTrafficPolicy: Local`. Otherwise all users share one login limit.
 - A storage class for volumes that one node mounts (`ReadWriteOnce`).
-- Memory: the pods request 1.8 GiB and may use up to 4.2 GiB, with two engines and three venues.
+- Memory: the pods request 2 GiB and may use up to 4.8 GiB, with two engines and three venues.
 - Images that the nodes can download without a login. The charts have no setting for a registry password.
 
 On your machine: Helm 4, `kubectl`, `jq` and OpenSSL; for the images also Docker, and Go, Node.js and npm in the versions of [the build guide](../../docs/build.md).
@@ -51,7 +51,7 @@ kubectl --context "$CONTEXT" create namespace "$NAMESPACE"
 kubectl --context "$CONTEXT" label namespace "$NAMESPACE" pod-security.kubernetes.io/enforce=restricted
 ```
 
-**3. Secrets.** Create the passwords once. The database keeps them until you [change them](#change-the-passwords):
+**3. Secrets.** Create the passwords once. The database keeps them until you [change them](#change-the-passwords). After the first command, write the address that gets the alerts into `grafana.env` in the new directory (`ALERT_WEBHOOK_URL`, see [the operator guide](../../docs/guides/operator.md#monitoring)). You can also do this later:
 
 ```sh
 ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
@@ -66,6 +66,8 @@ kubectl --context "$CONTEXT" --namespace "$NAMESPACE" create secret tls arb-tls 
 | `arb-migrate` | The job `migrate` |
 | `arb-engine`, `arb-api`, `arb-notifier` | The service of that name |
 | `arb-s3` | SeaweedFS and `market-data` |
+| `arb-grafana` | Grafana: the password of `admin` and the address for alerts |
+| `arb-probe` | The probe: its API key. Missing until [you add it](#monitoring), which `create-secrets.sh` says |
 | The TLS certificate | Traefik |
 
 **Keep the directory.** It lies in `/tmp`, where a restart of your machine can delete the only copy. Move it to a safe place and set `ARB_LOCAL_ENV_DIR` to the new path; step 6 needs it.
@@ -102,6 +104,44 @@ POSTGRES_DSN=$(sed -n 's/^POSTGRES_DSN=//p' "$ARB_LOCAL_ENV_DIR/api.env" | sed '
 
 Register with the invitation on the web page. `partitionctl` works the same way with `operator.env`. Stop the port forwarding afterwards.
 
+**7. Monitoring.** It runs already, but the probe needs a key: go on with the next section.
+
+## Monitoring
+
+VictoriaMetrics collects the metrics of all services, a probe (`blackbox`) asks the API for the signals every 30 seconds, and Grafana shows dashboards and sends alerts. The files are those of Compose, in `deploy/monitoring/`. The [operator guide](../../docs/guides/operator.md#monitoring) says what to know about them, the [runbooks](../../docs/operations/runbooks.md#alerts) what each alert means.
+
+**Give the probe a key.** Until then the alert "API probe failed" is right to fire. On the web page, create an API key for it alone, with the scope `read`, by an account that stays. Write it into the credentials directory and create the Secrets again; those that did not change stay as they are:
+
+```sh
+read -rs KEY    # paste the key and press Enter
+printf '%s' "$KEY" > "$ARB_LOCAL_ENV_DIR/probe/api-key"; unset KEY
+deploy/helm/create-secrets.sh "$ARB_LOCAL_ENV_DIR" |
+    kubectl --context "$CONTEXT" --namespace "$NAMESPACE" apply --server-side -f -
+```
+
+The probe has the key within about two minutes, without a restart. A new key later goes the same way.
+
+**Look at Grafana.** No pod can connect to it, and it has no address outside of the cluster. Forward its port, open `http://127.0.0.1:3000` and log in as `admin` with the password from `grafana.env`:
+
+```sh
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" port-forward deployment/grafana 3000:3000
+```
+
+**Change the address for alerts:** change `grafana.env`, create the Secrets as above and run the upgrade of `arb` from step 5.
+
+**Without Grafana and the probe:** set `monitoring: false` and run the upgrade of `arb`. No service depends on them. Nobody sends alerts then; VictoriaMetrics goes on collecting.
+
+**If only Grafana or the probe does not start,** the services are installed and run, but `helm upgrade --wait` ends after its timeout with `resource Deployment/arb/grafana not ready`, and `helm list` shows `failed`. Look at the pods and at the log:
+
+```sh
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" get pods
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" logs deployment/grafana
+```
+
+Correct the cause and run the same upgrade again. If that takes longer, run it with `monitoring: false`: the release is `deployed` again, without alerts. Do not roll back for this alone, because the services are fine.
+
+**An installation from before the monitoring** has no `grafana.env`. Add the file and the directory `probe` as [the operator guide](../../docs/guides/operator.md#monitoring) shows, create the Secrets as above, then upgrade both charts. Without the Secret `arb-grafana` Grafana does not start.
+
 ## Values
 
 The schema of each chart refuses unknown names and missing values.
@@ -117,6 +157,8 @@ The schema of each chart refuses unknown names and missing values.
 | --- | --- | --- |
 | `images.api`, `engine`, `marketData`, `notifier`, `frontend` | Required | Your images |
 | `images.provisionRoles`, `migrate` | As in `compose.yaml` | PostgreSQL client and Goose |
+| `images.grafana`, `blackbox` | As in `deploy/compose/monitoring.yaml` | Published images |
+| `monitoring` | `true` | Grafana with its alerts, and the probe. See [Monitoring](#monitoring) |
 | `engines` | `engine-a`, `engine-b` | One engine for each name. The partitions file uses the same names |
 | `ingress.host` | Required | Host name of the page and the API |
 | `ingress.tlsSecret` | Required | Secret with the certificate |
@@ -136,11 +178,17 @@ Everything that is not in this table is refused, also from other namespaces. `ma
 | Redis 6379 | engine, API |
 | NATS 4222 | engine, `market-data`, notifier |
 | NATS 8222 (state) | engine, `market-data`, notifier, API |
-| VictoriaMetrics 8428 | `market-data` |
+| VictoriaMetrics 8428 | `market-data`, Grafana |
 | SeaweedFS 8333 (S3) | `market-data` |
-| API and page 8080 | Traefik |
+| API 8080 | Traefik, VictoriaMetrics, the probe |
+| Page 8080 | Traefik |
+| Engine, `market-data`, notifier 8080 | VictoriaMetrics |
+| Probe 9115 | VictoriaMetrics |
+| Grafana 3000 | Nobody |
 
-The nodes can always connect, because Kubernetes checks the pods from there. With many network plugins a pod with `hostNetwork` counts as its node, so it can reach SeaweedFS too. The policies do not limit outgoing connections.
+The nodes can always connect, because Kubernetes checks the pods from there. With many network plugins a pod with `hostNetwork` counts as its node, so it can reach SeaweedFS too.
+
+**Outgoing connections are limited for the probe only,** because it sends its API key to any address that a caller names. It reaches the API and the DNS of the cluster. The rule expects the DNS pods in `kube-system` with the label `k8s-app: kube-dns`, as in most clusters. Where they are elsewhere, or a cache runs on each node, the probe finds no address and the alert "API probe failed" does not end; change `arb/templates/blackbox.yaml` then.
 
 **Check once that your cluster enforces the policies.** This asks a port of SeaweedFS that nobody may reach, from a pod in the namespace `default`:
 
@@ -169,7 +217,7 @@ A migration changes the database while the previous version still runs. If the o
 | --- | --- | --- | --- | --- | --- |
 | Upgrade or rollback of `arb` | 0 | 0 | Reconnects within 1 s | 3 to 4 s | 0 |
 | A migration fails, then the corrected upgrade | 0 | 0 | Reconnects within 1 s | 3 to 4 s | 0 |
-| New passwords, both charts | 0 to 5 s | 0 | Reconnects within 1 s | 3 to 4 s | 0 |
+| New passwords, both charts | 0 to 7 s | 0 | Reconnects within 1 s | 3 to 4 s | 0 |
 
 For the API and the page, 0 means that no request failed together with one retry.
 
@@ -279,10 +327,12 @@ Undo the migrations before you run `helm upgrade` with the older chart: that rep
 
 ## Change the passwords
 
-This changes every password of the database and the key of SeaweedFS. Prepare it completely, then run the commands without a pause: from the second one on, services with the old password lose the database, and an engine stops calculating after 60 seconds without it.
+This changes every password of the database and the key of SeaweedFS. The password of Grafana, the address for alerts and the key of the probe stay. Prepare it completely, then run the commands without a pause: from `password-sql.sh` on, services with the old password lose the database, and an engine stops calculating after 60 seconds without it.
 
 ```sh
 NEW_ENV_DIR=$(deploy/compose/init-credentials.sh)   # move it to a safe place, as in step 3
+cp "$ARB_LOCAL_ENV_DIR/grafana.env" "$NEW_ENV_DIR/"
+cp "$ARB_LOCAL_ENV_DIR/probe/api-key" "$NEW_ENV_DIR/probe/"
 deploy/helm/create-secrets.sh "$NEW_ENV_DIR" |
     kubectl --context "$CONTEXT" --namespace "$NAMESPACE" apply --server-side -f -
 deploy/helm/password-sql.sh "$NEW_ENV_DIR" |
@@ -311,6 +361,7 @@ The services go first, so that the engines can release their partitions. The vol
 - **A full disk of SeaweedFS does not make its pod unready.** It refuses writes, and reading goes on. You see it at `market-data`: warnings `archive interval incomplete`, and `failed` and `last_error` in `/v1/archive/status`. Look at the space with `kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec s3-0 -- df -h /data`.
 - **Groups of files.** On storage where Kubernetes manages the group (`fsGroup`), the first start of a store sets it for all files. The test cluster has no such storage, so this is not tested.
 - **`market-data` has a short gap in every update,** because two collectors for one market must never run together.
+- **A new venue restarts every `market-data`.** Each one is told how many there are, so that the alert "Service down" notices a missing one. For the same reason the alert fires after `kubectl scale`.
 - **Telegram is off.** The charts have no setting for a bot token. The notifier evaluates the rules and sends nothing.
 
 ## Checks
@@ -322,16 +373,17 @@ The services go first, so that the engines can release their partitions. The vol
 
 `make qa-k8s` never touches another cluster. It works with its own kubeconfig and refuses every context, server or option that is not its own; `qa/k8s/guard-test.sh` proves that. It checks:
 
-1. the first installation: roles, then migrations, then all pods ready;
+1. the first installation: roles, then migrations, then all pods ready, the services without waiting for Grafana;
 2. a signal in the browser through the ingress, equal to the REST answer, and one stream that lives for 80 seconds;
 3. the login limit counts each client by its own address, and a forged `X-Forwarded-For` does not help. The ingress does not show `/metrics` of the API;
-4. every connection of the table above, and the refusal of all others. The check fails when a port of the table was not found or a test pod has no network;
+4. every connection of the table above, and the refusal of all others, and that the outgoing connections of the probe are limited: it cannot reach a port of the DNS pods that every other client reaches. The check fails when a port of the table was not found or a test pod has no network;
 5. an upgrade with a new migration under constant requests: both jobs ran, no request failed twice, the stream came back, the engines started a new epoch, and accounts, history, archive and series are the same;
 6. a broken migration: Helm shows its error, no pod is replaced, and the same command works after the correction;
 7. the ways back: the previous services on the newer database, the undone migrations, and PostgreSQL after an upgrade to a missing image;
 8. removal and a new installation: the volumes, the data and the login of step 2 are the same;
 9. every service and store stops by itself, and the engines release their partitions. Only the file server of the page is killed; it holds nothing;
 10. new passwords and a new archive key under constant requests: the old ones are refused and the archive has no gap. This runs before step 8;
-11. nothing ran out of memory, the logs hold no passwords, and no cluster, container, network or volume is left. The downloaded images and `build/tools` stay.
+11. VictoriaMetrics collects the metrics of every process, the probe fails without a key and succeeds after the key was added, and Grafana has loaded every rule and dashboard and evaluates the rules on data;
+12. nothing ran out of memory, the logs hold no passwords, and no cluster, container, network or volume is left. The downloaded images and `build/tools` stay.
 
 The vulnerability scan of `make qa-smoke` covers the images that the charts share with Compose. It does not cover the test tools, k3s and its Traefik, or the Traefik of your cluster.

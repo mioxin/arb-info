@@ -515,5 +515,6 @@ WHERE d.ctid IN (
     WHERE s.state = 'removed' AND s.updated_at < sqlc.arg(cutoff) LIMIT sqlc.arg(batch)
 );
 -- name: TelegramStatus :one
--- The sender and channel state on /status.
-SELECT sender_state, rights_ok, rights_error FROM arb.telegram_settings WHERE id = 1;
+-- The sender and channel state on /status and in the metrics.
+SELECT sender_state, rights_ok, rights_error, (channel_chat_id IS NOT NULL)::boolean AS has_channel
+FROM arb.telegram_settings WHERE id = 1;

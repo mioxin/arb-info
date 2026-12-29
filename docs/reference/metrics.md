@@ -1,12 +1,12 @@
 # Metrics
 
-Each service answers `GET /metrics` on its HTTP port with its metrics in the text format of Prometheus. In Compose, [the monitoring](../guides/operator.md#monitoring) collects them every 15 seconds and raises alerts; the Helm charts do not have it yet (#89). To look at them directly, ask the port of a service:
+Each service answers `GET /metrics` on its HTTP port with its metrics in the text format of Prometheus. [The monitoring](../guides/operator.md#monitoring) collects them every 15 seconds and raises alerts. To look at them directly, ask the port of a service:
 
 ```sh
 curl -s "http://$(docker compose port arbitrage-engine 8080)/metrics"
 ```
 
-**`/metrics` has no login and must not be public.** The public address of the API is the prefix `/v1/`, and `/metrics` is outside of it. `make qa-channels` and `make qa-k8s` check that the public address does not show it. On Kubernetes the [network policies](../../deploy/helm/README.md#who-may-connect) let only Traefik connect to the API and no pod to the other services, so a collector needs a policy of its own there.
+**`/metrics` has no login and must not be public.** The public address of the API is the prefix `/v1/`, and `/metrics` is outside of it. `make qa-channels` and `make qa-k8s` check that the public address does not show it. On Kubernetes the [network policies](../../deploy/helm/README.md#who-may-connect) let only VictoriaMetrics connect to this port, and to that of the API also Traefik and the probe.
 
 ## Reading the tables
 
@@ -18,6 +18,7 @@ curl -s "http://$(docker compose port arbitrage-engine 8080)/metrics"
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
+| `arb_expected_processes` | gauge |  | How many processes of this service should run, from [`EXPECTED_PROCESSES`](configuration.md#every-service). The rule "Service down" compares it with those that answer |
 | `arb_http_request_duration_seconds` | histogram | `code`, `route` | Time to answer a request under `/v1/`. `route` is the pattern, such as `DELETE /v1/keys/{id}`, or `unmatched` for a request that fits no route or was refused before a route was looked up. A stream counts once, with the code 101, when it opens. `/health`, `/ready`, `/status` and `/metrics` are not counted. The notifier has no such routes |
 | `arb_readiness_check_up` | gauge | `check` | 1 when the check passed at the last request of `/ready`. `application` is the service itself, `http` all of `READINESS_URLS` together, then `postgres`, `redis` and `s3` where they are configured. Something must ask `/ready` regularly, as Compose and Kubernetes do. A check fails after 1 s without an answer. A caller that also gives up after 1 s, as in Compose, can leave the old value in place for a few requests; once the value is 0, it stays 0 until the check passes |
 | `arb_nats_connected` | gauge | `connection` | 1 while the connection to NATS is up: `market-data`, `notifier`, and for the engine `publisher` and `consumers` |
@@ -76,6 +77,7 @@ Metrics marked with "leader" come from the leader only. If the leader cannot rea
 | `arb_notifier_leader` | gauge |  | 1 while this process leads |
 | `arb_notifier_oldest_due_age_seconds` | gauge |  | Leader: age of the oldest delivery that waits to be sent, 0 for none |
 | `arb_notifier_sender_halted` | gauge |  | Leader: 1 while Telegram refuses the bot token |
+| `arb_notifier_channel_rights_ok` | gauge |  | Leader with a bot token and a channel: 1 while the bot has its [rights in the channel](../operations/runbooks.md#telegram-the-bot-lost-its-rights-in-the-channel). The notifier checks them every minute |
 | `arb_notifier_last_telegram_poll_timestamp_seconds` | gauge |  | Leader with a bot token: last successful answer to the poll for updates |
 | `arb_notifier_deliveries_total` | counter | `state` | Deliveries by their end: `sent`, `failed`, `blocked`, `unknown`, `expired` or `revoked`. `blocked` is a failed delivery to a user who blocked the bot or deleted the chat; the delivery itself has the state `failed`. Many at once can mean that the notifier has the token of another bot (not tested). Those that ended as designed (`superseded`, `suppressed`) are not counted |
 | `arb_notifier_delivery_delay_seconds` | histogram |  | Age of a message's content when Telegram accepted it. This is not how long the alert waited, because a waiting alert gets the newest numbers of its signal. For the wait see `arb_notifier_oldest_due_age_seconds` |
@@ -97,11 +99,12 @@ The [alert rules](../../deploy/monitoring/grafana/rules.yaml) watch the most imp
 | Which store is away? | `arb_readiness_check_up == 0` |
 | Is a connection pool too small? | `rate(arb_db_pool_wait_seconds_total[5m])` |
 | Does nobody send alerts? | `sum(arb_notifier_leader) == 0`, `arb_notifier_sender_halted == 1` |
+| Has the bot its rights in the channel? | `arb_notifier_channel_rights_ok == 0` |
 | Do alerts wait? | `arb_notifier_oldest_due_age_seconds` |
 | Do alerts fail? | `increase(arb_notifier_deliveries_total{state=~"failed\|unknown\|expired"}[10m])` |
 | Did a process restart? | `changes(process_start_time_seconds[15m]) > 0` |
 
-A process that is down shows nothing at all. For this the store records `up` for each address that it asks: 1 for an answer, 0 for none. When a container is gone, its address and its `up` disappear too, so the rule "Service down" names every service. It fires when no process of a service answers, or when one is there but stuck. **It does not fire when one of several processes is gone**, because it does not know how many there should be.
+A process that is down shows nothing at all. For this the store records `up` for each address that it asks: 1 for an answer, 0 for none. When a container is gone, its address and its `up` disappear too, so the rule "Service down" names every service. It fires when an address does not answer, or when fewer processes answer than `arb_expected_processes` says.
 
 `probe_success` comes from blackbox_exporter. It is 1 when a request to `/v1/signals` with an API key brought the status 200 and a complete snapshot.
 

@@ -148,6 +148,22 @@ func TestReadinessMetric(t *testing.T) {
 	expect("caller gone", 0, 1)
 }
 
+func TestExpectedProcesses(t *testing.T) {
+	for raw, want := range map[string]float64{"": 1, "1": 1, "3": 3} {
+		c, err := expectedProcesses(raw)
+		if err != nil {
+			t.Errorf("EXPECTED_PROCESSES=%s refused: %v", raw, err)
+		} else if got := testutil.ToFloat64(c); got != want {
+			t.Errorf("EXPECTED_PROCESSES=%s shows %v, want %v", raw, got, want)
+		}
+	}
+	for _, raw := range []string{"0", "-1", "1.5", "two", "65536"} {
+		if _, err := expectedProcesses(raw); err == nil {
+			t.Errorf("EXPECTED_PROCESSES=%s accepted", raw)
+		}
+	}
+}
+
 func TestListenPprof(t *testing.T) {
 	for _, addr := range []string{"0.0.0.0:0", ":0", "[::]:0", "localhost:0", "192.0.2.1:0", "[::ffff:192.0.2.1]:0", "127.0.0.1", "1"} {
 		if l, err := listenPprof(addr); err == nil {

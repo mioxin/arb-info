@@ -24,6 +24,7 @@ How to read the tables:
 | `S3_BUCKET`, `S3_ENDPOINT` | Bucket name and one absolute HTTP(S) URL, default empty | Adds a signed bucket request to `/ready`. Not needed for the archive, which has [its own variables](#market-data) | Start error `S3_BUCKET and S3_ENDPOINT must be set together`, or `S3_ENDPOINT must be one absolute HTTP(S) URL` |
 | `AWS_REGION` | Text, default empty | Region of the S3 requests. Required with `S3_BUCKET` and with `MARKET_FEEDS` | Start error `AWS_REGION is required for S3 readiness` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Text, **secret** | S3 credentials | Not checked at start. Requests fail later: `/ready` answers 503 for the probe, the archive counts failed segments |
+| `EXPECTED_PROCESSES` | Whole number from 1, default 1 | How many processes of this service you run. It changes nothing in the service: the alert "Service down" fires when fewer answer, and also when one that is there does not. The Helm charts set it | Start error `EXPECTED_PROCESSES must be a whole number from 1 to 65535`. A number that is too low hides a process that is gone |
 | `PPROF_ADDR` | Loopback IP address with a port, such as `127.0.0.1:6060`, default empty | Serves [Go profiles](metrics.md#profiles) at this address. Unset: off. For a diagnosis only | Start error `PPROF_ADDR must be a loopback IP address with a port, …`, also for a host name such as `localhost` |
 | `SSL_CERT_FILE` | Path to a PEM bundle | Root certificates for HTTPS. The service images hold none, see [Build](../build.md) | HTTPS requests fail the certificate check |
 

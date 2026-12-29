@@ -94,22 +94,31 @@ for chart in arb-stores arb; do
     done
 done
 
-echo "== SQL and images =="
-# The charts take the SQL through symbolic links. A checkout without them, or
-# a package that lost them, must not install something else.
-same_sql() {
+echo "== Files and images =="
+# The charts take the SQL and the monitoring through symbolic links. A checkout
+# without them, or a package that lost them, must not install something else.
+same_file() {
     jq -j --arg key "$2" '.[] | select(.kind == "ConfigMap") | .data[$key] // empty' "$1" | cmp - "$3" ||
         die "$2 in the chart is not $3; does the checkout keep symbolic links?"
 }
-compare_sql() {
-    local file count
-    same_sql "$1" 01-arb-roles.sql migrations/bootstrap/roles.sql
-    same_sql "$2" provision-roles.sql deploy/compose/provision-roles.sql
-    for file in migrations/*.sql; do same_sql "$2" "$(basename "$file")" "$file"; done
-    count=$(jq '[.[] | select(.metadata.name == "database-sql") | .data | keys[]] | length' "$2")
-    [[ $count == $(($(find migrations -maxdepth 1 -name "*.sql" | wc -l) + 1)) ]] || die "the chart holds $count SQL files"
+# holds FILE CONFIGMAP NUMBER: it has no more files than those compared.
+holds() {
+    local count
+    count=$(jq --arg name "$2" '[.[] | select(.kind == "ConfigMap" and .metadata.name == $name) | .data | keys[]] | length' "$1")
+    [[ $count == "$3" ]] || die "the ConfigMap $2 holds $count files, not $3"
 }
-compare_sql "$work/arb-stores-qa.json" "$work/arb-qa.json"
+compare_files() {
+    local stores=$1 services=$2 file
+    same_file "$stores" 01-arb-roles.sql migrations/bootstrap/roles.sql
+    same_file "$stores" scrape.yaml deploy/monitoring/scrape.yaml
+    same_file "$services" provision-roles.sql deploy/compose/provision-roles.sql
+    for file in migrations/*.sql; do same_file "$services" "$(basename "$file")" "$file"; done
+    holds "$services" database-sql $(($(find migrations -maxdepth 1 -name "*.sql" | wc -l) + 1))
+    same_file "$services" blackbox.yaml deploy/monitoring/blackbox.yaml
+    for file in deploy/monitoring/{grafana,dashboards}/*; do same_file "$services" "$(basename "$file")" "$file"; done
+    holds "$services" grafana "$(find deploy/monitoring/{grafana,dashboards} -type f | wc -l)"
+}
+compare_files "$work/arb-stores-qa.json" "$work/arb-qa.json"
 for chart in arb-stores arb; do
     quiet chart package "deploy/helm/$chart" --destination "$work" > /dev/null
     chart_values "$chart" check
@@ -117,23 +126,61 @@ for chart in arb-stores arb; do
         -f "deploy/helm/$chart/values-qa.yaml" "${values[@]}" > "$work/packed.yaml"
     json "$work/packed.yaml" "$work/packed-$chart.json"
 done
-compare_sql "$work/packed-arb-stores.json" "$work/packed-arb.json"
-echo "PASS the SQL is that of the source files"
+compare_files "$work/packed-arb-stores.json" "$work/packed-arb.json"
+echo "PASS the SQL and the monitoring are those of the source files"
+
+# Grafana ignores a file in the wrong place, so each must lie where it does in
+# Compose.
+"$tools/yq" '.services.grafana.volumes[]' deploy/compose/monitoring.yaml | while IFS=: read -r from to _; do
+    if [[ -d $from ]]; then find "$from" -type f -printf "%f $to/%f\n"; else echo "$(basename "$from") $to"; fi
+done | sort > "$work/compose-files"
+jq -r '.[] | select(.kind == "Deployment" and .metadata.name == "grafana") | .spec.template.spec
+    | (.containers[0].volumeMounts[] | select(.name == "settings").mountPath) as $mount
+    | .volumes[] | select(.name == "settings").configMap.items[] | "\(.key) \($mount)/\(.path)"' "$work/arb-qa.json" | sort > "$work/chart-files"
+diff "$work/compose-files" "$work/chart-files" || die "Grafana gets its files in other places than in Compose"
+echo "PASS Grafana gets the files of Compose in the same places"
 
 # The vulnerability scan covers the images of Compose, so the charts must use
 # the same ones.
-"$tools/yq" '.services[].image' compose.yaml | grep '@sha256:' | sort -u > "$work/compose-images"
+"$tools/yq" --no-doc '.services[].image' compose.yaml deploy/compose/monitoring.yaml | grep '@sha256:' | sort -u > "$work/compose-images"
 jq -r '.[].spec.template.spec | (.containers, .initContainers)[]?.image' "$work"/{arb-stores,arb}-qa.json | grep '@sha256:' | sort -u > "$work/chart-images"
-diff "$work/compose-images" "$work/chart-images" || die "compose.yaml and the charts name different images"
-echo "PASS the images are those of compose.yaml"
+diff "$work/compose-images" "$work/chart-images" || die "Compose and the charts name different images"
+echo "PASS the images are those of Compose"
+
+echo "== Monitoring =="
+# What each service expects is the sum of its replicas, or the alert "Service
+# down" is wrong.
+jq -r '[.[] | select(.kind == "Deployment") | {app: .metadata.name, replicas: .spec.replicas} + (.spec.template | {
+        app: .metadata.labels["app.kubernetes.io/name"], expected: (.spec.containers[0].env[]? | select(.name == "EXPECTED_PROCESSES").value)})]
+    | group_by(.app)[] | "\(.[0].app) \(map(.replicas) | add) \(map(.expected) | unique | join(","))"' "$work/arb-qa.json" > "$work/processes"
+[[ $(awk '$2 == $3' "$work/processes" | cut -d' ' -f1 | paste -sd' ') == "api arbitrage-engine market-data notifier" ]] ||
+    { cat "$work/processes" >&2; die "EXPECTED_PROCESSES is not the number of pods"; }
+echo "PASS EXPECTED_PROCESSES is the number of pods of each service"
+chart_values arb check
+quiet chart template arb deploy/helm/arb --kube-version "$kubernetes" --namespace arb \
+    -f deploy/helm/arb/values-qa.yaml "${values[@]}" --set monitoring=false > "$work/without.yaml"
+json "$work/without.yaml" "$work/without.json"
+diff <(jq -S 'map(select(.metadata.name | IN("grafana", "blackbox") | not))' "$work/arb-qa.json") <(jq -S . "$work/without.json") ||
+    die "monitoring=false changes more than Grafana and the probe"
+echo "PASS monitoring=false leaves out Grafana and the probe, and nothing else changes"
 
 echo "== Secrets =="
 ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
 trap 'rm -rf -- "$work" "$ARB_LOCAL_ENV_DIR"' EXIT
-deploy/helm/create-secrets.sh "$ARB_LOCAL_ENV_DIR" > "$work/secrets.json"
-# Every key that a chart asks for exists, and every key is used.
-jq -r '.items[] | .metadata.name + " " + (.data | keys[])' "$work/secrets.json" | sort > "$work/made"
-jq -r '.. | .secretKeyRef? // empty | .name + " " + .key' "$work"/{arb-stores,arb}-qa.json | sort -u > "$work/used"
-diff "$work/made" "$work/used" || die "create-secrets.sh and the charts name different keys"
-conform "$work/secrets.json"
+# Every key that a chart asks for exists, and every key is used. The key of the
+# probe comes later than the rest: without it there is no Secret for it.
+jq -r '.. | objects | (.secretKeyRef // empty | .name + " " + .key),
+    (.sources? // empty | .[].secret // empty | .name + " " + .items[].key)' "$work"/{arb-stores,arb}-qa.json | sort -u > "$work/used"
+compare_secrets() {
+    deploy/helm/create-secrets.sh "$ARB_LOCAL_ENV_DIR" > "$work/secrets.json"
+    jq -r '.items[] | .metadata.name + " " + (.data | keys[])' "$work/secrets.json" | sort | diff - "$1" ||
+        die "create-secrets.sh and the charts name different keys"
+    conform "$work/secrets.json"
+}
+grep -v '^arb-probe ' "$work/used" > "$work/used-at-first"
+compare_secrets "$work/used-at-first"
+echo example-key > "$ARB_LOCAL_ENV_DIR/probe/api-key"
+compare_secrets "$work/used"
+[[ $(jq -r '.items[] | select(.metadata.name == "arb-probe").data["api-key"] | @base64d' "$work/secrets.json") == example-key ]] ||
+    die "the Secret arb-probe does not hold the key"
 echo "PASS create-secrets.sh makes exactly the keys that the charts use"

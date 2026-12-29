@@ -22,10 +22,13 @@ groups:
     folder: ArbAnalytics
     interval: 1m
     rules:
-      # A process that is gone has no address, so it leaves no value behind. The
-      # list below makes a job without any process a 0. It names every job of
-      # scrape.yaml. The rule does not know how many processes a job should have:
-      # when one of several is gone, it stays silent.
+      # The value is the number of processes that answer minus the number that
+      # should (EXPECTED_PROCESSES), which each process reports itself. The rule
+      # expects at least one for each address, so a stuck process is noticed
+      # also when nobody set the number. A process that is gone has no address,
+      # so it leaves no value behind: the list below makes a job without any
+      # process a -1. It names every job of scrape.yaml. While a new number
+      # rolls out, the higher one counts; that takes less than the waiting time.
       - uid: service-down
         title: Service down
         condition: B
@@ -40,21 +43,23 @@ groups:
               refId: A
               instant: true
               expr: |-
-                min by (job) (up{job=~"market-data|arbitrage-engine|api|notifier|api-probe"})
-                or label_set(vector(0), "job", "market-data")
-                or label_set(vector(0), "job", "arbitrage-engine")
-                or label_set(vector(0), "job", "api")
-                or label_set(vector(0), "job", "notifier")
-                or label_set(vector(0), "job", "api-probe")
+                count by (job) (up{job=~"market-data|arbitrage-engine|api|notifier"} == 1)
+                  - on (job) max by (job) (arb_expected_processes or count by (job) (up))
+                or min by (job) (up{job="api-probe"}) - 1
+                or label_set(vector(-1), "job", "market-data")
+                or label_set(vector(-1), "job", "arbitrage-engine")
+                or label_set(vector(-1), "job", "api")
+                or label_set(vector(-1), "job", "notifier")
+                or label_set(vector(-1), "job", "api-probe")
           - refId: B
             datasourceUid: __expr__
             model:
               refId: B
               type: threshold
               expression: A
-              conditions: [{evaluator: {type: lt, params: [1]}}]
+              conditions: [{evaluator: {type: lt, params: [0]}}]
         annotations:
-          summary: "No process of {{ .Labels.job }} answers, or one of them is stuck"
+          summary: "A process of {{ .Labels.job }} is gone or does not answer"
           runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#service-down
       - uid: service-not-ready
         title: Service not ready
@@ -369,8 +374,6 @@ groups:
       # Telegram can answer the poll and still refuse messages. Those that did
       # not arrive are counted only while none arrives, so one slow chat among
       # many is no alert. Users who blocked the bot have a state of their own.
-      # A channel in which the bot lost its rights raises no alert: its messages
-      # end as "revoked", as do those of a user who blocked the bot.
       - uid: messages-not-delivered
         title: Messages do not arrive
         condition: B
@@ -397,3 +400,32 @@ groups:
         annotations:
           summary: "In 10 minutes no message reached a user, and {{ $values.A.Value }} failed"
           runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#messages-do-not-arrive
+      # Messages for such a channel end as "revoked", which is no failure, so
+      # the rule above does not see them. Without a channel or a bot token there
+      # is nothing to check, and the value is 1.
+      - uid: channel-rights-lost
+        title: Channel rights lost
+        condition: B
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        data:
+          - refId: A
+            datasourceUid: victoriametrics
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                min(arb_notifier_channel_rights_ok)
+                or 1 + 0 * sum(arb_notifier_leader)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions: [{evaluator: {type: lt, params: [1]}}]
+        annotations:
+          summary: "The bot cannot work in the Telegram channel, so its members get no messages"
+          runbook_url: https://github.com/mioxin/arb-info/blob/dev/docs/operations/runbooks.md#telegram-the-bot-lost-its-rights-in-the-channel

@@ -329,7 +329,7 @@ Pushed by `market-data` every second. No service reads them.
 | `arb_l2_spread_bps` | same | Spread in hundredths of a percent |
 | `arb_l2_depth_bid_quote`, `arb_l2_depth_ask_quote` | same | Value of the best 10 levels |
 
-These series exist for people and tools that query VictoriaMetrics. The metrics of the services themselves, also those of the archive, are at [`/metrics`](../reference/metrics.md) of each service. In Compose, VictoriaMetrics collects them every 15 seconds. The Helm charts do not have this yet (#89).
+These series exist for people and tools that query VictoriaMetrics. The metrics of the services themselves, also those of the archive, are at [`/metrics`](../reference/metrics.md) of each service. VictoriaMetrics collects them every 15 seconds.
 
 ## Object storage
 

@@ -122,6 +122,8 @@ flowchart TB
             engine["arbitrage-engine<br/>1 pod for each engine"]
             md["market-data<br/>1 pod for each venue"]
             notifier["notifier<br/>1 pod"]
+            grafana["grafana<br/>1 pod"]
+            blackbox["blackbox<br/>1 pod"]
         end
         subgraph stores["Chart arb-stores"]
             pg["postgres<br/>volume"]
@@ -140,6 +142,9 @@ flowchart TB
     api --> pg & redis
     notifier --> pg & nats
     md --> nats & vm & s3
+    vm -->|"/metrics"| engine & api & notifier & md
+    vm --> blackbox -->|"with a key"| api
+    grafana --> vm
 ```
 
 | Topic | Solution |
@@ -147,6 +152,7 @@ flowchart TB
 | Two charts | The database must be ready before the jobs of the chart `arb` run. A failed upgrade of the services does not touch the stores |
 | Order | Helm runs the two jobs before it changes any service. If one fails, the previous version keeps running |
 | Network | Every connection inside the namespace is refused unless a policy allows it. The cluster must have a network plugin that enforces policies |
+| Monitoring | The same files as in Compose. Only VictoriaMetrics may connect to `blackbox`, which reaches only the API and the DNS of the cluster. Nobody may connect to Grafana; people use `kubectl port-forward`. No service depends on either, and `monitoring: false` leaves both out |
 | Pods | No root, no Linux capabilities, a read-only file system, no access to the Kubernetes API |
 | Update | API, page and engines start the new pod first. `market-data` and the notifier stop the old one first |
 | Stop | 60 seconds for an engine, 45 for `market-data`, 30 for the API and the notifier. Compose allows 7 |
@@ -180,8 +186,7 @@ The Compose setup starts one of each. The acceptance checks run several ([covera
 | Missing | Consequence today | Plan |
 | --- | --- | --- |
 | Ingress for the Compose setup | Its page cannot reach the API. `make qa-channels` puts Traefik in front for its tests. The Helm charts have an ingress | None |
-| Bot token in the Helm charts | An installation on Kubernetes sends no alerts | None |
-| Monitoring in the Helm charts | Nobody collects the metrics on Kubernetes, and no alert is raised | #89 |
+| Bot token in the Helm charts | An installation on Kubernetes sends no Telegram messages to users | None |
 | Backup of PostgreSQL | Data is lost with the volume | #47, [targets](../operations/targets.md#recovery) |
 | NATS logins per service | Everyone on the network may publish | #90 |
 | Real market data | Synthetic feeds only | [Market admission](../market-admission.md). Real prices by snapshots are planned (#96), [ADR 0061](../adr/0061-real-prices-by-snapshots.md) |

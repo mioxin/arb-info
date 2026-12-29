@@ -2,7 +2,7 @@
 
 This page explains how to start, stop, watch and change a running system. When something is wrong, go to the [runbooks](../operations/runbooks.md).
 
-**What exists today:** a Compose stack for one machine and [Helm charts](../../deploy/helm/README.md) for Kubernetes, both with synthetic market data. `make qa-k8s` checks installation, upgrade, rollback and removal of the charts on a test cluster. The Compose stack can have [monitoring](#monitoring) with dashboards and alerts. Not implemented yet: backup and restore (#47), monitoring on Kubernetes (#89). [Deployment](../architecture/deployment.md) describes the parts and how they depend on each other.
+**What exists today:** a Compose stack for one machine and [Helm charts](../../deploy/helm/README.md) for Kubernetes, both with synthetic market data. `make qa-k8s` checks installation, upgrade, rollback and removal of the charts on a test cluster. Both can have [monitoring](#monitoring) with dashboards and alerts. Not implemented yet: backup and restore (#47). [Deployment](../architecture/deployment.md) describes the parts and how they depend on each other.
 
 ## Start a local stack
 
@@ -168,7 +168,7 @@ The services write logs to standard error. With the monitoring below you need no
 
 ## Monitoring
 
-VictoriaMetrics collects the metrics of all services, a probe asks the API for the current signals every 30 seconds, and Grafana shows dashboards and sends alerts. It is a third Compose file for a stack that [runs already](#start-a-local-stack). The Helm charts do not have it yet (#89).
+VictoriaMetrics collects the metrics of all services, a probe asks the API for the current signals every 30 seconds, and Grafana shows dashboards and sends alerts. In Compose it is a third file for a stack that [runs already](#start-a-local-stack), and this section starts it. The Helm charts install it with the rest: follow [their guide](../../deploy/helm/README.md#monitoring), and read "What to know" below.
 
 **1. Say where alerts go.** Grafana sends them as JSON with `POST` to one address. Write it into `grafana.env` in your credentials directory, in place of the one that leads nowhere:
 
@@ -210,19 +210,22 @@ install -m 0644 /dev/null "$ARB_LOCAL_ENV_DIR/probe/api-key"
 **What to know:**
 
 - Each alert has an entry in the [runbooks](../operations/runbooks.md#alerts). A message about an open alert is repeated every 4 hours, and another one says that it is over.
-- Dashboards and rules are files in `deploy/monitoring/`. Change them there and restart Grafana; the pages cannot be saved. After `arb restart grafana`, silences are gone and open alerts are sent again. A change in `grafana.env` needs `arb up -d grafana` instead.
+- Dashboards and rules are files in `deploy/monitoring/`. Change them there and restart Grafana; the pages cannot be saved. After `arb restart grafana`, silences are gone and open alerts are sent again. A change in `grafana.env` needs `arb up -d grafana` instead. On Kubernetes both need `helm upgrade`.
 - A message comes 3 to 5 minutes after the fault: most alerts wait for 2 minutes, and collecting, checking and sending take 1 to 3 more. Alerts that wait longer, such as "API errors" with 10 minutes, come later.
-- **The loss of one of several processes raises no alert.** If you run two notifiers or APIs and one is gone, "Service down" stays silent, because the other one answers. Look at `arb ps`. A lost engine is still noticed by "Partition without exactly one owner", and a lost `market-data` by "Venue silent".
+- **If you run several processes of a service in Compose, say how many.** Set [`EXPECTED_PROCESSES`](../reference/configuration.md#every-service) to that number for each of them. The default is 1, and then "Service down" stays silent when one of two is gone. A process that is still there but stuck is noticed in any case. The Helm charts set the number.
+- **On Kubernetes, a release that is `failed` can still run.** Helm waits for Grafana and the probe too. If only they do not start, the services work; [what to do then](../../deploy/helm/README.md#monitoring).
 - **Nothing watches Grafana.** If it stops, no alert comes. Look at it from time to time, or let another system ask its `/api/health`.
 
 ## More than one process
 
 | Service | How many | Rule |
 | --- | --- | --- |
-| `api` | Any number | No setting. Login limits count for each process |
-| `notifier` | Two for quick replacement | No setting. One leads, the others wait |
+| `api` | Any number | `EXPECTED_PROCESSES`. Login limits count for each process |
+| `notifier` | Two for quick replacement | `EXPECTED_PROCESSES`. One leads, the others wait |
 | `arbitrage-engine` | One for each group of assets | [Partitions file](../reference/files.md#partitions-file) and a different `ENGINE_INSTANCE` for each. There is no automatic takeover |
 | `market-data` | One for each group of markets | A market belongs into one feeds file only |
+
+[`EXPECTED_PROCESSES`](../reference/configuration.md#every-service) is only for the alert "Service down". Give every process of a service, also engines and `market-data`, the number that you run. Without it the alert does not notice when one of several is gone.
 
 Never start two engines with the same `ENGINE_INSTANCE` for long. The newer takes the work from the older, which is what happens during a rolling update.
 

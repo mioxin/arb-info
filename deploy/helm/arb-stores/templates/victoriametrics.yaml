@@ -14,8 +14,20 @@ spec:
   podSelector: {matchLabels: {app.kubernetes.io/name: victoriametrics}}
   policyTypes: [Ingress]
   ingress:
-    - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: market-data}}}]
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: app.kubernetes.io/name, operator: In, values: [market-data, grafana]}
       ports: [{port: 8428}]
+---
+# It also collects the metrics of the services, which the chart arb installs.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: victoriametrics
+data:
+  scrape.yaml: |
+{{ .Files.Get "files/scrape.yaml" | indent 4 }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -28,6 +40,9 @@ spec:
   template:
     metadata:
       labels: {app.kubernetes.io/name: victoriametrics}
+      annotations:
+        # A changed file restarts the pod.
+        checksum/config: {{ .Files.Get "files/scrape.yaml" | sha256sum }}
     spec:
       {{- include "arb-stores.pod" (dict "user" 65532 "group" 65532) | nindent 6 }}
       terminationGracePeriodSeconds: 60
@@ -35,7 +50,10 @@ spec:
         - name: victoriametrics
           image: {{ .Values.images.victoriametrics }}
           {{- include "arb-stores.container" . | nindent 10 }}
-          args: [-storageDataPath=/victoria-metrics-data, -retentionPeriod=30d]
+          args:
+            - -storageDataPath=/victoria-metrics-data
+            - -retentionPeriod=30d
+            - -promscrape.config=/etc/victoriametrics/scrape.yaml
           ports: [{containerPort: 8428}]
           readinessProbe:
             httpGet: {path: /health, port: 8428}
@@ -44,5 +62,8 @@ spec:
           resources:
             requests: {cpu: 50m, memory: 128Mi}
             limits: {memory: 384Mi}
-          volumeMounts: [{name: data, mountPath: /victoria-metrics-data}]
+          volumeMounts:
+            - {name: data, mountPath: /victoria-metrics-data}
+            - {name: config, mountPath: /etc/victoriametrics, readOnly: true}
+      volumes: [{name: config, configMap: {name: victoriametrics}}]
   {{- include "arb-stores.volume" (dict "storage" .Values.storage "size" .Values.storage.victoriametrics) | nindent 2 }}

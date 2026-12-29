@@ -12,7 +12,7 @@ Each entry names a failure, how to check it, what to do and how to see that it i
 | The actions under [The engine does not keep up](#the-engine-does-not-keep-up) | The code. Only the symptom was measured |
 | The Telegram entries | Tests against a double of Telegram and one recorded live run, not these steps in this order |
 
-Commands are for the [local Compose stack](../guides/operator.md#start-a-local-stack): `arb` is the alias defined there. **With the monitoring, use the [longer alias](../guides/operator.md#monitoring) with three files for every command.** The short one does not know `grafana` and `blackbox`, and `up` with it starts VictoriaMetrics without the collection. `partitionctl` runs in a container on its network. `nats` is the [NATS command-line tool](https://github.com/nats-io/natscli), which is not part of the stack.
+Commands are for the [local Compose stack](../guides/operator.md#start-a-local-stack): `arb` is the alias defined there. **With the monitoring, use the [longer alias](../guides/operator.md#monitoring) with three files for every command.** The short one does not know `grafana` and `blackbox`, and `up` with it starts VictoriaMetrics without the collection. `partitionctl` runs in a container on its network. On Kubernetes, `kubectl get pods` takes the place of `arb ps`, and `kubectl logs` and `kubectl exec` with `deployment/<service>` or `statefulset/<store>` that of `arb logs` and `arb exec`. `nats` is the [NATS command-line tool](https://github.com/nats-io/natscli), which is not part of the stack.
 
 ## Alerts
 
@@ -20,7 +20,7 @@ What the [monitoring](../guides/operator.md#monitoring) sends, and where to read
 
 | Alert | It means | Look at |
 | --- | --- | --- |
-| Service down | No process of a service answers for 2 minutes, or one of them is stuck | [Service down](#service-down) |
+| Service down | A process of a service is gone or stuck for 2 minutes | [Service down](#service-down) |
 | Service not ready | A check of a service fails for 2 minutes | [A service is not ready](#a-service-is-not-ready) |
 | API probe failed | A client with a key gets no correct signals | [API probe failed](#api-probe-failed) |
 | API errors | More than 5 % of the requests fail for 10 minutes | [API errors](#api-errors) |
@@ -34,6 +34,7 @@ What the [monitoring](../guides/operator.md#monitoring) sends, and where to read
 | No notifier leads | Nobody sends messages to users | [No notifier leads](#no-notifier-leads) |
 | Telegram does not answer | No answer for over 5 minutes | [Telegram does not answer](#telegram-does-not-answer) |
 | Messages do not arrive | Messages to users failed for 10 minutes, and none arrived | [Messages do not arrive](#messages-do-not-arrive) |
+| Channel rights lost | The bot cannot work in the Telegram channel | [Bot rights](#telegram-the-bot-lost-its-rights-in-the-channel) |
 | DatasourceNoData, DatasourceError | A rule cannot see | [An alert rule cannot see](#an-alert-rule-cannot-see) |
 
 One cause often raises several alerts. Begin with "Service down" and "Service not ready".
@@ -79,11 +80,9 @@ What happens meanwhile:
 
 ## Service down
 
-**Symptom.** The store gets no answer from `/metrics` of a service. For `api-probe` the probe itself is away, not the API.
+**Symptom.** Fewer processes of a service answer at `/metrics` than should run. That may be one of several, or all. For `api-probe` the probe itself is away, not the API.
 
-**When there are several processes of a service and one is gone, there is no alert**, because the others answer. Compare `arb ps` with the number that you started.
-
-**Check.** `arb ps -a` shows whether the container runs, and `arb logs <service>` its last lines.
+**Check.** `arb ps -a` shows whether the containers run, and `arb logs <service>` their last lines. If all run and answer, the setting [`EXPECTED_PROCESSES`](../reference/configuration.md#every-service) is too high. On Kubernetes the chart sets it, so the alert also fires after `kubectl scale` to a lower number, and for a pod that no node has room for (`Pending`).
 
 **Action.** If it has ended, see [A service ends at start](#a-service-ends-at-start), then `arb start <service>`. If it runs but answers nothing, not even `/health`, restart it.
 
@@ -399,13 +398,11 @@ If all are in order, one user may be affected: they blocked the bot, lost the gr
 
 **Symptom.** For 10 minutes messages to users ended as `failed`, `unknown` or `expired`, and not one arrived. Telegram may still answer the poll for updates, so "Telegram does not answer" can be silent. Users who blocked the bot do not raise this alert. If some messages arrive and others do not, there is no alert either; the panel "Deliveries" shows it.
 
-**A channel in which the bot lost its rights raises no alert.** Its messages end as `revoked`, which this rule does not count. At most one message fails before that, and the alert for it ends by itself while the channel is still dead. Look at `rights_ok` in `/status` of the notifier.
-
 **Check.** The page Deliveries of an administrator shows the state and the last error of each message. An answer 429 means that Telegram limits the rate, an answer 400 that it refuses the message. For the channel, see [the rights of the bot](#telegram-the-bot-lost-its-rights-in-the-channel).
 
 **Action.** Follow [no alerts arrive](#telegram-no-alerts-arrive). A limit of the rate ends by itself. Lost messages are not sent again.
 
-**Recovered when** `sent` grows in the panel "Deliveries". If there is nothing to send, the alert ends 10 minutes after the last failure. So `resolved` does not prove that messages arrive again, and it says nothing about the channel.
+**Recovered when** `sent` grows in the panel "Deliveries". If there is nothing to send, the alert ends 10 minutes after the last failure. So `resolved` does not prove that messages arrive again. A channel in which the bot lost its rights has [an alert of its own](#telegram-the-bot-lost-its-rights-in-the-channel).
 
 ## Notifier: consumer settings differ
 
@@ -430,7 +427,7 @@ The notifier asks Telegram again every 30 seconds. If the same token is accepted
 
 ## Telegram: the bot lost its rights in the channel
 
-**Symptom.** `rights_ok` is `false`, and the page Admin, Channel shows the reason. Channel messages are not sent, and members cannot be added or removed. Private messages continue.
+**Symptom.** The alert "Channel rights lost". In `/status` of the notifier `rights_ok` is `false`, and the page Admin, Channel shows the reason. Channel messages are not sent, and members cannot be added or removed. Private messages continue.
 
 | Reason | Action |
 | --- | --- |
@@ -439,7 +436,7 @@ The notifier asks Telegram again every 30 seconds. If the same token is accepted
 | `public channel: membership cannot be controlled` | Make the channel private |
 | `the bot needs administrator rights to post messages, invite users and restrict members` | Give the bot **all three** rights. The web version of Telegram may switch off the right to ban when it saves; use the app |
 
-**Recovered when** `rights_ok` is `true`, at most about a minute later. Failed removals are then repeated by themselves.
+**Recovered when** `rights_ok` is `true`, at most about a minute later. The alert ends about a minute after that. It also ends while PostgreSQL is away or no notifier leads, so look at `rights_ok`. Failed removals are then repeated by themselves.
 
 ## Telegram: change the channel
 

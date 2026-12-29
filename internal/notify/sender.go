@@ -45,8 +45,9 @@ const (
 
 // Sender states (arb.telegram_settings.sender_state).
 const (
-	senderRunning = "running"
-	senderHalted  = "halted"
+	senderRunning  = "running"
+	senderHalted   = "halted"
+	senderDisabled = "disabled" // no bot token
 )
 
 // db is what the Telegram side needs from PostgreSQL: queries and

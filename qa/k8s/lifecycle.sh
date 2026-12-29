@@ -4,7 +4,8 @@
 # functions of run.sh. "version" is the newest migration of the repository.
 
 STORES='app.kubernetes.io/name in (postgres,redis,nats,victoriametrics,s3)'
-SERVICES='app.kubernetes.io/name in (api,arbitrage-engine,market-data,notifier,frontend)'
+SERVICES='app.kubernetes.io/name in (api,arbitrage-engine,market-data,notifier,frontend,grafana,blackbox)'
+PODS=17
 
 # deploy CHART TAG DIRECTORY [ARG...] runs the command that installs and
 # upgrades.
@@ -31,20 +32,23 @@ no_restarts() {
     [[ $restarts == 0 ]] || { kubectl -n arb get pods; fail "$restarts restarts, none is accepted"; }
 }
 
-# check_pods TAG: 15 pods are ready, those of the services from the images of
-# TAG, and none restarted.
+# check_pods TAG [NAME]: all pods are ready, those of the services from the
+# images of TAG, and none restarted. The one pod of NAME may still be missing.
 check_pods() {
-    kubectl -n arb get pods -o json | jq -e --arg tag ":$1" '
-        [.items[] | select(.status.phase == "Running")]
-        | length == 15 and all(.status.containerStatuses[0].ready)
+    local expected=$PODS
+    [[ -z ${2:-} ]] || expected=$((PODS - 1))
+    kubectl -n arb get pods -o json | jq -e --arg tag ":$1" --arg late "${2:-}" --argjson pods "$expected" '
+        [.items[] | select(.status.phase == "Running" and .metadata.labels["app.kubernetes.io/name"] != $late)]
+        | length == $pods and all(.status.containerStatuses[0].ready)
         and ([.[].spec.containers[0].image | select(test("/(api|arbitrage-engine|market-data|notifier|frontend):"))]
             | length == 10 and all(endswith($tag)))
-    ' > /dev/null || { kubectl -n arb get pods -o wide; fail "15 ready pods with the images $1 are expected"; }
+    ' > /dev/null || { kubectl -n arb get pods -o wide; fail "$PODS ready pods with the images $1 are expected${2:+, $2 may be missing}"; }
     no_restarts
 }
 
-# check_installation SINCE TAG VERSION: both jobs ran after SINCE and in order,
-# then every service started, and the database has the VERSION.
+# check_installation SINCE TAG VERSION [NAME]: both jobs ran after SINCE and in
+# order, then every service started, and the database has the VERSION. NAME is
+# that of check_pods.
 check_installation() {
     local found
     kubectl -n arb get jobs,pods -o json > "$report/installation.json"
@@ -57,7 +61,7 @@ check_installation() {
                 | IN("api", "arbitrage-engine", "market-data", "notifier", "frontend")));
             .metadata.creationTimestamp >= $jobs.migrate.status.completionTime)
     ' "$report/installation.json" > /dev/null || fail "the jobs did not run in order before the services"
-    check_pods "$2"
+    check_pods "$2" "${4:-}"
     found=$(database_version)
     [[ $found == "$3" ]] || fail "the database has version $found, not $3"
 }
@@ -249,6 +253,9 @@ archive_complete() {
 change_the_passwords() {
     local old=$runtime/credentials new=$runtime/credentials-new since seconds name
     (umask 077 && mv "$(deploy/compose/init-credentials.sh)" "$new")
+    # As in the guide: the address for alerts and the key of the probe stay.
+    cp "$old/grafana.env" "$new/"
+    cp "$old/probe/api-key" "$new/probe/"
     note_credentials "$new"
     data_save
     traffic_start passwords
@@ -273,6 +280,8 @@ change_the_passwords() {
     check_pods "$next"
     outages "new passwords" "$seconds"
     below "$away_api" 60 || fail "the API was away for 60 s or more"
+    # Here because the first segments take up to a minute anyway.
+    monitoring_works
     archive_complete
     data_check passwords
 }

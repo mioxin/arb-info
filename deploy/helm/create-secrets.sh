@@ -21,6 +21,14 @@ secret() {
     }' "$dir/$2"
 }
 
+# probe_key turns the API key of the probe, a file with nothing else, into a
+# Secret. It exists only after the first login, so it may be missing.
+probe_key() {
+    [[ -s $dir/probe/api-key ]] || { echo "create-secrets.sh: no key in $dir/probe/api-key yet, so arb-probe is left out" >&2; return 0; }
+    jq -R -s '{apiVersion: "v1", kind: "Secret", metadata: {name: "arb-probe"}, data: {"api-key": (rtrimstr("\n") | @base64)}}' \
+        "$dir/probe/api-key"
+}
+
 # In variables first, so that an error leaves no half-written output.
 list=$(
     secret arb-postgres postgres.env
@@ -29,5 +37,7 @@ list=$(
     secret arb-api api.env
     secret arb-notifier notifier.env
     secret arb-s3 s3.env
+    secret arb-grafana grafana.env
+    probe_key
 )
 jq -s '{apiVersion: "v1", kind: "List", items: .}' <<< "$list"

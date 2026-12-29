@@ -1,7 +1,7 @@
 # 0011. Keep per-second market series in VictoriaMetrics
 
-- Status: Accepted, implemented. On Kubernetes for market series only
-- Date: 2026-12-01 (store), 2026-12-15 (series and push), 2026-12-28 (metrics of the services)
+- Status: Accepted, implemented
+- Date: 2026-12-01 (store), 2026-12-15 (series and push), 2026-12-28 (metrics of the services), 2026-12-29 (on Kubernetes)
 
 ## Context
 
@@ -23,6 +23,8 @@ Charts need the best prices, the spread and the depth of every market once a sec
 
   13.1.13 was chosen. The build of our own is simple and starts without internet access, but does not pass the scan, and Kubernetes would need the image in a registry, where none of our images is published yet.
 
+- For the number of processes that should run, which the alert "Service down" needs and which differs between Compose and the charts: a second copy of the rule, a number that the chart writes into the rule, or a metric. The metric was chosen: each service reports its own setting `EXPECTED_PROCESSES`. Grafana expands no variables in the query of a rule.
+
 ## Decision
 
 - `market-data` takes one sample per market and second and pushes a batch every second to `/api/v1/import/prometheus`. The store keeps 30 days.
@@ -42,7 +44,8 @@ Charts need the best prices, the spread and the depth of every market once a sec
 - Bad: while the store is down, every rule is blind. Each one then reports `DatasourceError`, but nobody learns what else is wrong.
 - Bad: nothing watches Grafana itself.
 - Bad: The support of Grafana 13.1 ends on 2027-03-20. Its vulnerability exceptions end on that day, so `make qa-smoke` fails from then on. Replace the image before that day, best by the build of our own with a plugin that was built with a corrected Go version.
-- Open: the Helm charts do not collect the metrics yet (#89).
+- Bad: `helm upgrade --wait` also waits for Grafana. If it cannot start, the services run, but the release counts as failed until Grafana is corrected or switched off.
+- Bad: a new venue changes `EXPECTED_PROCESSES` of every `market-data`, so all of them restart.
 
 ## Evidence
 

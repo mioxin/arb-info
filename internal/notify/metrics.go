@@ -70,6 +70,8 @@ var (
 		"Age of the oldest delivery that waits to be sent, 0 for none. Only from the leader.", nil, nil)
 	haltedDesc = prometheus.NewDesc("arb_notifier_sender_halted",
 		"1 while the sender is stopped because Telegram rejected the bot token. Only from the leader.", nil, nil)
+	rightsDesc = prometheus.NewDesc("arb_notifier_channel_rights_ok",
+		"1 while the bot has its rights in the channel. Only from the leader with a bot token and a channel.", nil, nil)
 	lastPollDesc = prometheus.NewDesc("arb_notifier_last_telegram_poll_timestamp_seconds",
 		"Last successful answer to the poll for bot updates, 0 before the first. Only from the leader with a bot token.", nil, nil)
 	pendingDesc = prometheus.NewDesc(metrics.ConsumerPendingOpts.Name, metrics.ConsumerPendingOpts.Help,
@@ -85,7 +87,7 @@ type leaderCollector struct {
 }
 
 func (leaderCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{oldestDueDesc, haltedDesc, lastPollDesc, pendingDesc} {
+	for _, d := range []*prometheus.Desc{oldestDueDesc, haltedDesc, rightsDesc, lastPollDesc, pendingDesc} {
 		ch <- d
 	}
 }
@@ -119,6 +121,10 @@ func (c leaderCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 		if tg, err := q.TelegramStatus(ctx); err == nil {
 			gauge(haltedDesc, metrics.Bool(tg.SenderState == senderHalted))
+			// Without a bot token nobody checks the rights.
+			if tg.HasChannel && tg.SenderState != senderDisabled {
+				gauge(rightsDesc, metrics.Bool(tg.RightsOk))
+			}
 		}
 	})
 	if p := c.n.poller.Load(); p != nil {
