@@ -13,7 +13,7 @@ For the tool, the record names no alternative, and the reason was not recorded. 
 
 - One chart for everything. Rejected: the jobs that prepare the database run before Helm installs the rest of their chart, so the database would not exist yet.
 - An operator for each store. Rejected: five more components for stores with one pod each.
-- Copies of the SQL files in the chart. Rejected: they could differ from the originals. The chart holds symbolic links, and `make helm-check` compares the result.
+- Copies of the SQL files, and later of the monitoring files, in the chart. Rejected: they could differ from the originals. The chart holds symbolic links, and `make helm-check` compares the result.
 
 ## Decision
 

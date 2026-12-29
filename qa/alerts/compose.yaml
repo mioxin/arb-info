@@ -24,6 +24,7 @@ services:
   market-data:
     environment: &market-data
       # The archive notices an outage of its store within seconds.
+      # EXPECTED_PROCESSES is left out: a stuck process must be noticed anyway.
       ARCHIVE_SEGMENT_SECONDS: "5"
     volumes: [./qa/alerts/feeds.json:/etc/arb/feeds.json:ro]
 
@@ -38,6 +39,7 @@ services:
   arbitrage-engine:
     environment: &engine
       ENGINE_INSTANCE: engine-a
+      EXPECTED_PROCESSES: "2"
       PARTITIONS_FILE: /etc/arb/partitions.json
     volumes: &engine-files
       - ./qa/channels/topology.json:/etc/arb/topology.json:ro

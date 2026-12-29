@@ -1,14 +1,18 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/mioxin/arb-info/internal/metrics"
 )
 
 // unmatchedRoute is the route label of a request that no route took, so a
@@ -32,6 +36,22 @@ func metricsHandler(cs ...prometheus.Collector) (http.Handler, error) {
 		ErrorLog:            slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
 		MaxRequestsInFlight: 4,
 	}), nil
+}
+
+// expectedProcesses reports the setting EXPECTED_PROCESSES, by default 1: how
+// many processes of this service the installation starts. Whoever collects the
+// metrics counts the processes that answer, but cannot know how many are
+// missing.
+func expectedProcesses(raw string) (prometheus.Collector, error) {
+	n := uint64(1)
+	if raw != "" {
+		var err error
+		if n, err = strconv.ParseUint(raw, 10, 16); err != nil || n == 0 {
+			return nil, errors.New("EXPECTED_PROCESSES must be a whole number from 1 to 65535")
+		}
+	}
+	return metrics.Gauge("arb_expected_processes", "How many processes of this service should run.", nil,
+		func() float64 { return float64(n) }), nil
 }
 
 func newRequestDuration() *prometheus.HistogramVec {

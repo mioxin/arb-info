@@ -21,7 +21,7 @@ An orchestrator restarts a process that is not alive and sends no traffic to one
 ## Consequences
 
 - Good: an outage does not cause restart loops, and collection goes on without the archive.
-- Bad: somebody must watch the archive separately. In Compose the alert "Archive incomplete" does that; on Kubernetes nothing does yet (#89).
+- Bad: somebody must watch the archive separately. The alert "Archive incomplete" does that.
 
 ## Evidence
 

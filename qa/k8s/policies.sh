@@ -4,7 +4,7 @@
 PROBE_IMAGE=curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
 # Every client is the label of a workload. "stranger" is none of them, and
 # "elsewhere" has the label of market-data in another namespace.
-POLICY_CLIENTS=(stranger elsewhere arbitrage-engine market-data api notifier provision-roles migrate frontend)
+POLICY_CLIENTS=(stranger elsewhere arbitrage-engine market-data api notifier provision-roles migrate frontend grafana blackbox victoriametrics)
 # The table of deploy/helm/README.md: a port and the clients it accepts. Each
 # of these ports must be found; others that are open must refuse everyone.
 POLICY_TABLE=(
@@ -12,18 +12,23 @@ POLICY_TABLE=(
     "redis:6379 arbitrage-engine api"
     "nats:4222 arbitrage-engine market-data notifier"
     "nats:8222 arbitrage-engine market-data notifier api"
-    "victoriametrics:8428 market-data"
+    "victoriametrics:8428 market-data grafana"
     "s3:8333 market-data"
     "s3:8888"
     "s3:9333"
     "s3:9340"
-    "arbitrage-engine:8080"
-    "market-data:8080"
-    "notifier:8080"
-    "api:8080"
+    "arbitrage-engine:8080 victoriametrics"
+    "market-data:8080 victoriametrics"
+    "notifier:8080 victoriametrics"
+    "api:8080 victoriametrics blackbox"
     "frontend:8080"
+    "blackbox:9115 victoriametrics"
+    "grafana:3000"
     # Not ours: it shows that the network of each client works.
     "cluster-dns:53 ${POLICY_CLIENTS[*]}"
+    # Open to every pod but the only one with a rule for outgoing connections.
+    # All other ports refuse blackbox by themselves, so they do not show it.
+    "cluster-dns:9153 ${POLICY_CLIENTS[*]/blackbox/}"
 )
 
 allowed() {
@@ -101,7 +106,7 @@ check_policies() {
     done
     found=$(targets) || { echo "FAIL the open ports are unknown"; return 1; }
     address=$(kubectl -n kube-system get service kube-dns -o jsonpath='{.spec.clusterIP}') || return
-    found+=$'\n'"cluster-dns:53 $address"
+    found+=$'\n'"cluster-dns:53 $address"$'\n'"cluster-dns:9153 $address"
     for row in "${POLICY_TABLE[@]}"; do
         grep -q "^${row%% *} " <<< "$found" || { echo "FAIL ${row%% *} was not found, so it was not checked"; failed=1; }
     done

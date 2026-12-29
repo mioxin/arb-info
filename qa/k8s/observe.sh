@@ -129,6 +129,86 @@ collectors_away() {
             then error("a market has no new samples") else . end | [.[].timestamps | select(length > 1) | [.[1:], .[:-1]] | transpose[] | .[0] - .[1]] | max / 1000'
 }
 
+# --- What the monitoring sees ---
+
+# collected QUERY prints the answer of VictoriaMetrics as JSON.
+collected() {
+    kubectl -n arb exec victoriametrics-0 -- wget -q -O - \
+        "http://127.0.0.1:8428/api/v1/query?query=$(jq -rn --arg query "$1" '$query | @uri')" | jq -c .data.result
+}
+# probe_is VALUE: the probe of the API succeeds (1) or fails (0).
+probe_is() { [[ $(collected probe_success | jq -r '.[].value[1]') == "$1" ]]; }
+
+# add_the_probe_key does what an operator does after the first login. Until
+# then the probe runs, but the API refuses it.
+add_the_probe_key() {
+    probe_is 0 || fail "the probe does not fail without a key"
+    sed -n 's/^api-key //p' "$secrets" > "$runtime/credentials/probe/api-key"
+    deploy/helm/create-secrets.sh "$runtime/credentials" | kubectl -n arb apply --server-side -f - >> "$report/secrets.log"
+}
+
+# grafana PATH asks as the admin, over the port that monitoring_works forwards;
+# the password is no process argument.
+grafana() {
+    curl -fsS --noproxy '*' --max-time 10 "http://127.0.0.1:$grafana_port$1" \
+        -K <(sed -n 's/^GF_SECURITY_ADMIN_PASSWORD=\(.*\)/user = "admin:\1"/p' "$runtime/credentials/grafana.env")
+}
+
+# processes_seen: the query of the rule "Service down" finds as many processes
+# as each service should have.
+processes_seen() {
+    collected "$("$tools/yq" '.groups[].rules[] | select(.uid == "service-down").data[0].model.expr' \
+        deploy/monitoring/grafana/rules.yaml)" > "$report/processes.json"
+    jq -e 'length == 5 and all(.value[1] == "0")' "$report/processes.json" > /dev/null
+}
+
+# rules_work: Grafana has every rule of the file, and each was evaluated on
+# data.
+rules_work() {
+    grafana /api/prometheus/grafana/api/v1/rules > "$report/rules.json" 2> /dev/null &&
+        jq -e --argjson expected "$("$tools/yq" -o json -I 0 '[.groups[].rules[].title] | sort' deploy/monitoring/grafana/rules.yaml)" '
+            [.data.groups[].rules[]] | (map(.name) | sort) == $expected and all(.health == "ok")' "$report/rules.json" > /dev/null
+}
+
+# dashboards_loaded: Grafana has every dashboard of the directory.
+dashboards_loaded() {
+    grafana '/api/search?type=dash-db' > "$report/dashboards.json" 2> /dev/null &&
+        jq -e --argjson expected "$(jq -s 'map(.uid) | sort' deploy/monitoring/dashboards/*.json)" \
+            '(map(.uid) | sort) == $expected' "$report/dashboards.json" > /dev/null
+}
+
+# provisioning_errors FILE prints what Grafana could not load. The chart has no
+# directory for plugins, which Grafana reports as an error too.
+provisioning_errors() { grep -E 'logger=provisioning.* level=error' "$1" | grep -v '^logger=provisioning.plugins .*/plugins: no such file or directory'; }
+
+# monitoring_works waits until VictoriaMetrics sees all processes, the probe
+# succeeds, and Grafana has all its rules and dashboards.
+monitoring_works() {
+    local missing name
+    ( exec_kubectl -n arb port-forward --address 127.0.0.1 deployment/grafana "$grafana_port:3000" ) > "$report/port-forward-grafana.log" 2>&1 &
+    pids+=("$!")
+    for _ in {1..90}; do
+        missing=''
+        processes_seen || missing+=" processes"
+        probe_is 1 || missing+=" probe"
+        rules_work || missing+=" rules"
+        dashboards_loaded || missing+=" dashboards"
+        [[ -n $missing ]] || break
+        sleep 1
+    done
+    # It may have ended already; the reason is printed below.
+    kill "${pids[@]}" 2> /dev/null || true
+    pids=()
+    for name in grafana blackbox; do kubectl -n arb logs "deployment/$name" > "$report/$name.log"; done
+    if [[ -n $missing ]]; then
+        cat "$report/processes.json"
+        collected '{__name__=~"up|probe_success"}' | jq -c '.[]'
+        jq -c '.data.groups[].rules[] | [.name, .health, .lastError]' "$report/rules.json" || true
+        fail "the monitoring does not work:$missing"
+    fi
+    ! provisioning_errors "$report/grafana.log" || fail "Grafana did not load all its files"
+}
+
 # --- What is stored ---
 
 # stored TIME prints a line for everything that was stored before TIME (Unix

@@ -7,7 +7,8 @@ spec:
   ports: [{port: 8080}]
 ---
 # Also the reason why the API may believe X-Forwarded-For from the pod
-# network: only the ingress controller can connect.
+# network: only the ingress controller and our own monitoring can connect
+# (metrics.yaml), and the monitoring does not send this header.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -19,6 +20,7 @@ spec:
     - from:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.ingress.controller.namespace }}}}
           podSelector: {matchLabels: {{ .Values.ingress.controller.podLabels | toJson }}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: blackbox}}
       ports: [{port: 8080}]
 ---
 apiVersion: apps/v1
@@ -48,6 +50,7 @@ spec:
             {{- include "arb.readiness" . | nindent 12 }}
             - {name: REDIS_URL, value: "redis://redis:6379/0"}
             - {name: TOPOLOGY_FILE, value: /etc/arb/topology.json}
+            {{- include "arb.expected-processes" 2 | nindent 12 }}
             - {name: API_TRUSTED_PROXIES, value: {{ .Values.ingress.podNetwork | quote }}}
             {{- include "arb.dsn" "arb-api" | nindent 12 }}
           {{- include "arb.probes" . | nindent 10 }}

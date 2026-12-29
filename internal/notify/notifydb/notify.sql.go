@@ -1401,20 +1401,27 @@ func (q *Queries) SweepStaleSends(ctx context.Context, cutoff pgtype.Timestamptz
 }
 
 const telegramStatus = `-- name: TelegramStatus :one
-SELECT sender_state, rights_ok, rights_error FROM arb.telegram_settings WHERE id = 1
+SELECT sender_state, rights_ok, rights_error, (channel_chat_id IS NOT NULL)::boolean AS has_channel
+FROM arb.telegram_settings WHERE id = 1
 `
 
 type TelegramStatusRow struct {
 	SenderState string
 	RightsOk    bool
 	RightsError pgtype.Text
+	HasChannel  bool
 }
 
-// The sender and channel state on /status.
+// The sender and channel state on /status and in the metrics.
 func (q *Queries) TelegramStatus(ctx context.Context) (TelegramStatusRow, error) {
 	row := q.db.QueryRow(ctx, telegramStatus)
 	var i TelegramStatusRow
-	err := row.Scan(&i.SenderState, &i.RightsOk, &i.RightsError)
+	err := row.Scan(
+		&i.SenderState,
+		&i.RightsOk,
+		&i.RightsError,
+		&i.HasChannel,
+	)
 	return i, err
 }
 

@@ -31,7 +31,7 @@
     {
       "type": "stat",
       "title": "Services",
-      "description": "Down: no process of the service answers, or one of them is stuck. When one of several is gone, it still shows up.",
+      "description": "Missing: a process of the service is gone or does not answer, one of several or all.",
       "datasource": {
         "type": "prometheus",
         "uid": "victoriametrics"
@@ -45,7 +45,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "min by (job) (up{job=~\"market-data|arbitrage-engine|api|notifier|api-probe\"}) or label_set(vector(0), \"job\", \"market-data\") or label_set(vector(0), \"job\", \"arbitrage-engine\") or label_set(vector(0), \"job\", \"api\") or label_set(vector(0), \"job\", \"notifier\") or label_set(vector(0), \"job\", \"api-probe\")",
+          "expr": "count by (job) (up{job=~\"market-data|arbitrage-engine|api|notifier\"} == 1) - on (job) max by (job) (arb_expected_processes or count by (job) (up)) or min by (job) (up{job=\"api-probe\"}) - 1 or label_set(vector(-1), \"job\", \"market-data\") or label_set(vector(-1), \"job\", \"arbitrage-engine\") or label_set(vector(-1), \"job\", \"api\") or label_set(vector(-1), \"job\", \"notifier\") or label_set(vector(-1), \"job\", \"api-probe\")",
           "legendFormat": "{{job}}",
           "instant": true,
           "range": false
@@ -66,18 +66,27 @@
               },
               {
                 "color": "green",
-                "value": 1
+                "value": 0
               }
             ]
           },
           "mappings": [
             {
-              "type": "value",
+              "type": "range",
               "options": {
-                "0": {
-                  "text": "down"
-                },
-                "1": {
+                "from": null,
+                "to": -1,
+                "result": {
+                  "text": "missing"
+                }
+              }
+            },
+            {
+              "type": "range",
+              "options": {
+                "from": 0,
+                "to": null,
+                "result": {
                   "text": "up"
                 }
               }

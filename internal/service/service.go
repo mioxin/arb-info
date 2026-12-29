@@ -80,6 +80,10 @@ func run(name string, build Builder) (err error) {
 		}
 		return probe(context.Background(), "http://"+net.JoinHostPort(host, port)+"/"+os.Args[1], client)
 	}
+	expected, err := expectedProcesses(os.Getenv("EXPECTED_PROCESSES"))
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if pprofAddr := os.Getenv("PPROF_ADDR"); pprofAddr != "" {
@@ -125,7 +129,7 @@ func run(name string, build Builder) (err error) {
 	}
 
 	requests := newRequestDuration()
-	metrics, err := metricsHandler(append(app.Metrics, requests, deps.up)...)
+	metrics, err := metricsHandler(append(app.Metrics, requests, deps.up, expected)...)
 	if err != nil {
 		return err
 	}

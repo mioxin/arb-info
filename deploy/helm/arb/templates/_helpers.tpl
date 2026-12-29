@@ -50,6 +50,12 @@ argument is a list of the root context and the Secret. */}}
 secret-version: {{ dig "metadata" "resourceVersion" "" (lookup "v1" "Secret" (first .).Release.Namespace (last .)) | quote }}
 {{- end }}
 
+{{/* The number of pods of a service, for the alert "Service down". make
+helm-check compares it with the replicas. */}}
+{{- define "arb.expected-processes" -}}
+- {name: EXPECTED_PROCESSES, value: {{ . | quote }}}
+{{- end }}
+
 {{- define "arb.readiness" -}}
 - {name: READINESS_URLS, value: "http://nats:8222/healthz?js-enabled-only=true"}
 {{- end }}

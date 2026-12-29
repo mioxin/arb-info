@@ -116,7 +116,9 @@ func catalog(exchanges, instruments, partitions []string) Catalog {
 		api:      {"pool": {"requests", "streams", "history"}},
 		notifier: {"pool": {"notifier"}},
 	}
+	everywhere := map[string]values{marketData: nil, engine: nil, api: nil, notifier: nil}
 	return Catalog{
+		"arb_expected_processes":            {kind: gauge, labels: everywhere},
 		"arb_http_request_duration_seconds": {kind: histogram, labels: requests},
 		"arb_readiness_check_up":            {kind: gauge, labels: checks},
 		"arb_nats_connected":                {kind: gauge, labels: connections},
@@ -154,6 +156,7 @@ func catalog(exchanges, instruments, partitions []string) Catalog {
 		"arb_notifier_leader":                               {kind: gauge, labels: only(notifier, nil)},
 		"arb_notifier_oldest_due_age_seconds":               {kind: gauge, labels: only(notifier, nil)},
 		"arb_notifier_sender_halted":                        {kind: gauge, labels: only(notifier, nil)},
+		"arb_notifier_channel_rights_ok":                    {kind: gauge, labels: only(notifier, nil), optional: true},
 		"arb_notifier_last_telegram_poll_timestamp_seconds": {kind: gauge, labels: only(notifier, nil), optional: true},
 		"arb_notifier_deliveries_total": {kind: counter, labels: only(notifier,
 			values{"state": {"sent", "failed", "blocked", "unknown", "expired", "revoked"}})},

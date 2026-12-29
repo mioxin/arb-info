@@ -209,7 +209,7 @@ printf '{"invitation":"%s","username":"probe.owner","password":"%s"}' "$invitati
 cookie=$(printf '{"username":"probe.owner","password":"%s"}' "$password" |
     post -D - -o /dev/null "$api/v1/auth/login" | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p')
 printf 'session %s\n' "${cookie#*=}" >> "$secrets"
-owner() { post -H @<(printf 'Cookie: %s' "$cookie") "$api$1"; }
+owner() { post -H @<(printf 'Cookie: %s' "$cookie") "$api$1" "${@:2}"; }
 key=$(printf '{"name":"probe","scopes":["read"]}' | owner /v1/keys | jq -r .secret)
 printf 'api-key %s\n' "$key" >> "$secrets"
 probe_key() { printf '%s' "$1" > "$ARB_LOCAL_ENV_DIR/probe/api-key"; }
@@ -257,6 +257,9 @@ refused() {
         owner /v1/rules > /dev/null
     within 60 "no message ends as $3" ended "$3"
 }
+# rights_are VALUE: the notifier has noticed that the bot has its rights in the
+# channel (1) or not (0).
+rights_are() { dc exec -T victoriametrics wget -qO- http://notifier:8080/metrics | grep -qx "arb_notifier_channel_rights_ok $1"; }
 ended() { dc exec -T victoriametrics wget -qO- http://notifier:8080/metrics | grep -q "^arb_notifier_deliveries_total{state=\"$1\"} [1-9]"; }
 
 # grafana_runs NAME: it is up, and refuses a visitor and the default password.
@@ -319,6 +322,9 @@ refused 403 "Forbidden: bot was blocked by the user" blocked
 ! ended failed || fail "a blocked bot counts as a failure"
 telegram clear " "
 say "a user has blocked the bot"
+# So far there was no channel, which is no fault either. From here on there is one.
+printf '{"channel_chat_id":-1000000000001}' | owner /v1/admin/telegram/channel -X PUT > /dev/null
+within 30 "the notifier does not check the rights in a new channel" rights_are 1
 # One missed scrape makes a rule wait ("pending"), which is no alert.
 none_fires() { rules grafana-fast | jq -e --argjson n "$rule_count" 'length == $n and all(.state != "firing")' > /dev/null; }
 for _ in {1..6}; do sleep 10; none_fires || fail "a rule fires while all is healthy"; done
@@ -365,8 +371,46 @@ over() {
 }
 [[ $(over "$late") == "2 slow" ]] || fail "\"Signals late\" misses one slow engine of two: $(over "$late")"
 [[ $(over "${late//, instance/}") == "1 " ]] || fail "the made-up engine is slow enough for a sum, so it proves nothing"
-dc rm -sf victoriametrics-empty > /dev/null 2>&1
 say "one slow engine of two is late"
+
+# "Service down" in every state of a job, also those that the faults below do
+# not make. The numbers are made up, each state at a time of its own.
+down=$(awk '/uid: service-down/ {rule = 1} rule && /refId: B/ {exit} found {print} rule && /expr: \|-/ {found = 1}' \
+    deploy/monitoring/grafana/rules.yaml | xargs -d '\n' | tr -s ' ' | sed 's/^ //; s/ $//')
+[[ $down == "$(jq -r '.panels[] | select(.title == "Services").targets[0].expr' deploy/monitoring/dashboards/overview.json)" ]] ||
+    fail "the panel \"Services\" and the rule \"Service down\" differ"
+# The state, EXPECTED_PROCESSES of each process that answers, "up" of each
+# address, and whether the rule fires.
+cat > "$runtime/states" << 'END'
+two of two answer|2 2|1 1|no
+one of two is gone|2|1|yes
+one of two is stuck|2|1 0|yes
+one of two is stuck, the setting left at 1|1|1 0|yes
+one more during an upgrade is stuck|2 2|1 1 0|yes
+one more during an upgrade answers|2 2 2|1 1 1|no
+all are stuck||0 0|yes
+all are gone|||yes
+from two to three, the third is not there yet|3 3|1 1|yes
+a version without the metric||1|no
+END
+made_up --post-data="$(awk -F '|' -v at="$at" '
+    function show(name, list,  n, i, value) {
+        n = split(list, value, " ")
+        for (i = 1; i <= n; i++) printf "%s{job=\"api\",instance=\"%d\"} %d %d000\n", name, i, value[i], at - 900 * NR
+    }
+    {show("arb_expected_processes", $2); show("up", $3)}' "$runtime/states")" http://127.0.0.1:8428/api/v1/import/prometheus
+made_up --post-data= http://127.0.0.1:8428/internal/force_flush
+wrong='' row=0
+while IFS='|' read -r -u 3 state _ _ want; do
+    row=$((row + 1))
+    got=$(made_up "http://127.0.0.1:8428/api/v1/query?time=$((at - 900 * row))&query=$(jq -rn --arg q "$down" '$q | @uri')" |
+        jq -r '.data.result[] | select(.metric.job == "api") | if (.value[1] | tonumber) < 0 then "yes" else "no" end')
+    printf '%s|%s|%s\n' "$state" "$want" "$got" >> "$report/service-down.txt"
+    [[ $got == "$want" ]] || wrong+=" ($state)"
+done 3< "$runtime/states"
+[[ -z $wrong ]] || fail "\"Service down\" is wrong in these states:$wrong"
+dc rm -sf victoriametrics-empty > /dev/null 2>&1
+say "\"Service down\" is right in $row made-up states"
 
 # --- the faults; those side by side do not disturb each other
 
@@ -386,6 +430,9 @@ sql "BEGIN; LOCK TABLE arb.signal_events IN ACCESS EXCLUSIVE MODE; SELECT pg_sle
 lock=$!
 fires "API probe failed"
 fires "Service down" '{"job":"notifier"}'
+# One of two processes is gone, and one of two is stuck without the setting.
+fires "Service down" '{"job":"arbitrage-engine"}'
+fires "Service down" '{"job":"market-data"}'
 fires "No notifier leads"
 fires "Partition without exactly one owner" '{"partition":"synthetic_ETH"}' 0
 fires "Venue silent" '{"exchange":"okx"}'
@@ -396,15 +443,20 @@ dc start notifier engine-b s3 2> /dev/null
 dc unpause market-data-okx 2> /dev/null
 # It lives in the network of the notifier, which is a new one now.
 dc restart telegram 2> /dev/null
+# The second group begins here, because the notifier looks at the rights only
+# once a minute. No earlier fault can raise this alert, so there is no "begin".
+rights_lost=$(now)
+within 30 "the Telegram double does not answer" telegram rights '{"status":"administrator","can_post_messages":false,"can_invite_users":true,"can_restrict_members":true}'
 resolves "No notifier leads"
 resolves "Partition without exactly one owner"
 
-# The second group. Telegram first refuses messages while the poll works, then
-# it is gone.
+# The rest of the second group. Telegram first refuses messages while the poll
+# works, then it is gone.
 link 9900002
 begin "Messages do not arrive" "{}"
 refusing=$since
 refused 400 "Bad Request: refused by the test" failed
+within 70 "the notifier does not notice that the bot lost its rights" rights_are 0
 begin "Telegram does not answer" "{}"
 telegram_gone=$since
 dc stop telegram 2> /dev/null
@@ -432,6 +484,8 @@ since=$refusing
 fires "Messages do not arrive"
 since=$telegram_gone
 fires "Telegram does not answer"
+since=$rights_lost
+fires "Channel rights lost"
 wait "$lock"
 dc exec -T -u postgres postgres sh -c 'sed -i 1d "$PGDATA/pg_hba.conf"'
 sql "SELECT pg_reload_conf()" > /dev/null
@@ -456,7 +510,8 @@ fires "Signals late" "$(jq -nc --arg i "$engine_a" '{instance: $i}')"
 docker update --cpus "$(nproc)" "$(dc ps -q arbitrage-engine)" > /dev/null
 dc start postgres 2> /dev/null
 for title in "Service not ready" "API errors" "Signals late" "Signals lost" "API probe failed" \
-    "Consumer backlog" "Archive incomplete" "Old data not deleted" "Telegram does not answer" "Messages do not arrive"; do
+    "Consumer backlog" "Archive incomplete" "Old data not deleted" "Telegram does not answer" "Messages do not arrive" \
+    "Channel rights lost"; do
     resolves "$title"
 done
 

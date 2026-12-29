@@ -1,0 +1,29 @@
+# How VictoriaMetrics in the chart arb-stores reaches /metrics of the services.
+# It asks these names for the addresses of all pods of a service
+# (deploy/monitoring/scrape.yaml), also of those that are not ready: they are
+# the ones worth looking at.
+{{- range $name, $app := dict "market-data" "market-data" "arbitrage-engine" "arbitrage-engine" "api-pods" "api" "notifier" "notifier" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app.kubernetes.io/name: {{ $app }}}
+  ports: [{port: 8080}]
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: metrics
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app.kubernetes.io/name, operator: In, values: [market-data, arbitrage-engine, api, notifier]}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: victoriametrics}}}]
+      ports: [{port: 8080}]

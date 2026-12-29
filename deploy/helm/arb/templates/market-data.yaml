@@ -35,6 +35,7 @@ spec:
             - {name: ARCHIVE_S3_ENDPOINT, value: "http://s3:8333"}
             - {name: AWS_REGION, value: us-east-1}
             - {name: METRICS_URL, value: "http://victoriametrics:8428"}
+            {{- include "arb.expected-processes" (len $.Values.feeds) | nindent 12 }}
             {{- range list "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" }}
             - name: {{ . }}
               valueFrom: {secretKeyRef: {name: arb-s3, key: {{ . }}}}
