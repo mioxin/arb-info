@@ -415,4 +415,6 @@ The services go first, so that the engines can release their partitions. The vol
 11. VictoriaMetrics collects the metrics of every process, the probe fails without a key and succeeds after the key was added, and Grafana has loaded every rule and dashboard and evaluates the rules on data;
 12. nothing ran out of memory, the logs hold no passwords, and no cluster, container, network or volume is left. The downloaded images and `build/tools` stay.
 
+**Copies of the images.** A run that succeeded keeps the published images, about 1 GB, in `~/.cache/arb-qa-k8s`, and the next one loads them from there instead of downloading them. Each file is named by the digest of its image, or by the tag for the images of k3s; one that cannot be loaded is downloaded again, and those of old versions are deleted. Other files in the directory stay. The run prints how many images came from there. [`K8S_IMAGE_CACHE`](../../docs/reference/configuration.md#checks-and-acceptance-runs) names another directory, and an empty value switches the copies off.
+
 The vulnerability scan of `make qa-smoke` covers the images that the charts share with Compose. It does not cover the test tools, k3s and its Traefik, or the Traefik of your cluster.

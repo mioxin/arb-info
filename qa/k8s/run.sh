@@ -24,6 +24,7 @@ source qa/metrics.sh
 source qa/nats.sh
 source qa/k8s/cluster.sh
 source qa/k8s/values.sh
+source qa/k8s/images.sh
 source qa/k8s/policies.sh
 source qa/k8s/observe.sh
 source qa/k8s/lifecycle.sh
@@ -166,6 +167,7 @@ cluster_create "$api_port" "$https_port" > "$report/create.log" 2>&1
 pass "cluster k3d-$cluster_name"
 node=k3d-$cluster_name-server-0
 address=$(docker inspect -f "{{(index .NetworkSettings.Networks \"k3d-$cluster_name\").IPAddress}}" "$node")
+load_system_images &
 # pull CHART downloads the published images of a chart into the cluster. This
 # comes before the installation, so that a slow registry does not look like a
 # failed one. wait_for_images CHART waits for them.
@@ -186,7 +188,7 @@ pull() {
         # Both charts use PostgreSQL.
         [[ $1 != arb ]] || ! grep -qxF "$name" "$report/images-arb-stores.txt" || continue
         [[ $name != grafana/grafana:* ]] || { grafana_image=$name; continue; }
-        retry "$name" docker exec "$node" crictl pull "$name" < /dev/null &
+        fetch "$name" &
         pulls[$1]+=" $!"
     done < "$report/images-$1.txt"
 }
@@ -202,7 +204,7 @@ volume_image() {
 }
 for _ in {1..30}; do helper=$(volume_image) && break; sleep 1; done
 [[ -n $helper ]] || fail "the image that creates volumes is not in the manifest of k3s"
-retry "$helper" docker exec "$node" crictl pull "docker.io/$helper" < /dev/null &
+fetch "docker.io/$helper" &
 helper_pull=$!
 wait "$build_pid" || fail "build"
 pass "build"
@@ -234,7 +236,7 @@ must install-arb-stores deploy arb-stores "$tag" deploy/helm/arb-stores
 pass "install of arb-stores"
 wait_for_images arb
 pass "images of arb in the cluster"
-retry "$grafana_image" docker exec "$node" crictl pull "$grafana_image" < /dev/null &
+fetch "$grafana_image" &
 grafana_pull=$!
 # The chart has a Middleware, whose kind k3s installs on its own time.
 for condition in create condition=Established; do
@@ -290,6 +292,7 @@ kill "${pids[@]}"
 pids=()
 pass "2: a signal in the browser, equal to REST; one stream for 80 s"
 wait "$grafana_pull" || fail "the image of Grafana"
+echo "$(grep -c '^copy ' "$report/images.txt") of $(wc -l < "$report/images.txt") images came from the copies of an earlier run (${image_cache:-switched off})"
 wait "$policies" || { cat "$report/policies.txt"; fail "Grafana did not start, or the network policies are wrong"; }
 tail -n 1 "$report/policies.txt"
 check_pods "$tag"
@@ -397,3 +400,4 @@ cat "$report/stop.txt"
 ! grep -v '^frontend ' "$report/stop.txt" | grep -qv ' exit=0 ' || fail "a pod did not stop cleanly"
 pass "9: every service and store stopped by itself, all $rows partitions are released"
 echo "PASS the scenarios of qa-k8s in $SECONDS s, before the clean-up"
+save_copies || echo "NOTE: the images were not saved for the next run; see image-copies.log"

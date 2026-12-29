@@ -8,6 +8,7 @@ cd "$(dirname "$0")/../.."
 tools=$(bash qa/k8s/tools.sh)
 echo "== guard =="
 bash qa/k8s/guard-test.sh "$tools"
+bash qa/k8s/images-test.sh
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
