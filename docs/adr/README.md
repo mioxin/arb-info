@@ -76,5 +76,6 @@ An architecture decision record (ADR) describes one decision: the problem, the o
 | [0063](0063-direct-postgresql-with-roles.md) | Connect services to PostgreSQL directly, with one role each | 2026-12-24 | Implemented |
 | [0064](0064-helm-charts.md) | Deploy to Kubernetes with Helm charts | 2026-12-24 | Implemented |
 | [0065](0065-nats-user-per-service.md) | Give each service its own NATS user | 2026-12-29 | Implemented |
+| [0066](0066-outgoing-connections.md) | Refuse outgoing connections that a pod does not need | 2026-12-29 | Implemented |
 
 Every record in this index is accepted, except the superseded one.

@@ -12,7 +12,7 @@ metadata:
   name: postgres
 spec:
   podSelector: {matchLabels: {app.kubernetes.io/name: postgres}}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - podSelector:

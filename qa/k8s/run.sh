@@ -253,12 +253,8 @@ kubectl -n kube-system rollout status deployment/traefik --timeout=120s > /dev/n
 # Another pod, svclb-traefik, opens the port on the node, and its image may
 # still be on its way. Any status ends the wait: a page that answers with an
 # error is for the scenarios to find.
-port_deadline=$((SECONDS + 120))
-while [[ $(ask /) == 000 ]]; do
-    ((SECONDS < port_deadline)) ||
-        fail "no answer from the ingress within 120 s; see svclb-traefik, which opens its port, in pods.txt and events.txt"
-    sleep 1
-done
+wait_for_answer / '[1-9]..' 120 ||
+    fail "no answer from the ingress within 120 s; see svclb-traefik, which opens its port, in pods.txt and events.txt"
 pass "the ingress answers"
 version=$(find migrations -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | tail -n 1 | sed 's/_.*//; s/^0*//')
 check_installation "$since" "$tag" "$version" grafana

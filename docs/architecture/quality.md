@@ -121,6 +121,7 @@ Known gaps:
 - The traffic to NATS is not encrypted, and its monitoring port 8222 answers everyone who can connect to it. An engine or a notifier that was taken over could repeat old signals or fill the stream. The engine could also send forged books to other engines and change the settings of the stream, see [ADR 0065](../adr/0065-nats-user-per-service.md).
 - SeaweedFS checks credentials only on the S3 port 8333. Its other ports are open to everyone on the private network: master 9333 and 19333, filer 8888 and 18888, volume server 9340 and 19340, S3 gRPC 18333. Without credentials the archive can be read, changed and deleted there. This gap is open in the Compose setup. On Kubernetes the [Helm charts](../../deploy/helm/README.md#who-may-connect) close these ports with a network policy, if the cluster enforces policies.
 - VictoriaMetrics accepts everyone on the private network of Compose, also for writing. Someone there could hide an alert.
+- In Compose nothing limits which connections a container opens, so a service that was taken over can send data to any address. On Kubernetes each pod reaches [only what it needs](../../deploy/helm/README.md#who-may-connect). Grafana may connect to every public IPv4 address, because its receiver of alerts can be any, see [ADR 0066](../adr/0066-outgoing-connections.md).
 - An API key with the scope `settings` can read signal data in delivery texts.
 
 ## Testability

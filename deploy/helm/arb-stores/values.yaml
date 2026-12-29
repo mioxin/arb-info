@@ -7,6 +7,12 @@ images:
   s3: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
   # nats: required. Built from deploy/nats.
 
+# Where the pods find the DNS of the cluster: a list of peers as in the rules of
+# a NetworkPolicy. The chart arb has the same setting.
+dns:
+  - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+    podSelector: {matchLabels: {k8s-app: kube-dns}}
+
 # Volumes keep the size and the class of the first install: Kubernetes refuses
 # to change them in an upgrade.
 storage:

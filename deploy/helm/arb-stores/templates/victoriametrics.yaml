@@ -12,13 +12,24 @@ metadata:
   name: victoriametrics
 spec:
   podSelector: {matchLabels: {app.kubernetes.io/name: victoriametrics}}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - podSelector:
             matchExpressions:
               - {key: app.kubernetes.io/name, operator: In, values: [market-data, grafana]}
       ports: [{port: 8428}]
+  # The targets of files/scrape.yaml.
+  egress:
+    - to: {{ .Values.dns | toJson }}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - podSelector:
+            matchExpressions:
+              - {key: app.kubernetes.io/name, operator: In, values: [arbitrage-engine, market-data, api, notifier]}
+      ports: [{port: 8080}]
+    - to: [{podSelector: {matchLabels: {app.kubernetes.io/name: blackbox}}}]
+      ports: [{port: 9115}]
 ---
 # It also collects the metrics of the services, which the chart arb installs.
 apiVersion: v1

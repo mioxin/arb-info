@@ -347,15 +347,19 @@ change_the_passwords() {
     data_check passwords
 }
 
-# log_in prints the status of a login with the account of scenario 2.
+# log_in prints the status of a login with the account of scenario 2. An answer
+# other than 200 is kept, as it shows who gave it: the API writes JSON.
 log_in() {
-    curl -s --max-time 10 -o /dev/null -w '%{http_code}\n' --noproxy '*' --cacert "$runtime/tls.crt" \
+    local status
+    status=$(curl -s --max-time 10 -D "$runtime/login-headers" -o "$runtime/login-body" -w '%{http_code}\n' --noproxy '*' --cacert "$runtime/tls.crt" \
         --resolve "arb.localhost:$https_port:127.0.0.1" -H 'Content-Type: application/json' \
-        --data "@$runtime/member.json" "https://arb.localhost:$https_port/v1/auth/login"
+        --data "@$runtime/member.json" "https://arb.localhost:$https_port/v1/auth/login") || true
+    [[ $status == 200 ]] || cat "$runtime"/login-{headers,body} 2> /dev/null | grep -vi '^set-cookie:' > "$report/failed-login.txt" || true
+    echo "$status"
 }
 
 reinstall() {
-    local before claims left since status
+    local before claims left since status asked
     # list_claims names each volume claim with the volume behind it.
     list_claims() { kubectl -n arb get pvc -o json | jq -r '.items[] | .metadata.name + " " + .spec.volumeName' | sort; }
     before=$(epochs)
@@ -379,7 +383,15 @@ reinstall() {
     must reinstall-arb deploy arb "$tag" deploy/helm/arb
     check_installation "$since" "$tag" "$version"
     epochs_rise "$before"
+    # Traefik learns of the new pods a moment after Helm sees that they are
+    # ready, and until then answers 503 itself.
+    asked=${EPOCHREALTIME/./}
+    wait_for_answer /v1/clock 200 30 || {
+        log_in > /dev/null
+        fail "the ingress does not reach the API within 30 s; the login then: failed-login.txt"
+    }
+    echo "the ingress reaches the API $(((${EPOCHREALTIME/./} - asked) / 1000)) ms after the installation"
     status=$(log_in)
-    [[ $status == 200 ]] || fail "the account of scenario 2 gets $status at the login"
+    [[ $status == 200 ]] || fail "the account of scenario 2 gets $status at the login; see failed-login.txt"
     data_check reinstall
 }

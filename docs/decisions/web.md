@@ -18,7 +18,16 @@ An admin cannot list another user's keys: the API has no such endpoint. Removing
 
 ## Production ingress (stage 11)
 
-The static server cannot set response headers, so the ingress must. It has to send a `Content-Security-Policy` for the static files that allows scripts, styles and connections (including the WebSocket) from the own origin only, with `frame-ancestors 'none'` against clickjacking. The [Helm chart](../../deploy/helm/arb/templates/ingress.yaml) does this with a Traefik `Middleware`, and `make qa-k8s` loads the page under it. The QA stands without Kubernetes send no such header.
+The static server cannot set response headers, so the ingress must. The [Helm chart](../../deploy/helm/arb/templates/ingress.yaml) does this with a Traefik `Middleware`, for the page and the API. `make qa-channels` runs every scenario of the page behind the same headers, `make helm-check` compares the two files, and `make qa-k8s` checks the headers in the cluster.
+
+- **`Content-Security-Policy`** allows scripts, styles and connections (including the WebSocket) from the own origin only. `frame-ancestors 'none'` keeps other sites from framing the page (clickjacking), so the older `X-Frame-Options` is not sent.
+- **`X-Content-Type-Options: nosniff`**: a browser never guesses that an answer is a script.
+- **`Referrer-Policy: same-origin`**: other sites do not learn addresses of the page.
+- **`Strict-Transport-Security: max-age=2592000`** (HSTS): after a visit a browser opens the host over HTTPS only, for 30 days, on every port. It protects the session of a user who types the address without `https://` in a foreign network.
+  - The price: when the certificate is invalid, nobody can continue past the warning. [RFC 6797, 11.2](https://www.rfc-editor.org/rfc/rfc6797#section-11.2) therefore advises server software to leave it off by default. That is meant for general software, whose user may not want HTTPS. This chart installs one application that works over HTTPS only (no route for plain HTTP, a `Secure` session cookie), on a host that the owner names in the values. 30 days instead of the usual year limit the damage.
+  - `ingress.hstsSeconds: 0` takes it back: browsers forget the rule at their next visit with a valid certificate.
+  - It covers this host only, without subdomains and without the preload lists of the browsers. Browsers ignore it for an IP address and after a certificate error.
+- No `Permissions-Policy`: the page uses none of these functions, and its own code is the only code that could.
 
 ## Verification: `make qa-channels`
 

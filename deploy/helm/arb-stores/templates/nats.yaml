@@ -14,7 +14,7 @@ metadata:
   name: nats
 spec:
   podSelector: {matchLabels: {app.kubernetes.io/name: nats}}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - podSelector:

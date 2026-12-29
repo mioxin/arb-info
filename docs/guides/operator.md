@@ -143,7 +143,14 @@ flowchart LR
 - serve HTTPS, because the session cookie is sent over HTTPS only;
 - pass WebSocket connections on;
 - set `X-Forwarded-For`, and its network must be in `API_TRUSTED_PROXIES`. Otherwise all users share one login limit;
-- send a `Content-Security-Policy` for the static files, as [web.md](../decisions/web.md#production-ingress-stage-11) describes.
+- send these headers with every answer. [web.md](../decisions/web.md#production-ingress-stage-11) gives the reasons, and [qa/channels/traefik.yml](../../qa/channels/traefik.yml) has them for Traefik:
+
+  | Header | Value |
+  | --- | --- |
+  | `Content-Security-Policy` | `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` |
+  | `X-Content-Type-Options` | `nosniff` |
+  | `Referrer-Policy` | `same-origin` |
+  | `Strict-Transport-Security` | `max-age=2592000`, only when the host will keep a valid certificate |
 
 ## Is it healthy
 

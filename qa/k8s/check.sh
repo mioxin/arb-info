@@ -166,6 +166,68 @@ diff <(jq -S 'map(select(.metadata.name | IN("grafana", "blackbox") | not))' "$w
     die "monitoring=false changes more than Grafana and the probe"
 echo "PASS monitoring=false leaves out Grafana and the probe, and nothing else changes"
 
+echo "== Outgoing connections =="
+# rules DIRECTION FILE... prints the connections between pods that the policies
+# allow: client, target, port. outside FILE... prints the outgoing ones to
+# everything else: client, peer, port.
+# shellcheck disable=SC2016 # the variables are those of jq
+policies='
+    def names: if . == {} then "*" elif .matchLabels then .matchLabels["app.kubernetes.io/name"]
+        elif (.matchExpressions | length) == 1 and .matchExpressions[0].operator == "In" then .matchExpressions[0].values[]
+        else error("unknown selector \(tojson)") end;
+    def rules($direction): add[] | select(.kind == "NetworkPolicy").spec | . as $spec | (.[$direction] // [])[]
+        | {own: ($spec.podSelector | names), peer: ((.to // .from // [{}])[]), port: ((.ports // [{}])[] | "\(.port // "any")/\(.protocol // "TCP")")};
+    def inside: (.peer | keys) == ["podSelector"];'
+rules() {
+    jq -rs --arg direction "$1" "$policies"' rules($direction) | select(inside) | (.peer.podSelector | names) as $peer
+        | if $direction == "egress" then "\(.own) \($peer) \(.port)" else "\($peer) \(.own) \(.port)" end' "${@:2}" | sort
+}
+outside() { jq -rs "$policies"' rules("egress") | select(inside | not) | "\(.own) \(.peer | tojson) \(.port)"' "$@" | sort; }
+# wanted_outside GRAFANA_PEER... prints what outside must print: all of these
+# pods reach the DNS, and only Grafana reaches more.
+wanted_outside() {
+    local name peer
+    for name in api arbitrage-engine blackbox grafana market-data migrate notifier provision-roles victoriametrics; do
+        for peer in "${dns[@]}"; do printf '%s\n' "$name $peer 53/TCP" "$name $peer 53/UDP"; done
+    done
+    printf 'grafana %s any/TCP\n' "$@"
+}
+# compare_rules GRAFANA_PEER... FILE FILE
+compare_rules() {
+    local files=("${@: -2}")
+    rules egress "${files[@]}" > "$work/outgoing"
+    [[ -s $work/outgoing ]] || die "no rule for outgoing connections was found"
+    rules ingress "${files[@]}" | diff "$work/outgoing" - ||
+        die "the rules for outgoing (<) and incoming (>) connections allow different ones"
+    diff <(wanted_outside "${@:1:$#-2}" | sort) <(outside "${files[@]}") ||
+        die "the pods may reach other targets outside of the namespace (>) than they should (<)"
+}
+private='"10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10","169.254.0.0/16","10.42.0.0/16"'
+dns=('{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}')
+compare_rules "{\"ipBlock\":{\"cidr\":\"0.0.0.0/0\",\"except\":[$private]}}" "$work"/{arb-stores,arb}-qa.json
+echo "PASS $(wc -l < "$work/outgoing") connections between pods, each allowed on both sides; outside only the DNS, and the internet for Grafana"
+# The values for other clusters.
+dns=('{"ipBlock":{"cidr":"192.0.2.53/32"}}' '{"namespaceSelector":{},"podSelector":{"matchLabels":{"example":"dns"}}}')
+for chart in arb-stores arb; do
+    chart_values "$chart" check
+    values+=(--set-json "dns=[$(IFS=,; echo "${dns[*]}")]")
+    [[ $chart != arb ]] || values+=(--set-json 'privateNetworks=["198.51.100.0/24"]' --set-string alertReceiver=10.1.2.3/32)
+    quiet chart template "$chart" "deploy/helm/$chart" --kube-version "$kubernetes" --namespace arb \
+        -f "deploy/helm/$chart/values-qa.yaml" "${values[@]}" > "$work/other-$chart.yaml"
+    conform -skip Middleware "$work/other-$chart.yaml"
+    json "$work/other-$chart.yaml" "$work/other-$chart.json"
+done
+compare_rules "{\"ipBlock\":{\"cidr\":\"0.0.0.0/0\",\"except\":[$private,\"198.51.100.0/24\"]}}" '{"ipBlock":{"cidr":"10.1.2.3/32"}}' \
+    "$work"/other-{arb-stores,arb}.json
+echo "PASS the same with other values for dns, privateNetworks and alertReceiver"
+
+echo "== Headers =="
+# make qa-channels tests the page behind the headers of the chart.
+diff <(jq -S '.[] | select(.kind == "Middleware").spec.headers' "$work/arb-qa.json") \
+    <("$tools/yq" --output-format=json '.http.middlewares.security-headers.headers' qa/channels/traefik.yml | jq -S .) ||
+    die "the chart and qa/channels/traefik.yml set different headers"
+echo "PASS the page is tested behind the headers of the chart"
+
 echo "== Secrets =="
 ARB_LOCAL_ENV_DIR=$(deploy/compose/init-credentials.sh)
 trap 'rm -rf -- "$work" "$ARB_LOCAL_ENV_DIR"' EXIT
