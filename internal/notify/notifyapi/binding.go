@@ -92,11 +92,9 @@ func (a *API) unbindUser(w http.ResponseWriter, r *http.Request, p access.Princi
 
 // unlink ends the user's unused binding links and the binding; having
 // neither is 404. The notifier then revokes unsent alerts and removes the
-// account from the channel.
+// account from the channel. No limit applies: whoever uses up the user's
+// changes must not keep the account linked.
 func (a *API) unlink(w http.ResponseWriter, r *http.Request, p access.Principal, user pgtype.UUID) error {
-	if err := spend(a.ChangeLimit, p); err != nil {
-		return err
-	}
 	err := a.tx(r, func(ctx context.Context, q *notifyapidb.Queries) error {
 		links, err := q.DeleteUnusedBindingTokens(ctx, user)
 		if err != nil {

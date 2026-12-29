@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/errgroup"
 
@@ -50,6 +51,7 @@ type API struct {
 	server  *api.Server
 	svc     *access.Service
 	notify  *notifyapi.API
+	refused *prometheus.CounterVec
 	handler http.Handler
 	logger  *slog.Logger
 }
@@ -136,8 +138,9 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 	svc := access.NewService(pool, access.Config{})
 	streams := access.NewStreams(sweep, access.StreamsConfig{Logger: logger})
 	server := api.NewServer(mirror, resolve, now)
+	refused := access.NewRefused()
 	handler := access.Handler(access.HTTPConfig{
-		Service: svc, Streams: streams, ClientIP: clientIP,
+		Service: svc, Streams: streams, ClientIP: clientIP, Refused: refused,
 		AuthLimit: access.NewLimiter(time.Minute/time.Duration(authPerMinute), authPerMinute),
 		KeyLimit:  access.NewLimiter(6*time.Second, 10),
 		// Ten failed logins per username and client, then one more every 90 s.
@@ -152,7 +155,7 @@ func NewAPI(ctx context.Context, cfg APIConfig) (*API, error) {
 		api.ReadRoutes(catalog, api.NewHistory(apidb.New(logs), logger), now), notify.Routes())...)
 	return &API{
 		rdb: rdb, pool: pool, sweep: sweep, logs: logs, mirror: mirror, streams: streams,
-		server: server, svc: svc, notify: notify, handler: handler, logger: logger,
+		server: server, svc: svc, notify: notify, refused: refused, handler: handler, logger: logger,
 	}, nil
 }
 

@@ -69,6 +69,7 @@ Prices, spread, depth and the state of the book are not here. `market-data` [pus
 | --- | --- | --- | --- |
 | `arb_api_streams_open` | gauge |  | Open WebSocket streams |
 | `arb_api_streams_closed_total` | counter | `reason` | Streams that the server ended: `slow` (the client did not read), `revoked` (its access ended) or `unverifiable` (PostgreSQL could not confirm its access) |
+| `arb_api_refused_total` | counter | `reason` | Requests that a [limit](limits.md#accounts-and-api) refused: `requests` (too many of one user, 429), `account_streams` (429), `all_streams` (503) or `password_checks` (too many at the same time, 503). The narrower limits, such as the one of logins, are not in it. The page counts twice for each refused stream, because it asks again over plain HTTP for the reason |
 
 ## notifier
 

@@ -88,13 +88,15 @@ Which signal changes history keeps:
 
 | Limit | Value | Answer when exceeded |
 | --- | --- | --- |
+| Requests with a login | 100, then 10 per second, per user. Web sessions and API keys count apart | 429 |
 | Logins and registrations | 5 per minute and client, `API_RATE_AUTH_PER_MINUTE`. IPv6 clients are counted by their /64 network | 429 |
 | Failed logins | 10 per username and client, then one every 90 s | 429 |
 | New API keys | 10, then one every 6 s, per user | 429 |
 | Active API keys | 10 per user | 409 |
 | Open streams | 5 per account | 429 |
+| Open streams of all users | 200 per API process, [calculated](../operations/capacity.md#streams-of-one-api-process), not measured in the full system | 503 |
 | New Telegram links | 5, then one every 2 minutes, per user | 429 |
-| Changes of rules, unlinking, channel requests | 10, then one every 6 s, per user | 429 |
+| Changes of rules, channel requests | 10, then one every 6 s, per user | 429 |
 | Rules | 20 per user | 409 |
 | Rows of history and of delivery lists | 50 by default, at most 100 per page | 400 |
 | Request body | 16 KiB | 400 |
@@ -102,7 +104,17 @@ Which signal changes history keeps:
 | Username | 3 to 32 characters: letters from a to z (stored in lower case), digits, `.`, `_`, `-` | 400 |
 | Password checks at the same time | 2 per API process, others wait up to 2 s | 503 |
 
-Rates are counted by each API process on its own. Two processes allow twice as much.
+Rates and streams are counted by each API process on its own. Two processes allow twice as much. A restart starts from zero.
+
+Not counted as requests: `GET /v1/clock`, `GET /v1/me`, `GET /v1/keys`, `GET /v1/telegram/binding`, an admin's lists of users and invitations, logout, and every action that takes access away. A user without requests left can therefore still revoke keys, unlink Telegram and log out, and an admin can still disable an account. The reason and the cost are in [ADR 0067](../adr/0067-request-and-stream-limits.md).
+
+Known gaps:
+
+- A user cannot end another session of their own. A stolen session works until it expires or an admin disables the account, which is final. Until then it can also use up the requests of the owner's page.
+- A refused request still costs the query that checks its session or key, because the user is known only then. The limit protects what comes after it.
+- `GET /v1/history` and the delivery lists share 4 database connections, and one query may take up to 5 s. One user with 4 slow queries at once can make the others wait that long.
+- An admin's lists of users and invitations return every row and are not limited. With many accounts they need pages.
+- Requests without a valid session or key have no limit of their own, except logins and registrations.
 
 | Lifetime | Value |
 | --- | --- |

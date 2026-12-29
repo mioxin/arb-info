@@ -41,9 +41,9 @@ type Config struct {
 	// else works.
 	BotUsername string
 	// BindingLimit limits binding links per user, default 5 and then one
-	// more every 2 minutes; ChangeLimit limits the other changes (rules,
-	// unlinking, channel requests) per user, default 10 and then one more
-	// every 6 s. Both are per replica.
+	// more every 2 minutes; ChangeLimit limits changes of rules and channel
+	// requests per user, default 10 and then one more every 6 s. Both are per
+	// replica.
 	BindingLimit *access.Limiter
 	ChangeLimit  *access.Limiter
 	Logger       *slog.Logger
@@ -96,10 +96,15 @@ func (a *API) Routes() []access.Route {
 	route := func(pattern string, auth access.Auth, h handlerFunc) access.Route {
 		return access.Route{Pattern: pattern, Auth: auth, Handler: a.handle(h)}
 	}
+	exempt := func(rt access.Route) access.Route {
+		rt.Exempt = true
+		return rt
+	}
 	return []access.Route{
-		route("GET /v1/telegram/binding", access.AuthSession, a.getBinding),
+		// The page offers to unlink only what this has shown.
+		exempt(route("GET /v1/telegram/binding", access.AuthSession, a.getBinding)),
 		route("POST /v1/telegram/binding", access.AuthSession, a.issueBinding),
-		route("DELETE /v1/telegram/binding", access.AuthSession, a.unbind),
+		exempt(route("DELETE /v1/telegram/binding", access.AuthSession, a.unbind)),
 		route("GET /v1/telegram/channel/join", access.AuthSession, a.getMembership),
 		route("POST /v1/telegram/channel/join", access.AuthSession, a.joinChannel),
 
@@ -117,7 +122,7 @@ func (a *API) Routes() []access.Route {
 		route("PUT /v1/admin/telegram/channel", access.AuthAdmin, a.putChannel),
 		route("GET /v1/admin/telegram/members", access.AuthAdmin, a.listMembers),
 		route("GET /v1/admin/deliveries", access.AuthAdmin, a.listAllDeliveries),
-		route("DELETE /v1/admin/users/{id}/telegram", access.AuthAdmin, a.unbindUser),
+		exempt(route("DELETE /v1/admin/users/{id}/telegram", access.AuthAdmin, a.unbindUser)),
 	}
 }
 

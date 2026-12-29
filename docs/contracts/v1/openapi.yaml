@@ -24,6 +24,7 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/history:
     get:
       operationId: listSignalChanges
@@ -105,6 +106,7 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/presets:
     get:
       operationId: listPresets
@@ -128,6 +130,7 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/settings:
     get:
       operationId: getMySettings
@@ -146,6 +149,7 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
     put:
       operationId: putMySettings
       summary: Save the caller's preset and trade size (a key needs the settings scope)
@@ -163,6 +167,7 @@ paths:
         '400': { $ref: '#/components/responses/badRequest' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
   /v1/auth/register:
     post:
@@ -239,6 +244,7 @@ paths:
         '204': { description: Session revoked and cookie cleared }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/me:
     get:
       operationId: whoAmI
@@ -258,6 +264,7 @@ paths:
                   grants: { type: array, items: { $ref: '#/components/schemas/grant' } }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/keys:
     get:
       operationId: listMyKeys
@@ -271,6 +278,7 @@ paths:
               schema: { type: array, items: { $ref: '#/components/schemas/key' } }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
     post:
       operationId: createKey
       summary: Issue a platform key; the secret is returned only here
@@ -294,6 +302,7 @@ paths:
         '403': { $ref: '#/components/responses/forbidden' }
         '409': { description: Key limit reached }
         '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/keys/{key_id}:
     delete:
       operationId: revokeKey
@@ -305,6 +314,7 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { $ref: '#/components/responses/notFound' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/keys/{key_id}/rotate:
     post:
       operationId: rotateKey
@@ -317,6 +327,7 @@ paths:
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { $ref: '#/components/responses/notFound' }
         '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/invitations:
     get:
       operationId: listInvitations
@@ -343,6 +354,7 @@ paths:
                     status: { enum: [active, consumed, revoked, expired] }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
     post:
       operationId: createInvitation
       summary: Issue a one-time invitation (admin)
@@ -374,6 +386,8 @@ paths:
         '400': { $ref: '#/components/responses/badRequest' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/invitations/{invitation_id}:
     delete:
       operationId: revokeInvitation
@@ -386,6 +400,7 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { $ref: '#/components/responses/notFound' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/users:
     get:
       operationId: listUsers
@@ -410,6 +425,7 @@ paths:
                     disabled_at: { type: string, format: date-time }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/users/{user_id}/grants/{grant}:
     parameters:
       - $ref: '#/components/parameters/userId'
@@ -424,6 +440,8 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { $ref: '#/components/responses/notFound' }
+        '429': { $ref: '#/components/responses/limited' }
+        '503': { $ref: '#/components/responses/unavailable' }
     delete:
       operationId: removeGrant
       summary: Remove a grant (admin); open streams that depended on it close within the revocation bound
@@ -435,6 +453,7 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { $ref: '#/components/responses/notFound' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/users/{user_id}/disable:
     post:
       operationId: disableUser
@@ -447,6 +466,7 @@ paths:
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { $ref: '#/components/responses/notFound' }
         '409': { description: The last active admin cannot be disabled }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/users/{user_id}/telegram:
     delete:
       operationId: adminUnlinkTelegram
@@ -461,7 +481,6 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { description: The user has neither a linked Telegram account nor an unused binding link }
-        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/keys/{key_id}:
     delete:
@@ -474,6 +493,7 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { $ref: '#/components/responses/notFound' }
+        '503': { $ref: '#/components/responses/unavailable' }
   /v1/telegram/binding:
     get:
       operationId: getTelegramBinding
@@ -528,7 +548,6 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '404': { description: Neither a linked Telegram account nor an unused binding link exists }
-        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
   /v1/telegram/channel/join:
     get:
@@ -539,6 +558,7 @@ paths:
         '200': { $ref: '#/components/responses/membership' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
     post:
       operationId: requestChannelMembership
@@ -568,6 +588,7 @@ paths:
               schema: { $ref: '#/components/schemas/rulePage' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
     post:
       operationId: createMyRule
@@ -632,6 +653,7 @@ paths:
         '400': { $ref: '#/components/responses/badRequest' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/rules:
     get:
@@ -650,6 +672,7 @@ paths:
         '400': { $ref: '#/components/responses/badRequest' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
     post:
       operationId: createSharedRule
@@ -699,6 +722,7 @@ paths:
         '200': { $ref: '#/components/responses/channel' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
     put:
       operationId: putTelegramChannel
@@ -724,6 +748,7 @@ paths:
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
         '409': { description: 'The channel still has members: remove the channel grants, wait until every member is removed, then change the channel' }
+        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/telegram/members:
     get:
@@ -761,6 +786,7 @@ paths:
         '400': { $ref: '#/components/responses/badRequest' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
   /v1/admin/deliveries:
     get:
@@ -794,6 +820,7 @@ paths:
         '400': { $ref: '#/components/responses/badRequest' }
         '401': { $ref: '#/components/responses/unauthorized' }
         '403': { $ref: '#/components/responses/forbidden' }
+        '429': { $ref: '#/components/responses/limited' }
         '503': { $ref: '#/components/responses/unavailable' }
 components:
   requestBodies:
@@ -997,7 +1024,7 @@ components:
     forbidden:
       description: The credential lacks scope for this operation
     limited:
-      description: Request limit reached
+      description: Request limit reached, see "Limits" in the README of the contract
       headers:
         Retry-After:
           description: Seconds before another request

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // Cookie names: the __Host- prefix pins the cookie to this host over HTTPS,
@@ -34,6 +35,12 @@ type HTTPConfig struct {
 	AuthLimit     *Limiter
 	KeyLimit      *Limiter
 	LoginFailures *Limiter
+	// RequestLimit limits the requests per user, apart for web sessions and
+	// for keys; default 100 and then 10 a second. Every route with a login
+	// counts, except those registered as exempt.
+	RequestLimit *Limiter
+	// Refused counts what the limits refused, see NewRefused.
+	Refused *prometheus.CounterVec
 	// InsecureCookies drops the Secure attribute (loopback QA only).
 	InsecureCookies bool
 	// ResolveView validates a preset and size and fills the defaults.
@@ -44,6 +51,29 @@ type HTTPConfig struct {
 type handler struct {
 	HTTPConfig
 	cookie string
+	// exempt are the patterns that RequestLimit does not count; it is
+	// complete before the first request.
+	exempt map[string]bool
+}
+
+// The reasons of NewRefused.
+const (
+	refusedRequests       = "requests"        // RequestLimit
+	refusedAccountStreams = "account_streams" // StreamsConfig.MaxPerUser
+	refusedAllStreams     = "all_streams"     // StreamsConfig.MaxTotal
+	refusedPasswordChecks = "password_checks" // Config.HashSlots
+)
+
+// NewRefused is the counter of refused requests, with every reason at 0.
+func NewRefused() *prometheus.CounterVec {
+	c := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "arb_api_refused_total",
+		Help: "Requests refused by a limit: of the user's requests, of the account's streams, of all streams of the process, or of password checks at the same time.",
+	}, []string{"reason"})
+	for _, reason := range []string{refusedRequests, refusedAccountStreams, refusedAllStreams, refusedPasswordChecks} {
+		c.WithLabelValues(reason)
+	}
+	return c
 }
 
 type ctxKey struct{}
@@ -67,34 +97,48 @@ func Handler(cfg HTTPConfig, routes ...Route) http.Handler {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	h := &handler{HTTPConfig: cfg, cookie: SecureCookie}
+	if cfg.RequestLimit == nil {
+		cfg.RequestLimit = NewLimiter(100*time.Millisecond, 100)
+	}
+	if cfg.Refused == nil {
+		cfg.Refused = NewRefused()
+	}
+	h := &handler{HTTPConfig: cfg, cookie: SecureCookie, exempt: map[string]bool{}}
 	if cfg.InsecureCookies {
 		h.cookie = InsecureCookie
 	}
 	mux := http.NewServeMux()
+	// Taking access away must work while somebody else, with a stolen session
+	// or a runaway tab, uses up the user's requests. The reads are exempt
+	// because the page offers to end only what they have shown.
+	exempt := func(pattern string, next http.HandlerFunc) {
+		h.exempt[pattern] = true
+		mux.HandleFunc(pattern, next)
+	}
 	mux.HandleFunc("POST /v1/auth/register", h.limitAuth(h.register))
 	mux.HandleFunc("POST /v1/auth/login", h.limitAuth(h.login))
-	mux.HandleFunc("POST /v1/auth/logout", h.session(h.logout))
-	mux.HandleFunc("GET /v1/me", h.any(ScopeRead, h.me))
+	exempt("POST /v1/auth/logout", h.session(h.logout))
+	exempt("GET /v1/me", h.any(ScopeRead, h.me))
 
-	mux.HandleFunc("GET /v1/keys", h.session(h.listKeys))
+	exempt("GET /v1/keys", h.session(h.listKeys))
 	mux.HandleFunc("POST /v1/keys", h.session(h.createKey))
-	mux.HandleFunc("DELETE /v1/keys/{id}", h.session(h.revokeKey))
+	exempt("DELETE /v1/keys/{id}", h.session(h.revokeKey))
 	mux.HandleFunc("POST /v1/keys/{id}/rotate", h.session(h.rotateKey))
 
 	mux.HandleFunc("GET /v1/settings", h.any(ScopeRead, h.getSettings))
 	mux.HandleFunc("PUT /v1/settings", h.any(ScopeSettings, h.putSettings))
 
-	mux.HandleFunc("GET /v1/admin/invitations", h.admin(h.listInvitations))
+	exempt("GET /v1/admin/invitations", h.admin(h.listInvitations))
 	mux.HandleFunc("POST /v1/admin/invitations", h.admin(h.createInvitation))
-	mux.HandleFunc("DELETE /v1/admin/invitations/{id}", h.admin(h.revokeInvitation))
-	mux.HandleFunc("GET /v1/admin/users", h.admin(h.listUsers))
+	exempt("DELETE /v1/admin/invitations/{id}", h.admin(h.revokeInvitation))
+	exempt("GET /v1/admin/users", h.admin(h.listUsers))
 	mux.HandleFunc("PUT /v1/admin/users/{id}/grants/{scope}", h.admin(h.grant(true)))
-	mux.HandleFunc("DELETE /v1/admin/users/{id}/grants/{scope}", h.admin(h.grant(false)))
-	mux.HandleFunc("POST /v1/admin/users/{id}/disable", h.admin(h.disableUser))
-	mux.HandleFunc("DELETE /v1/admin/keys/{id}", h.admin(h.adminRevokeKey))
+	exempt("DELETE /v1/admin/users/{id}/grants/{scope}", h.admin(h.grant(false)))
+	exempt("POST /v1/admin/users/{id}/disable", h.admin(h.disableUser))
+	exempt("DELETE /v1/admin/keys/{id}", h.admin(h.adminRevokeKey))
 
 	for _, rt := range routes {
+		h.exempt[rt.Pattern] = rt.Exempt
 		mux.Handle(rt.Pattern, h.guard(rt))
 	}
 	return http.NewCrossOriginProtection().Handler(mux)
@@ -103,7 +147,11 @@ func Handler(cfg HTTPConfig, routes ...Route) http.Handler {
 type authed func(w http.ResponseWriter, r *http.Request, p Principal)
 
 // authenticate reads the bearer key or, without an Authorization header,
-// the session cookie. Credentials are never read from the query string.
+// the session cookie. Credentials are never read from the query string. It
+// also counts the request, which it can do only once the user is known.
+//
+// Sessions and keys count apart: a program that asks too often must not
+// block the page on which its user would revoke the key.
 func (h *handler) authenticate(w http.ResponseWriter, r *http.Request) (Principal, bool) {
 	kind, token := Kind(0), ""
 	if auth := r.Header.Get("Authorization"); auth != "" {
@@ -122,6 +170,18 @@ func (h *handler) authenticate(w http.ResponseWriter, r *http.Request) (Principa
 	p, err := h.Service.Authenticate(r.Context(), kind, token)
 	if err != nil {
 		h.fail(w, r, err)
+		return Principal{}, false
+	}
+	if h.exempt[r.Pattern] {
+		return p, true
+	}
+	bucket := "session|" + p.UserID.String()
+	if p.Kind == KindKey {
+		bucket = "key|" + p.UserID.String()
+	}
+	if ok, wait := h.RequestLimit.Allow(bucket); !ok {
+		h.Refused.WithLabelValues(refusedRequests).Inc()
+		limited(w, wait)
 		return Principal{}, false
 	}
 	return p, true
@@ -189,10 +249,15 @@ func (h *handler) data(next http.Handler, stream bool) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
-		release, ok := h.Streams.Track(p, cancel)
-		if !ok {
+		release, err := h.Streams.Track(p, cancel)
+		if err != nil {
+			reason, status, msg := refusedAccountStreams, http.StatusTooManyRequests, "too many open streams"
+			if errors.Is(err, ErrAllStreams) { // not the client's fault
+				reason, status, msg = refusedAllStreams, http.StatusServiceUnavailable, "the server has no free stream"
+			}
+			h.Refused.WithLabelValues(reason).Inc()
 			w.Header().Set("Retry-After", "5")
-			writeError(w, http.StatusTooManyRequests, "too many open streams")
+			writeError(w, status, msg)
 			return
 		}
 		defer release()
@@ -513,6 +578,8 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		status, msg = http.StatusConflict, "the last active admin cannot be disabled"
 	case errors.Is(err, ErrBusy):
 		w.Header().Set("Retry-After", "1")
+		h.Refused.WithLabelValues(refusedPasswordChecks).Inc()
+		h.Logger.Warn("password checks are saturated; request refused", "method", r.Method, "path", r.URL.Path)
 	default:
 		w.Header().Set("Retry-After", "1")
 		if r.Context().Err() == nil {

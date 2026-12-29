@@ -229,7 +229,7 @@ install -m 0644 /dev/null "$ARB_LOCAL_ENV_DIR/probe/api-key"
 
 | Service | How many | Rule |
 | --- | --- | --- |
-| `api` | Any number | `EXPECTED_PROCESSES`. Login limits count for each process |
+| `api` | Any number | `EXPECTED_PROCESSES`. Limits count for each process, also the one of 200 streams |
 | `notifier` | Two for quick replacement | `EXPECTED_PROCESSES`. One leads, the others wait |
 | `arbitrage-engine` | One for each group of assets | [Partitions file](../reference/files.md#partitions-file) and a different `ENGINE_INSTANCE` for each. There is no automatic takeover |
 | `market-data` | One for each group of markets | A market belongs into one feeds file only |

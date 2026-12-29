@@ -298,6 +298,12 @@ func (h *harness) scenarios(ctx context.Context) {
 	h.scenario("7c notify endpoints",
 		"a binding link needs a web session and the bot grant and is limited to 5 per user; rules need a session or a settings key; another member's rule is 404 on both replicas; members get 403 on the notify admin endpoints; the admin sets and clears the channel",
 		func() (string, error) { return h.notifyEndpoints(ctx) })
+	h.scenario("7d requests per user",
+		"a key gets 429 with Retry-After after a burst of 100 on replica 1, while the user's session, another user and replica 2 answer 200; with the session's requests used up too, the user still lists and revokes the key and logs out",
+		func() (string, error) { return h.requestLimit(ctx) })
+	h.scenario("7e streams of all users",
+		"40 accounts open 200 streams on replica 1; the next one gets 503 with Retry-After and is counted, replica 2 accepts it, and a stream that ends frees its place",
+		func() (string, error) { return h.streamCap(ctx) })
 	h.scenario("8 fail closed without PostgreSQL",
 		"with PostgreSQL frozen, REST answers 503 (not 401) and an open stream closes within 5 s; after recovery the key works again",
 		func() (string, error) { return h.failClosed(ctx) })

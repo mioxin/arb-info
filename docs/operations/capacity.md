@@ -63,6 +63,16 @@ No run showed an expired signal, dropped a book or restarted a service.
 
 `handled_per_s` of a burst counts dropped events as handled. Without them history did about 201 events/s, not 277, and the notifier about 226.
 
+## Streams of one API process
+
+An API process accepts 200 streams, then answers 503. **This number is calculated. Nobody has run 200 streams in the full system;** the runs above had 100.
+
+- At 2 updates/s a stream gets 72 frames/s. The fan-out carried at least 15,600 frames/s, which is 216 streams.
+- Memory leaves room. The code that serves streams, measured alone with signals of 6 KB and 220 events/s, without TLS, database and logins, took 34 MB with 200 streams and 27 MB with 100, about 65 KB more per stream. In the full system the process took at most 293 MiB with 100 streams, mostly for password checks. Kubernetes allows it 384 MiB.
+- Not covered: the buffers that the kernel keeps for clients that read slowly.
+
+`make qa-access` opens 200 streams to show that the limit works. They are idle, so it says nothing about the capacity. The process took 225 MiB then, right after the logins of 40 accounts.
+
 ## Events per second
 
 Three open assets on four venues give 18 signals in each of the 3 views. Each signal gets a new revision when either leg updates:
