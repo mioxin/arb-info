@@ -207,6 +207,12 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (res stepResult, err e
 	if err := s.startFeeds(ctx, plan.name, config); err != nil {
 		return res, err
 	}
+	// Clients that a limit refuses try again until they succeed, so nothing
+	// else shows it: count from before the first login.
+	var before, after counters
+	if err := s.readRefused(ctx, &before); err != nil {
+		return res, err
+	}
 	clients.Go(func() { c.run(stepCtx) })
 	if page != nil {
 		clients.Go(func() { page.run(stepCtx) })
@@ -223,6 +229,10 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (res stepResult, err e
 		res = stepResult{
 			Name: plan.name, Kind: plan.kind, UpdatesPerS: plan.rate, From: started.UTC(), To: time.Now().UTC(), NotReady: err.Error(),
 		}
+		if err := s.readRefused(ctx, &after); err != nil {
+			log.Print(err) // the report of the step matters more
+		}
+		res.Refused, _ = refusedSince(before.Refused, after.Refused)
 		if err := r.finish(res); err != nil {
 			return res, err
 		}
@@ -243,7 +253,6 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (res stepResult, err e
 	}
 
 	// The window.
-	var before, after counters
 	if err := errors.Join(s.readStorage(ctx, &before), s.readFeeds(ctx, &before)); err != nil {
 		return res, err
 	}
@@ -282,7 +291,7 @@ func (r *runner) step(ctx context.Context, plan stepPlan) (res stepResult, err e
 	if runErr != nil {
 		return res, runErr
 	}
-	if err := errors.Join(s.readFeeds(ctx, &after), s.readStorage(ctx, &after)); err != nil {
+	if err := errors.Join(s.readFeeds(ctx, &after), s.readStorage(ctx, &after), s.readRefused(ctx, &after)); err != nil {
 		return res, err
 	}
 	pause(ctx, probeLag)

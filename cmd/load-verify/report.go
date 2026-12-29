@@ -79,7 +79,7 @@ type stepResult struct {
 	From        time.Time `json:"from"`
 	To          time.Time `json:"to"`
 	Passed      bool      `json:"passed"`
-	// NotReady says why the step had no window; nothing else is measured then.
+	// NotReady says why the step had no window; only Refused is measured then.
 	NotReady string    `json:"not_ready,omitempty"`
 	Findings []finding `json:"findings"`
 
@@ -99,6 +99,9 @@ type stepResult struct {
 	CPUFree float64       `json:"system_cpu_free"`
 	Storage storageResult `json:"storage"`
 	Client  ownResult     `json:"client"`
+	// Refused is what the limits of the API refused since the clients of the
+	// step started, by reason; null when the API did not say.
+	Refused map[string]float64 `json:"refused_by_limits"`
 }
 
 type inputResult struct {
@@ -252,6 +255,7 @@ func (r *runner) collect(plan stepPlan, w window) stepResult {
 		RESTErrors: res.REST.Errors, ClientLag: time.Duration(w.client.lag.quantile(0.99) * float64(time.Millisecond)),
 		BusMissed: int64(w.busMissed),
 	}
+	res.Refused, m.Refused = refusedSince(w.before.Refused, w.after.Refused)
 
 	// The streams.
 	for _, s := range w.client.streams {

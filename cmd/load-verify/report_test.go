@@ -135,8 +135,9 @@ func fullWindow(t *testing.T, kind string, from time.Time, length time.Duration)
 	r := &runner{profile: p, results: &results{SystemThreads: 4}}
 	return r, plan, window{
 		from: from, to: to, client: c, page: page, sampler: &sampler{idle: &consumption{}},
-		before: counters{Stream: stream}, after: counters{Stream: stream, Published: int64(nominal)},
-		views: map[topology.View]published{views[0]: {Upserts: int64(expected.UpsertsPerS * length.Seconds())}},
+		before: counters{Stream: stream, Refused: map[string]float64{"requests": 2}},
+		after:  counters{Stream: stream, Refused: map[string]float64{"requests": 2}, Published: int64(nominal)},
+		views:  map[topology.View]published{views[0]: {Upserts: int64(expected.UpsertsPerS * length.Seconds())}},
 	}
 }
 
@@ -212,6 +213,9 @@ func TestCollectJudgesWhatIsMissing(t *testing.T) {
 				}
 			}
 		}, nil},
+		"a login is refused before the window": {kindRamp, hour, step, func(w *window) {
+			w.after.Refused = map[string]float64{"requests": 2, "password_checks": 1}
+		}, []string{"requests refused by a limit"}},
 		"a revision the bus never had": {kindRamp, hour, step, func(w *window) { w.page.renders.Unknown = 1 },
 			[]string{"shown revisions unknown to the bus"}},
 	} {

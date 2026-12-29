@@ -1,8 +1,12 @@
 package main
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +95,41 @@ time=T level=INFO msg="engine runtime" publisher="enqueued=20 acked=15 duplicate
 	}
 	if c.PublisherLost != 5 || c.Merged != 7 || c.Late != 4 {
 		t.Errorf("counters %+v, want the last line of each engine", c)
+	}
+}
+
+// TestReadRefused: a counter that is missing is not a counter at 0.
+func TestReadRefused(t *testing.T) {
+	body := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) }))
+	defer server.Close()
+	s := &stand{apiAddr: strings.TrimPrefix(server.URL, "http://")}
+	read := func(text string) map[string]float64 {
+		t.Helper()
+		body = text
+		var c counters
+		if err := s.readRefused(t.Context(), &c); err != nil {
+			t.Fatal(err)
+		}
+		return c.Refused
+	}
+	const other = "# TYPE arb_api_streams_open gauge\narb_api_streams_open 7\n"
+	const family = "# TYPE arb_api_refused_total counter\n"
+	none := read(other + family + "arb_api_refused_total{reason=\"requests\"} 0\n")
+	some := read(other + family + "arb_api_refused_total{reason=\"requests\"} 2\narb_api_refused_total{reason=\"all_streams\"} 1\n")
+	missing := read(other)
+	if byReason, total := refusedSince(none, some); total == nil || *total != 3 || byReason["requests"] != 2 || byReason["all_streams"] != 1 {
+		t.Errorf("refused %v, want 2 requests and 1 stream", byReason)
+	}
+	for name, tc := range map[string]struct{ before, after map[string]float64 }{
+		"missing at the start": {missing, some},
+		"missing at the end":   {none, missing},
+		"went down":            {some, map[string]float64{"requests": 0, "all_streams": 5}},
+		"a reason is gone":     {some, map[string]float64{"requests": 2}},
+	} {
+		if _, total := refusedSince(tc.before, tc.after); total != nil {
+			t.Errorf("%s: %v refused, want unknown", name, *total)
+		}
 	}
 }
 

@@ -21,7 +21,7 @@ func loadProfile(t *testing.T) loadprofile.Profile {
 func good() measured {
 	pruned := int64(3)
 	return measured{
-		InputShare: ptr(0.995), APIWithinP95: ptr(0.99), RenderWithinP95: ptr(0.96), PlannedLogins: 1, TimedRenders: 1,
+		InputShare: ptr(0.995), APIWithinP95: ptr(0.99), RenderWithinP95: ptr(0.96), PlannedLogins: 1, TimedRenders: 1, Refused: ptr(0.0),
 		BacklogAbove: 10 * time.Second, BacklogWindow: 0.25, Published: ptr(0.95), Samples: ptr(0.95), CurrentShare: ptr(0.95), CoverageExtra: 0.01, Merged: ptr(0.01),
 		HeartbeatHole: 30 * time.Second, MemoryGrowth: ptr(0.1), Pruned: &pruned, ClientLag: 5 * time.Millisecond,
 	}
@@ -51,6 +51,8 @@ func TestJudge(t *testing.T) {
 		{"streams without samples", func(m *measured) { m.SilentStreams = 1 }, []string{kindFunctional, kindRamp, kindBurst, kindSoak}},
 		{"timed revisions on the page", func(m *measured) { m.TimedRenders = 0 }, []string{kindFunctional}},
 		{"REST errors", func(m *measured) { m.RESTErrors = 1 }, []string{kindFunctional}},
+		{"requests refused by a limit", func(m *measured) { m.Refused = ptr(1.0) }, all},
+		{"requests refused by a limit", func(m *measured) { m.Refused = nil }, all},
 		{"shown revisions unknown to the bus", func(m *measured) { m.UnknownShown = 1 }, all},
 		{"planned logins per account", func(m *measured) { m.PlannedLogins = 0 }, []string{kindFunctional}},
 		{"invalid events", func(m *measured) { m.Invalid = 1 }, all},
