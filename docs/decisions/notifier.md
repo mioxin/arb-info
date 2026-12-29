@@ -297,7 +297,7 @@ Three earlier attempts did not finish: in two a wait for the person ran out, in 
 
 1. Remove the channel members the notifier added while their identities are still known: the admin removes them, or a follow-up `notifierctl` does. Otherwise Telegram membership outlives the database state.
 2. Stop the notifier.
-3. `nats consumer rm SIGNALS notifier`.
+3. `nats consumer rm SIGNALS notifier`, with the [tool of the runbooks](../operations/runbooks.md#commands-for-nats).
 4. `goose down-to 6`: 00009 returns the API to `arb_app`, and 00007 revokes every grant it made.
 5. As the database operator: `DROP OWNED BY arb_notifier; DROP ROLE arb_notifier`.
 6. Deploy the previous release; its notifier is the health-only stub.

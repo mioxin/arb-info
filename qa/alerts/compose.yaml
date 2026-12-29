@@ -21,6 +21,10 @@ services:
     volumes: !reset []
     tmpfs: /tmp
 
+  # A copy, from which run.sh takes a right.
+  nats:
+    volumes: ["${QA_RUNTIME:?}/nats.conf:/etc/nats/nats.conf:ro"]
+
   market-data:
     environment: &market-data
       # The archive notices an outage of its store within seconds.

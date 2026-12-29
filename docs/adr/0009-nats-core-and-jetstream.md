@@ -26,7 +26,7 @@ The reason for NATS over another broker was not recorded.
 
 - Good: a restarted consumer continues where it stopped, within the limits of the stream.
 - Bad: under load the size limit is reached first. The stream then holds 14 minutes at 2 updates per second, not an hour ([capacity](../operations/capacity.md)).
-- Bad: NATS traffic has no permissions per service yet (#90).
+- At first everyone could read and write all messages. [0065](0065-nats-user-per-service.md) gives each service its own rights.
 
 ## Evidence
 

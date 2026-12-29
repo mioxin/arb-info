@@ -50,7 +50,9 @@ const DefaultInstance = "engine"
 // EngineOptions configures the engine runtime. Zero durations take the
 // defaults of the accepted design.
 type EngineOptions struct {
-	NATSURL     string
+	NATSURL string
+	// NATSSeed is the key of the NATS user engine.
+	NATSSeed    string
 	PostgresDSN string
 	RedisURL    string
 	Topology    topology.Config
@@ -90,6 +92,8 @@ func (o *EngineOptions) defaults() error {
 	switch {
 	case o.NATSURL == "" || o.PostgresDSN == "" || o.RedisURL == "":
 		return errors.New("lifecycle: NATS, PostgreSQL and Redis URLs are required")
+	case o.NATSSeed == "":
+		return errors.New("lifecycle: NATS_NKEY_SEED is required")
 	case o.AbandonOnce != "" && o.AbandonOnce != HistoryConsumer && o.AbandonOnce != ProjectionConsumer:
 		return fmt.Errorf("lifecycle: unknown consumer %q to abandon", o.AbandonOnce)
 	}
@@ -145,8 +149,8 @@ func setDefault(d *time.Duration, v time.Duration) {
 // Engine is the running engine side.
 type Engine struct {
 	opts      EngineOptions
-	pubConn   *nats.Conn
-	subConn   *nats.Conn
+	pubConn   *natsconn.Conn
+	subConn   *natsconn.Conn
 	js        jetstream.JetStream
 	pool      *pgxpool.Pool
 	rdb       *redis.Client
@@ -204,21 +208,21 @@ func NewEngine(ctx context.Context, opts EngineOptions) (_ *Engine, err error) {
 
 	// The publisher connection drops instead of buffering during an
 	// outage: a late replay would only deliver superseded revisions.
-	if e.pubConn, err = natsconn.Connect(ctx, opts.NATSURL, nats.Name("arbitrage-engine-publisher"),
-		nats.ReconnectBufSize(-1), nats.MaxReconnects(-1)); err != nil {
+	login := natsconn.Login{User: natsconn.Engine, Seed: opts.NATSSeed}
+	if e.pubConn, err = natsconn.Connect(ctx, opts.NATSURL, login, nats.Name("engine-publisher"), nats.ReconnectBufSize(-1)); err != nil {
 		return nil, fmt.Errorf("lifecycle: connect publisher: %w", err)
 	}
-	if e.subConn, err = natsconn.Connect(ctx, opts.NATSURL, nats.Name("arbitrage-engine"), nats.MaxReconnects(-1)); err != nil {
+	if e.subConn, err = natsconn.Connect(ctx, opts.NATSURL, login, nats.Name("engine-consumers")); err != nil {
 		return nil, fmt.Errorf("lifecycle: connect consumers: %w", err)
 	}
 	if e.refresh, err = signals.NewRefresher(e.subConn, e.running.Load, log); err != nil {
 		return nil, err
 	}
-	pubJS, err := jetstream.New(e.pubConn, jetstream.WithPublishAsyncMaxPending(256))
+	pubJS, err := jetstream.New(e.pubConn.Conn, jetstream.WithPublishAsyncMaxPending(256))
 	if err != nil {
 		return nil, err
 	}
-	if e.js, err = jetstream.New(e.subConn); err != nil {
+	if e.js, err = jetstream.New(e.subConn.Conn); err != nil {
 		return nil, err
 	}
 	if _, err := signals.EnsureStream(ctx, e.js, signals.DefaultStreamConfig()); err != nil {
@@ -312,8 +316,11 @@ func (e *Engine) ownersFromFile() (map[string]string, error) {
 	return owners, nil
 }
 
-// Ready reports whether the runtime runs and serves every row it holds.
-func (e *Engine) Ready() bool { return e.running.Load() && e.super.Ready() }
+// Ready reports whether the runtime runs, hears NATS and serves every row it
+// holds.
+func (e *Engine) Ready() bool {
+	return e.running.Load() && !e.pubConn.Deaf() && !e.subConn.Deaf() && e.super.Ready()
+}
 
 // Routes serves GET /v1/partitions: the rows this process holds, its
 // session prefix, the last successful poll and the file/row differences.

@@ -9,8 +9,10 @@ package metrics
 
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nats-io/nats.go"
+
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/mioxin/arb-info/internal/natsconn"
 )
 
 // Gauge reads its value from f at every scrape. labels are constant; f must
@@ -49,13 +51,15 @@ var ConsumerPendingOpts = prometheus.GaugeOpts{
 }
 
 // NATS reports one connection, named by its use in the process.
-func NATS(connection string, nc *nats.Conn) []prometheus.Collector {
+func NATS(connection string, nc *natsconn.Conn) []prometheus.Collector {
 	l := prometheus.Labels{"connection": connection}
 	return []prometheus.Collector{
 		Gauge("arb_nats_connected", "1 while the connection to NATS is up.", l,
 			func() float64 { return Bool(nc.IsConnected()) }),
 		Counter("arb_nats_reconnects_total", "Times the connection to NATS was lost and made again.", l,
 			func() float64 { return float64(nc.Stats().Reconnects) }),
+		Counter("arb_nats_refused_total", "Messages, subscriptions and logins that NATS refused because the user has no right to them or its key is unknown.", l,
+			func() float64 { return float64(nc.Refused()) }),
 	}
 }
 

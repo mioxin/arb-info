@@ -29,11 +29,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mioxin/arb-info/internal/natsconn"
+	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
 type env struct {
 	engineDSN, apiDSN, adminDSN     string
-	natsURL, redisURL               string
+	nats                            qaproc.NATS
+	redisURL                        string
 	engineBin, apiBin, accessctlBin string
 	topology, evidence              string
 	compose                         []string
@@ -42,13 +46,13 @@ type env struct {
 func loadEnv() (env, error) {
 	e := env{
 		engineDSN: os.Getenv("ENGINE_DSN"), apiDSN: os.Getenv("API_DSN"), adminDSN: os.Getenv("POSTGRES_ADMIN_DSN"),
-		natsURL: os.Getenv("NATS_URL"), redisURL: os.Getenv("REDIS_URL"),
+		redisURL:  os.Getenv("REDIS_URL"),
 		engineBin: os.Getenv("ENGINE_BIN"), apiBin: os.Getenv("API_BIN"), accessctlBin: os.Getenv("ACCESSCTL_BIN"),
 		topology: os.Getenv("TOPOLOGY_FILE"), evidence: os.Getenv("EVIDENCE_DIR"),
 		compose: strings.Fields(os.Getenv("QA_COMPOSE")),
 	}
 	for name, v := range map[string]string{
-		"ENGINE_DSN": e.engineDSN, "API_DSN": e.apiDSN, "POSTGRES_ADMIN_DSN": e.adminDSN, "NATS_URL": e.natsURL, "REDIS_URL": e.redisURL,
+		"ENGINE_DSN": e.engineDSN, "API_DSN": e.apiDSN, "POSTGRES_ADMIN_DSN": e.adminDSN, "REDIS_URL": e.redisURL,
 		"ENGINE_BIN": e.engineBin, "API_BIN": e.apiBin, "ACCESSCTL_BIN": e.accessctlBin,
 		"TOPOLOGY_FILE": e.topology, "EVIDENCE_DIR": e.evidence, "QA_COMPOSE": os.Getenv("QA_COMPOSE"),
 	} {
@@ -56,7 +60,9 @@ func loadEnv() (env, error) {
 			return env{}, fmt.Errorf("%s is required", name)
 		}
 	}
-	return e, nil
+	var err error
+	e.nats, err = qaproc.LoadNATS()
+	return e, err
 }
 
 type result struct {
@@ -142,9 +148,8 @@ func (h *harness) run(ctx context.Context) bool {
 
 func (h *harness) start(ctx context.Context) error {
 	var err error
-	if h.engine, err = h.spawn(ctx, "arbitrage-engine", h.env.engineBin, []string{
-		"NATS_URL=" + h.env.natsURL, "POSTGRES_DSN=" + h.env.engineDSN,
-	}); err != nil {
+	if h.engine, err = h.spawn(ctx, "arbitrage-engine", h.env.engineBin,
+		append(h.env.nats.Env(natsconn.Engine), "POSTGRES_DSN="+h.env.engineDSN)); err != nil {
 		return err
 	}
 	for i := range h.api {

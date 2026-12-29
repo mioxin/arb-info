@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
@@ -24,12 +25,8 @@ func (h *harness) spawn(ctx context.Context, name, bin string, extra []string) (
 }
 
 func (h *harness) startEngine(ctx context.Context, extra []string) (*qaproc.Process, error) {
-	env := append([]string{
-		"NATS_URL=" + h.env.natsURL,
-		"POSTGRES_DSN=" + h.env.engineDSN,
-		"CONSUMER_ACK_WAIT=2s",
-	}, extra...)
-	return h.spawn(ctx, "arbitrage-engine", h.env.engineBin, env)
+	env := append(h.env.nats.Env(natsconn.Engine), "POSTGRES_DSN="+h.env.engineDSN, "CONSUMER_ACK_WAIT=2s")
+	return h.spawn(ctx, "arbitrage-engine", h.env.engineBin, append(env, extra...))
 }
 
 func (h *harness) startAPI(ctx context.Context) (*qaproc.Process, error) {

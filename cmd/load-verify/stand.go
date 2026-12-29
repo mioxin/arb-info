@@ -19,13 +19,15 @@ import (
 
 	"github.com/mioxin/arb-info/internal/access"
 	"github.com/mioxin/arb-info/internal/loadprofile"
+	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/qaproc"
 	"github.com/mioxin/arb-info/internal/topology"
 )
 
 // settings are what qa/load/run.sh passes in the environment.
 type settings struct {
-	natsURL, redisURL string
+	nats              qaproc.NATS
+	redisURL          string
 	engineDSN, apiDSN string
 	notifierDSN       string
 	bin               string // directory of the service binaries
@@ -49,7 +51,7 @@ func loadSettings() (settings, error) {
 		return v
 	}
 	s := settings{
-		natsURL: get("NATS_URL"), redisURL: get("REDIS_URL"),
+		redisURL:  get("REDIS_URL"),
 		engineDSN: get("ENGINE_DSN"), apiDSN: get("API_DSN"), notifierDSN: get("NOTIFIER_DSN"),
 		bin: get("LOAD_BIN"), apiAddr: get("LOAD_API_ADDR"), webURL: get("LOAD_WEB_URL"),
 		chromium: os.Getenv("LOAD_CHROMIUM_PATH"), password: get("LOAD_PASSWORD"),
@@ -65,6 +67,9 @@ func loadSettings() (settings, error) {
 	}
 	if err != nil {
 		return s, errors.New("LOAD_MIN_FREE_GB must be a whole number")
+	}
+	if s.nats, err = qaproc.LoadNATS(); err != nil {
+		return s, err
 	}
 	s.minFreeBytes = free << 30
 	return s, nil
@@ -91,7 +96,7 @@ func startStand(ctx context.Context, set settings, p loadprofile.Profile, eviden
 			s.stop()
 		}
 	}()
-	if s.nc, err = nats.Connect(s.natsURL, nats.Name("load-verify"), nats.MaxReconnects(-1)); err != nil {
+	if s.nc, err = s.nats.Connect(ctx); err != nil {
 		return nil, err
 	}
 	if s.js, err = jetstream.New(s.nc); err != nil {
@@ -120,8 +125,8 @@ func startStand(ctx context.Context, set settings, p loadprofile.Profile, eviden
 	}
 	for i := range p.Engines {
 		name := loadprofile.EngineName(i)
-		if err := start(name, "arbitrage-engine", "NATS_URL="+s.natsURL, "REDIS_URL="+s.redisURL, "POSTGRES_DSN="+s.engineDSN,
-			topologyFile, "PARTITIONS_FILE="+filepath.Join(config, "partitions.json"), "ENGINE_INSTANCE="+name); err != nil {
+		if err := start(name, "arbitrage-engine", append(s.nats.Env(natsconn.Engine), "REDIS_URL="+s.redisURL, "POSTGRES_DSN="+s.engineDSN,
+			topologyFile, "PARTITIONS_FILE="+filepath.Join(config, "partitions.json"), "ENGINE_INSTANCE="+name)...); err != nil {
 			return nil, err
 		}
 	}
@@ -132,7 +137,7 @@ func startStand(ctx context.Context, set settings, p loadprofile.Profile, eviden
 		return nil, err
 	}
 	// Without a bot token the notifier evaluates rules and sends nothing.
-	if err := start("notifier", "notifier", "NATS_URL="+s.natsURL, "POSTGRES_DSN="+s.notifierDSN); err != nil {
+	if err := start("notifier", "notifier", append(s.nats.Env(natsconn.Notifier), "POSTGRES_DSN="+s.notifierDSN)...); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -152,8 +157,8 @@ func (s *stand) logPath(name string) string { return filepath.Join(s.evidence, n
 // startFeeds runs one market-data process per venue with the rendered feeds.
 func (s *stand) startFeeds(ctx context.Context, step, config string) error {
 	for _, venue := range s.profile.Input.Venues {
-		p, err := s.start(ctx, step+"-market-data-"+venue, "market-data",
-			append([]string{"NATS_URL=" + s.natsURL, "MARKET_FEEDS=" + filepath.Join(config, "feeds-"+venue+".json")}, s.archive...)...)
+		env := append(s.nats.Env(natsconn.MarketData), "MARKET_FEEDS="+filepath.Join(config, "feeds-"+venue+".json"))
+		p, err := s.start(ctx, step+"-market-data-"+venue, "market-data", append(env, s.archive...)...)
 		if p != nil {
 			s.feeds = append(s.feeds, p)
 		}

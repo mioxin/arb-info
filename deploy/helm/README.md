@@ -12,14 +12,14 @@ Two charts install the system on Kubernetes, in one namespace:
 ## What the cluster needs
 
 - Kubernetes 1.34 or later. The checks run on 1.36.
-- **A network plugin that enforces NetworkPolicy.** Without one the policies are accepted and do nothing: every pod of the cluster can then read and delete the archive in SeaweedFS and connect to NATS and Redis without a password.
+- **A network plugin that enforces NetworkPolicy.** Without one the policies are accepted and do nothing: every pod of the cluster can then read and delete the archive in SeaweedFS and connect to Redis without a password.
 - Traefik 3 as ingress controller, with an entry point `websecure` for HTTPS. The charts use its resource `Middleware` for the `Content-Security-Policy` of the page.
 - Traefik must see the address of the client. If its Service is reached through the nodes, set `externalTrafficPolicy: Local`. Otherwise all users share one login limit.
 - A storage class for volumes that one node mounts (`ReadWriteOnce`).
 - Memory: the pods request 2 GiB and may use up to 4.8 GiB, with two engines and three venues.
 - Images that the nodes can download without a login. The charts have no setting for a registry password.
 
-On your machine: Helm 4, `kubectl`, `jq` and OpenSSL; for the images also Docker, and Go, Node.js and npm in the versions of [the build guide](../../docs/build.md).
+On your machine: Helm 4, `kubectl`, `jq`, OpenSSL and Go; for the images also Docker, Node.js and npm. Take the versions of [the build guide](../../docs/build.md).
 
 ## Install
 
@@ -64,7 +64,8 @@ kubectl --context "$CONTEXT" --namespace "$NAMESPACE" create secret tls arb-tls 
 | --- | --- |
 | `arb-postgres` | PostgreSQL and the job `provision-roles` |
 | `arb-migrate` | The job `migrate` |
-| `arb-engine`, `arb-api`, `arb-notifier` | The service of that name |
+| `arb-engine`, `arb-api`, `arb-notifier`, `arb-market-data` | The service of that name: its login to the database, its key for NATS, or both |
+| `arb-nats` | NATS: the public keys of [its users](../../docs/architecture/data.md#who-may-do-what-in-nats). Not secret |
 | `arb-s3` | SeaweedFS and `market-data` |
 | `arb-grafana` | Grafana: the password of `admin` and the address for alerts |
 | `arb-probe` | The probe: its API key. Missing until [you add it](#monitoring), which `create-secrets.sh` says |
@@ -72,7 +73,7 @@ kubectl --context "$CONTEXT" --namespace "$NAMESPACE" create secret tls arb-tls 
 
 **Keep the directory.** It lies in `/tmp`, where a restart of your machine can delete the only copy. Move it to a safe place and set `ARB_LOCAL_ENV_DIR` to the new path; step 6 needs it.
 
-`create-secrets.sh` only prints. No service gets the login of the operator. **Restrict who may read the Secret `arb-postgres`:** it holds the passwords of the operator and of the superuser, because the job `provision-roles` needs them.
+`create-secrets.sh` only prints. No service gets the logins of the operator for the database and for NATS. **Restrict who may read the Secret `arb-postgres`:** it holds the passwords of the operator and of the superuser, because the job `provision-roles` needs them.
 
 **4. Values.** Write the values that `values-staging.yaml` leaves open into two files of your own, `my-stores.yaml` and `my-arb.yaml`. They hold no secrets.
 
@@ -209,6 +210,16 @@ The answer must be three lines: `SeaweedFS answers`, `the network works` and `th
 
 Build and push the new images, change their digests in your values files, and run the two commands of step 5 again from the checkout of the new version. `arb` first runs its jobs, `provision-roles` and `migrate`, and then replaces the pods.
 
+**From a version without users in NATS,** first add the keys to your credentials directory and create the Secrets again. Then run both commands of step 5 right after each other, `arb-stores` first. From the restart of NATS until the new services run, the old ones are refused and no signals arrive:
+
+```sh
+deploy/nats/create-keys.sh "$ARB_LOCAL_ENV_DIR"
+deploy/helm/create-secrets.sh "$ARB_LOCAL_ENV_DIR" |
+    kubectl --context "$CONTEXT" --namespace "$NAMESPACE" apply --server-side -f -
+```
+
+To go back over this border, roll back `arb-stores` first and then `arb`. The checks do not cover this upgrade.
+
 A migration changes the database while the previous version still runs. If the old services cannot work with the new tables, stop them before the upgrade.
 
 `make qa-k8s` measures how long each part is away on a cluster of one node with little data. Expect more on yours:
@@ -327,20 +338,38 @@ Undo the migrations before you run `helm upgrade` with the older chart: that rep
 
 ## Change the passwords
 
-This changes every password of the database and the key of SeaweedFS. The password of Grafana, the address for alerts and the key of the probe stay. Prepare it completely, then run the commands without a pause: from `password-sql.sh` on, services with the old password lose the database, and an engine stops calculating after 60 seconds without it.
+This changes every password of the database, the key of SeaweedFS and the keys of NATS. The password of Grafana, the address for alerts and the key of the probe stay.
+
+**First let NATS accept the old and the new keys.** It takes new ones at a restart, and the services change one after the other. The upgrade restarts NATS and nothing else; signals pause for a few seconds:
 
 ```sh
 NEW_ENV_DIR=$(deploy/compose/init-credentials.sh)   # move it to a safe place, as in step 3
+deploy/helm/nats-secret.sh "$NEW_ENV_DIR" "$ARB_LOCAL_ENV_DIR" |
+    kubectl --context "$CONTEXT" --namespace "$NAMESPACE" apply --server-side -f -
+helm --kube-context "$CONTEXT" --namespace "$NAMESPACE" upgrade --install arb-stores deploy/helm/arb-stores \
+    -f deploy/helm/arb-stores/values-staging.yaml -f my-stores.yaml --wait --timeout 5m
+```
+
+**Then change everything.** Prepare it completely and run the commands without a pause: from `password-sql.sh` on, services with the old password lose the database, and an engine stops calculating after 60 seconds without it.
+
+```sh
 cp "$ARB_LOCAL_ENV_DIR/grafana.env" "$NEW_ENV_DIR/"
 cp "$ARB_LOCAL_ENV_DIR/probe/api-key" "$NEW_ENV_DIR/probe/"
-deploy/helm/create-secrets.sh "$NEW_ENV_DIR" |
+deploy/helm/create-secrets.sh "$NEW_ENV_DIR" "$ARB_LOCAL_ENV_DIR" |
     kubectl --context "$CONTEXT" --namespace "$NAMESPACE" apply --server-side -f -
 deploy/helm/password-sql.sh "$NEW_ENV_DIR" |
     kubectl --context "$CONTEXT" --namespace "$NAMESPACE" exec -i postgres-0 -- \
         psql -X -q -v ON_ERROR_STOP=1 -h /var/run/postgresql -U arb -d arb
 ```
 
-Then run the two commands of step 5 with your current values, but **`arb` first and `arb-stores` second**, so that `market-data` can store its last segments with the old key. Join the two commands with `&&`: the new `market-data` already has the new key and tries for 45 seconds to store a segment. If SeaweedFS gets the new key later than that, segments are lost. The upgrade of `arb` sets the passwords of the API, the notifier and the operator, and each upgrade replaces the pods whose Secret changed. `password-sql.sh` sets the other three, which PostgreSQL otherwise reads only when it creates the database. Only the new directory is valid afterwards.
+Then run the two commands of step 5 with your current values, but **`arb` first and `arb-stores` second**, so that `market-data` can store its last segments with the old key. Between them take the old keys out of the Secret of NATS:
+
+```sh
+deploy/helm/nats-secret.sh "$NEW_ENV_DIR" |
+    kubectl --context "$CONTEXT" --namespace "$NAMESPACE" apply --server-side -f -
+```
+
+The upgrade of `arb-stores` then restarts NATS, which refuses the old keys from there on. Join the three commands with `&&`: the new `market-data` already has the new key and tries for 45 seconds to store a segment. If SeaweedFS gets the new key later than that, segments are lost. The upgrade of `arb` sets the passwords of the API, the notifier and the operator, and each upgrade replaces the pods whose Secret changed. `password-sql.sh` sets the other three, which PostgreSQL otherwise reads only when it creates the database. Only the new directory is valid afterwards.
 
 If the upgrade fails, correct the cause and repeat it. Do not go back to the old Secrets: the database already has the new passwords.
 

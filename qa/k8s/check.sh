@@ -111,6 +111,7 @@ compare_files() {
     local stores=$1 services=$2 file
     same_file "$stores" 01-arb-roles.sql migrations/bootstrap/roles.sql
     same_file "$stores" scrape.yaml deploy/monitoring/scrape.yaml
+    same_file "$stores" nats.conf deploy/nats/nats.conf
     same_file "$services" provision-roles.sql deploy/compose/provision-roles.sql
     for file in migrations/*.sql; do same_file "$services" "$(basename "$file")" "$file"; done
     holds "$services" database-sql $(($(find migrations -maxdepth 1 -name "*.sql" | wc -l) + 1))
@@ -127,7 +128,7 @@ for chart in arb-stores arb; do
     json "$work/packed.yaml" "$work/packed-$chart.json"
 done
 compare_files "$work/packed-arb-stores.json" "$work/packed-arb.json"
-echo "PASS the SQL and the monitoring are those of the source files"
+echo "PASS the SQL, the monitoring and the rights in NATS are those of the source files"
 
 # Grafana ignores a file in the wrong place, so each must lie where it does in
 # Compose.
@@ -184,3 +185,9 @@ compare_secrets "$work/used"
 [[ $(jq -r '.items[] | select(.metadata.name == "arb-probe").data["api-key"] | @base64d' "$work/secrets.json") == example-key ]] ||
     die "the Secret arb-probe does not hold the key"
 echo "PASS create-secrets.sh makes exactly the keys that the charts use"
+# The secret keys of the services and of the operator stay out of the server.
+jq -j '.items[] | select(.metadata.name == "arb-nats").data[] | @base64d' "$work/secrets.json" > "$work/nats-users.conf"
+cmp "$work/nats-users.conf" "$ARB_LOCAL_ENV_DIR/nats-users.conf" || die "the Secret arb-nats is not nats-users.conf"
+! grep -E '\bSU[A-Z2-7]{56}' "$work/nats-users.conf" || die "the Secret arb-nats holds a secret key"
+! grep -qF "$(base64 -w 0 < "$ARB_LOCAL_ENV_DIR/nats-operator.seed" | cut -c1-60)" "$work/secrets.json" || die "a Secret holds the key of the operator"
+echo "PASS the Secret of NATS holds public keys only"

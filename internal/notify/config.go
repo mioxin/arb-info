@@ -34,6 +34,8 @@ type Config struct {
 	// PostgresDSN logs in as arb_notifier.
 	PostgresDSN string
 	NATSURL     string
+	// NATSSeed is the key of the NATS user notifier.
+	NATSSeed string
 	// AckWait is CONSUMER_ACK_WAIT; a third of it bounds each handling
 	// attempt and is the pool's statement_timeout.
 	AckWait time.Duration
@@ -54,12 +56,12 @@ type Config struct {
 	SenderWorkers int
 }
 
-// LoadConfig reads POSTGRES_DSN, NATS_URL, CONSUMER_ACK_WAIT and the
-// Telegram settings through getenv and validates them. The token is
+// LoadConfig reads POSTGRES_DSN, NATS_URL, NATS_NKEY_SEED, CONSUMER_ACK_WAIT
+// and the Telegram settings through getenv and validates them. The token is
 // accepted only from a file: TELEGRAM_BOT_TOKEN is refused.
 func LoadConfig(getenv func(string) string) (Config, error) {
 	c := Config{
-		PostgresDSN: getenv("POSTGRES_DSN"), NATSURL: getenv("NATS_URL"), AckWait: DefaultAckWait,
+		PostgresDSN: getenv("POSTGRES_DSN"), NATSURL: getenv("NATS_URL"), NATSSeed: getenv("NATS_NKEY_SEED"), AckWait: DefaultAckWait,
 		BotTokenFile: getenv("TELEGRAM_BOT_TOKEN_FILE"), TelegramAPIURL: getenv("TELEGRAM_API_URL"),
 		AllowInsecureAPIURL: getenv("TELEGRAM_ALLOW_INSECURE_API_URL") == "1",
 		WebBaseURL:          getenv("WEB_BASE_URL"), SenderWorkers: defaultSenderWorkers,
@@ -86,8 +88,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 
 func (c Config) validate() error {
 	switch {
-	case c.PostgresDSN == "" || c.NATSURL == "":
-		return errors.New("notify: POSTGRES_DSN and NATS_URL are required")
+	case c.PostgresDSN == "" || c.NATSURL == "" || c.NATSSeed == "":
+		return errors.New("notify: POSTGRES_DSN, NATS_URL and NATS_NKEY_SEED are required")
 	case c.AckWait/3 <= 0:
 		return errors.New("notify: CONSUMER_ACK_WAIT is too short")
 	case c.AckWait/3 > maxAttempt:

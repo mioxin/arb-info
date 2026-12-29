@@ -58,6 +58,7 @@ Segments are kept for 24 hours. `cmd/l2-replay` rebuilds a book at a moment in t
 | --- | --- |
 | Gap in the update numbers | The book becomes invalid, is published as invalid and waits for a new snapshot. It is never repaired by guessing |
 | NATS unreachable at start | The process tries for 10 seconds, then it ends with an error |
+| NATS refuses a book | The book is lost, the process stays ready. It logs the refusal and counts it, which raises [an alert](../operations/runbooks.md#nats-refuses-a-service) |
 | NATS lost later | It reconnects without limit. `/ready` answers 503. The NATS client buffers the books published meanwhile, up to 8 MiB, and sends them after the reconnect; further books are lost. Old books do not become signals, because the engine calculates only while both books are within `max_age_ms` by its own clock. The current book follows within about a second |
 | S3 unreachable | Collection continues. A segment gets 45 seconds of upload attempts, or three quarters of `ARCHIVE_SEGMENT_SECONDS`, which covers a restart of the store. Then it is given up, counted and recorded as an incomplete interval in a later manifest |
 | VictoriaMetrics unreachable | Samples wait in a buffer of 4096. Failed pushes are dropped and counted |

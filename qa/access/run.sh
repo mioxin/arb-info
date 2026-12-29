@@ -13,20 +13,25 @@ git status --porcelain > "$report/worktree-status.txt"
 cp deploy/topology/demo.json "$report/topology.json"
 
 source qa/ports.sh
+source qa/nats.sh
 secret() { openssl rand -hex 16; }
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT
 export QA_PG_ADMIN_PASSWORD=$(secret) QA_PG_MIGRATE_PASSWORD=$(secret) QA_PG_APP_PASSWORD=$(secret) QA_PG_API_PASSWORD=$(secret) QA_PG_NOTIFIER_PASSWORD=$(secret) QA_PG_OPERATOR_PASSWORD=$(secret)
 project="arb-qa-access-$$"
 compose=(docker compose -p "$project" -f qa/access/compose.yaml)
 
+keys=$(mktemp -d)
 cleanup() {
     local rc=$?
+    nats_refused_only 0 "${compose[@]}" || rc=$((rc == 0 ? 1 : rc))
     "${compose[@]}" unpause postgres > /dev/null 2>&1 || true
     "${compose[@]}" down --volumes --rmi local --remove-orphans > /dev/null 2>&1 || rc=$((rc == 0 ? 1 : rc))
+    rm -rf -- "$keys"
     printf '%s\n' "$rc" > "$report/exit-code.txt"
     exit "$rc"
 }
 trap cleanup EXIT
+nats_keys "$keys"
 
 echo "== build =="
 CGO_ENABLED=0 go build -trimpath -o build/qa-access/ ./cmd/arbitrage-engine ./cmd/api ./cmd/accessctl ./cmd/access-verify

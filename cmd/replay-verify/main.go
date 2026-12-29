@@ -26,10 +26,13 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/mioxin/arb-info/internal/archive"
+	"github.com/mioxin/arb-info/internal/natsconn"
+	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
 type env struct {
-	natsURL, postgresDSN, redisURL    string
+	nats                              qaproc.NATS
+	postgresDSN, redisURL             string
 	marketBin, engineBin, feeds, topo string
 	metricsURL, evidence              string
 	compose                           []string
@@ -38,7 +41,7 @@ type env struct {
 
 func loadEnv() (env, error) {
 	e := env{
-		natsURL: os.Getenv("NATS_URL"), postgresDSN: os.Getenv("POSTGRES_DSN"), redisURL: os.Getenv("REDIS_URL"),
+		postgresDSN: os.Getenv("POSTGRES_DSN"), redisURL: os.Getenv("REDIS_URL"),
 		marketBin: os.Getenv("MARKET_DATA_BIN"), engineBin: os.Getenv("ENGINE_BIN"),
 		feeds: os.Getenv("MARKET_FEEDS"), topo: os.Getenv("TOPOLOGY_FILE"),
 		metricsURL: os.Getenv("METRICS_URL"), evidence: os.Getenv("EVIDENCE_DIR"),
@@ -48,7 +51,7 @@ func loadEnv() (env, error) {
 		},
 	}
 	for name, v := range map[string]string{
-		"NATS_URL": e.natsURL, "POSTGRES_DSN": e.postgresDSN, "REDIS_URL": e.redisURL,
+		"POSTGRES_DSN": e.postgresDSN, "REDIS_URL": e.redisURL,
 		"MARKET_DATA_BIN": e.marketBin, "ENGINE_BIN": e.engineBin, "MARKET_FEEDS": e.feeds,
 		"TOPOLOGY_FILE": e.topo, "METRICS_URL": e.metricsURL, "EVIDENCE_DIR": e.evidence,
 	} {
@@ -59,7 +62,9 @@ func loadEnv() (env, error) {
 	if len(e.compose) == 0 {
 		return e, errors.New("QA_COMPOSE is required")
 	}
-	return e, nil
+	var err error
+	e.nats, err = qaproc.LoadNATS()
+	return e, err
 }
 
 // result is one scenario's evidence record.
@@ -126,7 +131,7 @@ func (h *harness) run(ctx context.Context) error {
 	if err := os.MkdirAll(controlDir, 0o755); err != nil {
 		return err
 	}
-	nc, err := nats.Connect(h.env.natsURL)
+	nc, err := h.env.nats.Connect(ctx)
 	if err != nil {
 		return err
 	}
@@ -138,22 +143,20 @@ func (h *harness) run(ctx context.Context) error {
 	}
 	defer sub.Unsubscribe()
 
-	engine, err := spawn(ctx, h.env.evidence, "arbitrage-engine", h.env.engineBin, []string{
-		"NATS_URL=" + h.env.natsURL, "POSTGRES_DSN=" + h.env.postgresDSN,
-		"REDIS_URL=" + h.env.redisURL, "TOPOLOGY_FILE=" + h.env.topo,
-	})
+	engine, err := spawn(ctx, h.env.evidence, "arbitrage-engine", h.env.engineBin, append(h.env.nats.Env(natsconn.Engine),
+		"POSTGRES_DSN="+h.env.postgresDSN, "REDIS_URL="+h.env.redisURL, "TOPOLOGY_FILE="+h.env.topo))
 	defer func() { engine.stop() }()
 	if err != nil {
 		return err
 	}
-	md, err := spawn(ctx, h.env.evidence, "market-data", h.env.marketBin, []string{
-		"NATS_URL=" + h.env.natsURL, "MARKET_FEEDS=" + h.env.feeds,
-		"ARCHIVE_S3_ENDPOINT=" + h.env.s3.Endpoint, "ARCHIVE_S3_BUCKET=" + h.env.s3.Bucket,
-		"AWS_REGION=" + h.env.s3.Region,
-		"AWS_ACCESS_KEY_ID=" + os.Getenv("AWS_ACCESS_KEY_ID"), "AWS_SECRET_ACCESS_KEY=" + os.Getenv("AWS_SECRET_ACCESS_KEY"),
-		"METRICS_URL=" + h.env.metricsURL, fmt.Sprintf("ARCHIVE_SEGMENT_SECONDS=%d", segmentSeconds),
-		"SYNTHETIC_CONTROL_DIR=" + controlDir,
-	})
+	md, err := spawn(ctx, h.env.evidence, "market-data", h.env.marketBin, append(h.env.nats.Env(natsconn.MarketData),
+		"MARKET_FEEDS="+h.env.feeds,
+		"ARCHIVE_S3_ENDPOINT="+h.env.s3.Endpoint, "ARCHIVE_S3_BUCKET="+h.env.s3.Bucket,
+		"AWS_REGION="+h.env.s3.Region,
+		"AWS_ACCESS_KEY_ID="+os.Getenv("AWS_ACCESS_KEY_ID"), "AWS_SECRET_ACCESS_KEY="+os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		"METRICS_URL="+h.env.metricsURL, fmt.Sprintf("ARCHIVE_SEGMENT_SECONDS=%d", segmentSeconds),
+		"SYNTHETIC_CONTROL_DIR="+controlDir,
+	))
 	defer func() { md.stop() }()
 	if err != nil {
 		return err

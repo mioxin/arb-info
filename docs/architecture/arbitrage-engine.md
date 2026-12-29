@@ -106,7 +106,7 @@ A consumer that notices a missing message, or whose store is new, asks all engin
 | Engine stops normally | It stops calculating, drains its publisher and frees its rows, so the next process can take them |
 | Engine dies | Its signals expire within `max_age_ms`. The same instance takes its rows again when it restarts |
 
-`/ready` needs every owned partition to be started, a recent ownership poll and the configured probes. It answers 503 while PostgreSQL, Redis or NATS is away.
+`/ready` needs every owned partition to be started, a recent ownership poll and the configured probes. It answers 503 while PostgreSQL, Redis or NATS is away, and while [NATS refuses to let it listen](../operations/runbooks.md#nats-refuses-a-service).
 
 ## Main packages
 

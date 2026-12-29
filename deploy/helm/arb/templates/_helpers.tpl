@@ -45,9 +45,21 @@ its template, an upgrade replaces the pods whose Secret has changed. Without
 that, the old pods would keep a password that the job provision-roles has just
 replaced, would not be ready, and "helm upgrade --wait" would wait for them in
 vain. The version is empty in "helm template", which asks no cluster. The
-argument is a list of the root context and the Secret. */}}
+argument is a list of the root context and the Secrets. */}}
 {{- define "arb.secret-version" -}}
-secret-version: {{ dig "metadata" "resourceVersion" "" (lookup "v1" "Secret" (first .).Release.Namespace (last .)) | quote }}
+{{- $namespace := (first .).Release.Namespace -}}
+{{- $versions := list -}}
+{{- range rest . -}}
+{{- $versions = append $versions (dig "metadata" "resourceVersion" "" (lookup "v1" "Secret" $namespace .)) -}}
+{{- end -}}
+secret-version: {{ join "-" $versions | quote }}
+{{- end }}
+
+{{/* The NATS user of a service. The argument is the Secret with its key. */}}
+{{- define "arb.nats" -}}
+- {name: NATS_URL, value: "nats://nats:4222"}
+- name: NATS_NKEY_SEED
+  valueFrom: {secretKeyRef: {name: {{ . }}, key: NATS_NKEY_SEED}}
 {{- end }}
 
 {{/* The number of pods of a service, for the alert "Service down". make

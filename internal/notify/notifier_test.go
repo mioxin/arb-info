@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -15,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/mioxin/arb-info/internal/natsconn/natsconntest"
 	"github.com/mioxin/arb-info/internal/service"
 	"github.com/mioxin/arb-info/internal/signals"
 )
@@ -38,7 +39,7 @@ func TestMain(m *testing.M) {
 func TestNewWaitsForNATS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	cfg := Config{PostgresDSN: "postgres://127.0.0.1:1/arb", NATSURL: "nats://127.0.0.1:1", AckWait: DefaultAckWait}
+	cfg := Config{PostgresDSN: "postgres://127.0.0.1:1/arb", NATSURL: "nats://127.0.0.1:1", NATSSeed: natsconntest.Seed(t), AckWait: DefaultAckWait}
 	if _, err := New(ctx, cfg); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("New() = %v, want a wait until the context ends", err)
 	}
@@ -48,7 +49,7 @@ func TestLoadConfig(t *testing.T) {
 	env := func(vars map[string]string) func(string) string {
 		return func(k string) string { return vars[k] }
 	}
-	base := map[string]string{"POSTGRES_DSN": "postgres://x", "NATS_URL": "nats://x"}
+	base := map[string]string{"POSTGRES_DSN": "postgres://x", "NATS_URL": "nats://x", "NATS_NKEY_SEED": "x"}
 	cfg, err := LoadConfig(env(base))
 	if err != nil || cfg.AckWait != 12*time.Second {
 		t.Fatalf("default: %+v %v, want AckWait 12s", cfg, err)
@@ -74,8 +75,12 @@ func TestLoadConfig(t *testing.T) {
 			}
 		})
 	}
-	if _, err := LoadConfig(env(map[string]string{"NATS_URL": "nats://x"})); err == nil {
-		t.Fatal("missing DSN accepted")
+	for name := range base {
+		vars := maps.Clone(base)
+		delete(vars, name)
+		if _, err := LoadConfig(env(vars)); err == nil {
+			t.Errorf("missing %s accepted", name)
+		}
 	}
 }
 
@@ -259,15 +264,11 @@ func (f *fixture) offset(t *testing.T) uint64 {
 	return uint64(seq)
 }
 
-// natsFixture gives a fresh SIGNALS stream on ARB_TEST_NATS_URL and removes
+// natsFixture gives a fresh SIGNALS stream on the server of the stack and removes
 // it afterwards, so the lifecycle scenarios that follow start clean.
 func natsFixture(t *testing.T) jetstream.JetStream {
 	t.Helper()
-	url := os.Getenv("ARB_TEST_NATS_URL")
-	if url == "" {
-		t.Skip("ARB_TEST_NATS_URL not set")
-	}
-	nc, err := nats.Connect(url)
+	nc, err := stackNATS(t).Connect(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +431,7 @@ func startChild(t *testing.T, f *fixture, name string) *child {
 	}
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), childEnv+"=1", "HTTP_ADDR="+addr,
-		"POSTGRES_DSN="+f.cfg.PostgresDSN, "NATS_URL="+f.cfg.NATSURL)
+		"POSTGRES_DSN="+f.cfg.PostgresDSN, "NATS_URL="+f.cfg.NATSURL, "NATS_NKEY_SEED="+f.cfg.NATSSeed)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

@@ -57,6 +57,7 @@ git status --porcelain > "$report/worktree-status.txt"
 cp "$profile" "$report/profile.yaml"
 
 source qa/ports.sh
+source qa/nats.sh
 take_ports QA_PG_PORT QA_REDIS_PORT QA_NATS_PORT QA_S3_PORT QA_WEB_PORT QA_API_PORT QA_FRONTEND_PORT
 QA_S3_KEY=$(openssl rand -hex 16) # a name, not a secret; the object store logs it
 export QA_S3_KEY
@@ -66,6 +67,9 @@ for name in QA_PG_ADMIN_PASSWORD QA_PG_MIGRATE_PASSWORD QA_PG_APP_PASSWORD QA_PG
     export "$name=$(openssl rand -hex 16)"
     echo "$name ${!name}" >> "$secrets"
 done
+mkdir "$runtime/nats"
+nats_keys "$runtime/nats"
+nats_seeds "$runtime/nats" >> "$secrets"
 
 # The system and the clients get CPUs of their own when there are enough.
 system=$(grep -oP 'system_threads: \K\d+' "$profile")
@@ -99,6 +103,7 @@ cleanup() {
     # The verifier ends its services and the browser.
     [[ -z $verifier ]] || { kill "$verifier"; wait "$verifier"; } 2> /dev/null
     "${compose[@]}" logs --no-color > "$report/stack.log" 2>&1
+    nats_refused_only 0 "${compose[@]}" || rc=$((rc == 0 ? 1 : rc))
     "${compose[@]}" down --volumes --rmi local --remove-orphans > "$runtime/down.log" 2>&1 ||
         { echo "FAIL the stack was not removed:"; cat "$runtime/down.log"; rc=$((rc == 0 ? 1 : rc)); }
     if [[ -n $LOAD_DATA_DIR ]]; then

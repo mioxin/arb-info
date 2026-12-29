@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mioxin/arb-info/internal/natsconn"
 	"github.com/mioxin/arb-info/internal/qaproc"
 )
 
@@ -17,7 +18,7 @@ func (h *harness) spawn(ctx context.Context, name string, env ...string) (*qapro
 	if err != nil {
 		return nil, err
 	}
-	p, err := qaproc.Start(ctx, name, filepath.Join(h.env.bin, name), append(env, "NATS_URL="+h.env.natsURL), logFile)
+	p, err := qaproc.Start(ctx, name, filepath.Join(h.env.bin, name), env, logFile)
 	if err != nil {
 		p.Stop()
 		return nil, err
@@ -26,8 +27,8 @@ func (h *harness) spawn(ctx context.Context, name string, env ...string) (*qapro
 }
 
 func (h *harness) startEngine(ctx context.Context, topology string) (err error) {
-	h.engine, err = h.spawn(ctx, "arbitrage-engine",
-		"REDIS_URL="+h.env.redisURL, "TOPOLOGY_FILE="+topology, "POSTGRES_DSN="+h.env.engineDSN)
+	h.engine, err = h.spawn(ctx, "arbitrage-engine", append(h.env.nats.Env(natsconn.Engine),
+		"REDIS_URL="+h.env.redisURL, "TOPOLOGY_FILE="+topology, "POSTGRES_DSN="+h.env.engineDSN)...)
 	return err
 }
 
@@ -39,9 +40,9 @@ func (h *harness) startNotifier(ctx context.Context, telegramURL string) (*qapro
 
 // startNotifierOf starts a notifier for the bot of a token file.
 func (h *harness) startNotifierOf(ctx context.Context, tokenFile, telegramURL string) (*qaproc.Process, error) {
-	return h.spawn(ctx, "notifier",
+	return h.spawn(ctx, "notifier", append(h.env.nats.Env(natsconn.Notifier),
 		"POSTGRES_DSN="+h.env.notifierDSN, "TELEGRAM_BOT_TOKEN_FILE="+tokenFile,
-		"TELEGRAM_API_URL="+telegramURL, "TELEGRAM_ALLOW_INSECURE_API_URL=1", "WEB_BASE_URL="+h.env.webURL)
+		"TELEGRAM_API_URL="+telegramURL, "TELEGRAM_ALLOW_INSECURE_API_URL=1", "WEB_BASE_URL="+h.env.webURL)...)
 }
 
 // restartEngine replaces the engine. The new one owns the partitions under

@@ -123,6 +123,7 @@ func catalog(exchanges, instruments, partitions []string) Catalog {
 		"arb_readiness_check_up":            {kind: gauge, labels: checks},
 		"arb_nats_connected":                {kind: gauge, labels: connections},
 		"arb_nats_reconnects_total":         {kind: counter, labels: connections},
+		"arb_nats_refused_total":            {kind: counter, labels: connections},
 		"arb_db_pool_connections_in_use":    {kind: gauge, labels: pools},
 		"arb_db_pool_connections_max":       {kind: gauge, labels: pools},
 		"arb_db_pool_wait_seconds_total":    {kind: counter, labels: pools},

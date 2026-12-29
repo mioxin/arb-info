@@ -66,6 +66,7 @@ The token is read from the file `TELEGRAM_BOT_TOKEN_FILE`. Without it the notifi
 | --- | --- |
 | Leader lost or frozen | A standby takes over, normally within about 7 seconds |
 | PostgreSQL lost | The leader steps down and tries again. `/ready` answers 503 |
+| NATS refuses to let it listen | `/ready` answers 503 until it connects again. See [the runbook](../operations/runbooks.md#nats-refuses-a-service) |
 | NATS lost | Waiting deliveries are still sent while valid. The consumer continues at its stored position |
 | Messages missing from the stream | A row in `notify_stream_gaps` and a refresh request to the engines |
 | Token refused (`401`, `404`) | The sender halts. Deliveries stay `pending` and expire. A check every 30 seconds resumes it once the token works |

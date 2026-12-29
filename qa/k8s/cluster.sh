@@ -104,8 +104,15 @@ cluster_uninstall() (
         uninstall "$1" --namespace arb --wait --timeout 3m
 )
 
-# cluster_import IMAGE... copies local images into the cluster.
-cluster_import() { (isolated k3d image import --mode direct --cluster "$cluster_name" "$@"); }
+# cluster_import IMAGE... copies local images into the cluster that this very
+# process created. "k3d image import --mode direct" runs the same command in
+# the container, but does not show its message when it fails.
+cluster_import() (
+    [[ $cluster_name =~ ^arb-qa-[a-z0-9]{1,16}$ && $cluster_created == "$cluster_name" ]] ||
+        { echo "cluster: refused: import: this process did not create the cluster" >&2; exit 1; }
+    set -o pipefail
+    docker save "$@" | docker exec -i "k3d-$cluster_name-server-0" ctr image import --all-platforms -
+)
 
 # cluster_delete removes this cluster by its name, and nothing else.
 cluster_delete() { (isolated k3d cluster delete "$cluster_name"); }
